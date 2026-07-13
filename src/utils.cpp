@@ -18,3 +18,10 @@ double getRadius(double x, double y, double x1, double y1, double angle) {
   }
   return (delta_x * delta_x + delta_y * delta_y) / (2 * delta_y * sin(degToRad(90 - angle)));
 }
+
+float deadband(float input, float width) {
+  if (fabs(input) < width) {
+    return 0;
+  }
+  return input;
+}

@@ -15,4 +15,6 @@ double radToDeg(double rad);
 
 double getRadius(double x, double y, double x1, double y1, double angle);
 
+float deadband(float input, float width);
+
 #endif
