@@ -64,7 +64,7 @@ void controlNormalized() {
 // Shared color-sort state. `power` is the forward intake command (pct) that both
 // cascadeIntake and colorSort drive, so colorSort can jog the intake mid-flip.
 std::string expectedColor = "Blue";
-int defaultPower = 100;
+int defaultPower = 80;
 int power;
 int currentTime = 0;
 int timeLimit = 3000;
@@ -282,7 +282,8 @@ void brainDisplay() {
 
 // Average hue of the two color sensors
 double getHue() {
-  return (pinColor1.hue() + pinColor2.hue()) / 2;
+  //return (pinColor1.hue() + pinColor2.hue()) / 2;
+  return pinColor1.hue();
 }
 
 // True if either color sensor sees a nearby object
@@ -290,19 +291,22 @@ bool isNear() {
   return pinColor1.isNearObject() || pinColor2.isNearObject();
 }
 
-// Hue-band edges (degrees). Pins read ~red 10, yellow 60, blue 220 on the V5
-// optical; verify with the raw hue on the controller screen and tune here.
-const double RED_MAX_HUE = 40;     // <= this -> Red
-const double YELLOW_MAX_HUE = 130; // between RED_MAX and this -> Yellow; above -> Blue
+// Hue bands (degrees) measured on the V5 optical: red ~6-26, blue ~100-200,
+// yellow reads ~65 (the default). Anything outside red/blue is treated as
+// yellow. Verify with the raw hue on the controller screen and tune here.
+const double RED_MIN_HUE = 6;
+const double RED_MAX_HUE = 26;
+const double BLUE_MIN_HUE = 100;
+const double BLUE_MAX_HUE = 200;
 
 // Classify a raw hue value into a color band
 std::string classifyHue(double hue) {
-  if (hue <= RED_MAX_HUE) {
+  if (hue >= RED_MIN_HUE && hue <= RED_MAX_HUE) {
     return "Red";
-  } else if (hue <= YELLOW_MAX_HUE) {
-    return "Yellow";
-  } else {
+  } else if (hue >= BLUE_MIN_HUE && hue <= BLUE_MAX_HUE) {
     return "Blue";
+  } else {
+    return "Yellow";
   }
 }
 
