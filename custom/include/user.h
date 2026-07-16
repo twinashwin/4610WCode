@@ -1,3 +1,5 @@
+#include <string>
+
 void runAutonomous();
 void runDriver();
 void runPreAutonomous();
@@ -13,3 +15,15 @@ extern bool drive_code;
 // --- Brain screen telemetry display ---
 void brainDisplay();
 void updatePage();
+
+// --- Color sort: keep expectedColor, flip out everything else ---
+double getHue();
+bool isNear();
+std::string trueColor();
+void colorSort();
+void colorSort_Timer();
+void pinSwapWatchdog();
+
+// --- Controller screen readout + pneumatic wing toggle ---
+void conDisplay();
+void toggleToggle();

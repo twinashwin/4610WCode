@@ -2,6 +2,7 @@
 #include "motor-control.h"
 #include "utils.h"
 #include <cmath>
+#include <string>
 #include "../custom/include/autonomous.h"
 #include "../custom/include/robot-config.h"
 #include "../custom/include/user.h"
@@ -60,9 +61,19 @@ void controlNormalized() {
   }
 }
  
+// Shared color-sort state. `power` is the forward intake command (pct) that both
+// cascadeIntake and colorSort drive, so colorSort can jog the intake mid-flip.
+std::string expectedColor = "Blue";
+int defaultPower = 100;
+int power;
+int currentTime = 0;
+int timeLimit = 3000;
+
 /*
  * cascadeIntake
  * Runs the cascade lift + intake together off controller_1's R1/R2 bumpers.
+ * R2 = cascade up (fixed), R1 = intake/down at the shared `power` (so colorSort
+ * can modulate it). L1/L2 select the color the sorter should keep.
  */
 void cascadeIntake() {
   while (true) {
@@ -72,16 +83,22 @@ void cascadeIntake() {
       rightCascade.spin(reverse, 12, volt);
       intake.spin(reverse, 12, volt);
     } else if (controller_1.ButtonR1.pressing()) {
-      // cascade down
-      leftCascade.spin(fwd, 12, volt);
-      rightCascade.spin(fwd, 12, volt);
-      intake.spin(fwd, 12, volt);
-
+      // intake / cascade down at the shared power (colorSort-modulated)
+      leftCascade.spin(fwd, power, pct);
+      rightCascade.spin(fwd, power, pct);
+      intake.spin(fwd, power, pct);
     }
     else {
       leftCascade.stop();
       rightCascade.stop();
       intake.stop();
+    }
+
+    // Pick the color the sorter keeps (the other colors get flipped out)
+    if (controller_1.ButtonL1.pressing()) {
+      expectedColor = "Blue";
+    } else if (controller_1.ButtonL2.pressing()) {
+      expectedColor = "Yellow";
     }
     wait(10, msec);
   }
@@ -259,6 +276,206 @@ void brainDisplay() {
   }
 }
 
+// ===========================================================================
+// Color sort — flip out any intaked game piece that isn't `expectedColor`
+// ===========================================================================
+
+// Average hue of the two color sensors
+double getHue() {
+  return (pinColor1.hue() + pinColor2.hue()) / 2;
+}
+
+// True if either color sensor sees a nearby object
+bool isNear() {
+  return pinColor1.isNearObject() || pinColor2.isNearObject();
+}
+
+// Hue-band edges (degrees). Pins read ~red 10, yellow 60, blue 220 on the V5
+// optical; verify with the raw hue on the controller screen and tune here.
+const double RED_MAX_HUE = 40;     // <= this -> Red
+const double YELLOW_MAX_HUE = 130; // between RED_MAX and this -> Yellow; above -> Blue
+
+// Classify a raw hue value into a color band
+std::string classifyHue(double hue) {
+  if (hue <= RED_MAX_HUE) {
+    return "Red";
+  } else if (hue <= YELLOW_MAX_HUE) {
+    return "Yellow";
+  } else {
+    return "Blue";
+  }
+}
+
+// Classify the nearby piece by hue band, or "None Detected" if nothing is near
+std::string trueColor() {
+  if (isNear()) {
+    return classifyHue(getHue());
+  } else {
+    return "None Detected";
+  }
+}
+
+// Creep speed (pct) while feeding a wrong-orientation pin up to the swapper
+const int SLOW_POWER = 40;
+const int SLOWER_POWER = 30;
+// postFlip reading (mm) below which the pin has reached the swap mechanism
+const double POSTFLIP_TRIGGER_MM = 150;
+// How long to hold SLOW_POWER after detection before easing to SLOWER_POWER
+const int WAIT_TOFLIP_MS = 200;
+const int SLOW_TO_SLOWER_MS = 125;
+// Brief reverse to seat the pin once it reaches postFlip, before the flip
+const int REVERSE_POWER = -25; // reverse speed (pct)
+const int REVERSE_MS = 170;   // reverse duration
+// Dwell after firing pinSwap before resuming full speed
+const int SWAP_SETTLE_MS = 300;
+// Post-flip jog: nudge forward, then kick reverse, before resuming full speed
+const int POSTFLIP_FWD_POWER = 10;   // forward speed (pct)
+const int POSTFLIP_FWD_MS = 50;     // forward duration
+const int POSTFLIP_REV_POWER = -100; // reverse speed (pct)
+const int POSTFLIP_REV_MS = 250;     // reverse duration
+
+/*
+ * colorSort
+ * Watches the intake color sensors for the leading half of an incoming pin.
+ * If the leading color matches expectedColor the pin passes through at full
+ * speed. Otherwise the intake slows to SLOW_POWER until the pin reaches the
+ * postFlip distance sensor, stops, toggles the pinSwap solenoid to flip the
+ * pin's orientation, and resumes full speed after a short settle. If the pin
+ * never reaches postFlip within timeLimit, full speed resumes anyway. Drives
+ * the shared `power` variable, which cascadeIntake applies while R1 is held.
+ */
+void colorSort() {
+  // After a flip, the pin reverses back past the sensors; suppress that one
+  // re-detection so a just-flipped pin passes through instead of re-flipping.
+  bool ignoreNext = false;
+  while (true) {
+    std::string leadingColor = trueColor();
+    if (leadingColor != "None Detected" && leadingColor != expectedColor) {
+      if (ignoreNext) {
+        // Second pass of the just-flipped pin: let it through at full speed
+        power = defaultPower;
+        while (isNear()) {
+          wait(10, msec);
+        }
+        ignoreNext = false;
+        wait(10, msec);
+        continue;
+      }
+
+      power = SLOW_POWER;
+      currentTime = 0;
+      bool arrived = false;
+      while (currentTime < timeLimit) {
+        // Ease from SLOW_POWER down to SLOWER_POWER after the initial window
+        if (currentTime >= SLOW_TO_SLOWER_MS) {
+          power = SLOWER_POWER;
+        }
+        if (postFlip.objectDistance(mm) < POSTFLIP_TRIGGER_MM) {
+          arrived = true;
+          break;
+        }
+        wait(10, msec);
+      }
+
+      if (arrived) {
+        // Back the pin off briefly to seat it before the flip
+        power = REVERSE_POWER;
+        wait(REVERSE_MS, msec);
+        power = 0;
+        wait(WAIT_TOFLIP_MS, msec);
+        // The solenoid has no auto-retract; either stroke performs a swap
+        pinSwap.set(false);
+        wait(SWAP_SETTLE_MS, msec);
+
+        // Post-flip jog: nudge forward, then kick reverse to settle the pin
+        power = POSTFLIP_FWD_POWER;
+        wait(POSTFLIP_FWD_MS, msec);
+        power = POSTFLIP_REV_POWER;
+        wait(POSTFLIP_REV_MS, msec);
+
+        // The reverse jog drags the pin back over the sensors; skip that hit
+        ignoreNext = true;
+      }
+      power = defaultPower;
+
+      // Don't re-arm until this pin has cleared the color sensors
+      while (isNear()) {
+        wait(10, msec);
+      }
+    }
+    wait(10, msec);
+  }
+}
+
+// Ticks the color-sort timer used to bound each sort attempt
+void colorSort_Timer() {
+  while (true) {
+    currentTime += 10;
+    wait(10, msec);
+  }
+}
+
+/*
+ * pinSwapWatchdog
+ * Retracts the pinSwap solenoid once postFlip has seen nothing for timeLimit
+ * (3 s). Any detection at postFlip restarts the timer, so the solenoid stays
+ * extended as long as pins keep passing through.
+ */
+void pinSwapWatchdog() {
+  int idle = 0;
+  while (true) {
+    if (postFlip.objectDistance(mm) < POSTFLIP_TRIGGER_MM) {
+      idle = 0; // saw a pin -> restart the timer
+    } else {
+      idle += 10;
+      if (idle >= timeLimit) {
+        pinSwap.set(true);
+      }
+    }
+    wait(10, msec);
+  }
+}
+
+/*
+ * conDisplay
+ * Controller-screen readout: sort timer, the color we're keeping, and the
+ * color currently seen.
+ */
+void conDisplay() {
+  controller_1.Screen.clearScreen();
+  while (true) {
+    controller_1.Screen.setCursor(1, 1);
+    controller_1.Screen.clearLine();
+    controller_1.Screen.print("Time: %d", currentTime);
+    controller_1.Screen.setCursor(2, 1);
+    controller_1.Screen.clearLine();
+    controller_1.Screen.print("%s", expectedColor.c_str());
+    controller_1.Screen.setCursor(3, 1);
+    controller_1.Screen.clearLine();
+    // Detected color + raw hue, so the classifyHue bands can be tuned on-robot
+    controller_1.Screen.print("%s %d", trueColor().c_str(), (int)getHue());
+    wait(20, msec);
+  }
+}
+
+/*
+ * toggleToggle
+ * Toggles the pneumatic wing on each press-and-release of ButtonB.
+ */
+void toggleToggle() {
+  bool winged = false;
+  while (true) {
+    if (controller_1.ButtonB.pressing()) {
+      while (controller_1.ButtonB.pressing()) {
+        wait(10, msec);
+      }
+      winged = !winged;
+    }
+    wing.set(winged);
+    wait(10, msec);
+  }
+}
+
 void runDriver() {
   stopChassis(coast);
   heading_correction = false;
@@ -268,6 +485,11 @@ void runDriver() {
   thread claw_raise = thread(clawAutoRaise);
   thread display = thread(brainDisplay);
   thread page_update = thread(updatePage);
+  thread sort = thread(colorSort);
+  thread sort_timer = thread(colorSort_Timer);
+  thread pin_swap_watchdog = thread(pinSwapWatchdog);
+  thread con_display = thread(conDisplay);
+  thread wing_toggle = thread(toggleToggle);
   thread drive;
   //if (drive_code) {
   //  drive = thread(controlNormalized);
@@ -311,9 +533,18 @@ void runPreAutonomous() {
     // Initializing Robot Configuration. DO NOT REMOVE!
   vexcodeInit();
 
+  // Color-sort sensor setup
+  power = defaultPower;
+  pinColor1.setLight(ledState::on);
+  pinColor1.setLightPower(100, pct);
+  pinColor1.integrationTime(25);
+  pinColor2.setLight(ledState::on);
+  pinColor2.setLightPower(100, pct);
+  pinColor2.integrationTime(25);
+  pinSwap.set(true); // retract the solenoid at start
+
   // Let the operator pick driver mode on the brain touchscreen
   selector();
-
   // Calibrate inertial sensor
   inertial_sensor.calibrate();
 

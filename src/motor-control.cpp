@@ -748,8 +748,10 @@ void correctHeading() {
  */
 void trackNoOdomWheel() {
   resetChassis();
-  double prev_heading_rad = 0;
-  double prev_left_deg = 0, prev_right_deg = 0;
+  // Seed previous values from live sensors so the first loop iteration
+  // computes a zero delta instead of a phantom jump from 0.
+  double prev_heading_rad = degToRad(getInertialHeading());
+  double prev_left_deg = getLeftRotationDegree(), prev_right_deg = getRightRotationDegree();
   double delta_local_y_in = 0;
 
   while (true) {
@@ -790,8 +792,10 @@ void trackNoOdomWheel() {
  */
 void trackXYOdomWheel() {
   resetChassis();
-  double prev_heading_rad = 0;
-  double prev_horizontal_pos_deg = 0, prev_vertical_pos_deg = 0;
+  // Seed previous values from live sensors so the first loop iteration
+  // computes a zero delta instead of a phantom jump from 0.
+  double prev_heading_rad = degToRad(getInertialHeading());
+  double prev_horizontal_pos_deg = horizontal_tracker.position(degrees), prev_vertical_pos_deg = vertical_tracker.position(degrees);
   double delta_local_x_in = 0, delta_local_y_in = 0;
   double local_polar_angle_rad = 0;
 
@@ -839,9 +843,11 @@ void trackXYOdomWheel() {
  */
 void trackXOdomWheel() {
   resetChassis();
-  double prev_heading_rad = 0;
-  double prev_horizontal_pos_deg = 0;
-  double prev_left_deg = 0, prev_right_deg = 0;
+  // Seed previous values from live sensors so the first loop iteration
+  // computes a zero delta instead of a phantom jump from 0.
+  double prev_heading_rad = degToRad(getInertialHeading());
+  double prev_horizontal_pos_deg = horizontal_tracker.position(degrees);
+  double prev_left_deg = getLeftRotationDegree(), prev_right_deg = getRightRotationDegree();
   double delta_local_x_in = 0, delta_local_y_in = 0;
   double local_polar_angle_rad = 0;
 
@@ -893,8 +899,10 @@ void trackXOdomWheel() {
  */
 void trackYOdomWheel() {
   resetChassis();
-  double prev_heading_rad = 0;
-  double prev_vertical_pos_deg = 0;
+  // Seed previous values from live sensors so the first loop iteration
+  // computes a zero delta instead of a phantom jump from 0.
+  double prev_heading_rad = degToRad(getInertialHeading());
+  double prev_vertical_pos_deg = vertical_tracker.position(degrees);
   double delta_local_y_in = 0;
 
   while (true) {

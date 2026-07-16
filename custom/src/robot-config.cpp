@@ -5,44 +5,65 @@ using signature = vision::signature;
 using code = vision::code;
 vex::brain       Brain;
 
+/*================MOTORS==================*/
+// Main Controller to control the robot
 controller controller_1 = controller();
 
+// Left side drive motors (reversed)
 motor left_chassis1 = motor(PORT13, ratio6_1, true);
-motor left_chassis2 = motor(PORT2, ratio18_1, true);
+motor left_chassis2 = motor(PORT4, ratio18_1, true);
 motor left_chassis3 = motor(PORT8, ratio6_1, true);
 
+// Right side drive motors (not reversed)
 motor right_chassis1 = motor(PORT18, ratio6_1, false);
 motor right_chassis2 = motor(PORT6, ratio18_1, false);
 motor right_chassis3 = motor(PORT7, ratio6_1, false);
 
+// Cascade/intake motors
 motor leftCascade = motor(PORT9,ratio6_1,false);
 motor rightCascade = motor(PORT10, ratio6_1,true);
 motor intake = motor(PORT1, ratio6_1, true);
 
+// Motor groups for cascade/intake and chassis
 motor_group ratchetSystem = (leftCascade, rightCascade, intake);
-
 motor_group left_chassis = motor_group(left_chassis1,left_chassis2,left_chassis3);
 motor_group right_chassis = motor_group(right_chassis1,right_chassis2,right_chassis3);
 
-inertial inertial_sensor = inertial(PORT21);
+/*================SENSORS==================*/
+// Inertial sensor for heading and orientation
+inertial inertial_sensor = inertial(PORT12);
 
-// Format is rotation(port, reversed)
-// just set these to random ports if you don't use tracking wheels
-rotation horizontal_tracker = rotation(PORT21, true);
+// Tracking wheels for odometry / cascade lift tracking
+rotation horizontal_tracker = rotation(PORT17, true);
 rotation vertical_tracker = rotation(PORT21, true);
-rotation cascade_tracker = rotation(PORT21, true);
 // Distance reset sensors
-// Set these to random ports if you are not using distance resets
-distance front_sensor = distance(PORT21);
+distance front_sensor = distance(PORT16);
+// left is actually 21 not a placeholder
 distance left_sensor = distance(PORT21);
-distance right_sensor = distance(PORT21);
-distance back_sensor = distance(PORT21);
+distance right_sensor = distance(PORT14);
+distance back_sensor = distance(PORT5);
 
-digital_out claw = digital_out(Brain.ThreeWirePort.A);
+
+distance clawHeight = distance(PORT11);
+// Color-sort optical sensors (game-piece color detection)
+optical pinColor1 = optical(PORT3);
+optical pinColor2 = optical(PORT2);
+
+// Post-flip distance sensor: gates the intake during a color flip
+distance postFlip = distance(PORT20);
+
+/*================THREE WIRE DEVICES==================*/
+digital_out claw = digital_out(Brain.ThreeWirePort.C);
 digital_out clawFlip = digital_out(Brain.ThreeWirePort.B);
-digital_out pinSwap = digital_out(Brain.ThreeWirePort.C);
+digital_out pinSwap = digital_out(Brain.ThreeWirePort.D);
+digital_out colorFlipper = digital_out(Brain.ThreeWirePort.A);
+digital_out hood = digital_out(Brain.ThreeWirePort.E);
 
-// game specific devices for high stakes
+limit pinSwapLimit1 = limit(Brain.ThreeWirePort.F);
+limit pinSwapLimit2 = limit(Brain.ThreeWirePort.G);
+
+// Pneumatic wing (toggled by the driver)
+digital_out wing = digital_out(Brain.ThreeWirePort.H);
 
 // ============================================================================
 // USER-CONFIGURABLE PARAMETERS (CHANGE BEFORE USING THIS TEMPLATE)

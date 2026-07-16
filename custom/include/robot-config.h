@@ -29,9 +29,20 @@ extern distance left_sensor;
 extern distance right_sensor;
 extern distance back_sensor;
 
+extern optical pinColor1;
+extern optical pinColor2;
+extern distance postFlip;
+
 extern digital_out claw;
 extern digital_out clawFlip;
 extern digital_out pinSwap;
+extern digital_out colorFlipper;
+extern digital_out hood;
+
+extern limit pinSwapLimit1;
+extern limit pinSwapLimit2;
+
+extern digital_out wing;
 
 // USER-CONFIGURABLE PARAMETERS (CHANGE BEFORE USING THIS TEMPLATE)
 extern double distance_between_wheels;
