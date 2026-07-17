@@ -28,6 +28,7 @@ extern distance front_sensor;
 extern distance left_sensor;
 extern distance right_sensor;
 extern distance back_sensor;
+extern distance clawHeight;
 
 extern optical pinColor1;
 extern optical pinColor2;
