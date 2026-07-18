@@ -5,6 +5,7 @@
 extern bool is_turning;
 
 extern double x_pos, y_pos;
+extern int odom_ticks; // TEMP DIAGNOSTIC
 extern double correct_angle;
 
 // --- Function Declarations (lowerCamelCase) ---
@@ -23,6 +24,7 @@ void resetChassis();
 double getLeftRotationDegree();
 double getRightRotationDegree();
 void correctHeading();
+void setPos(double x, double y, double theta);
 void trackNoOdomWheel();
 void trackXYOdomWheel();
 void trackXOdomWheel();

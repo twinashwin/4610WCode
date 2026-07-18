@@ -34,8 +34,8 @@ motor_group right_chassis = motor_group(right_chassis1,right_chassis2,right_chas
 inertial inertial_sensor = inertial(PORT12);
 
 // Tracking wheels for odometry / cascade lift tracking
-rotation horizontal_tracker = rotation(PORT17, true);
-rotation vertical_tracker = rotation(PORT19, true);
+rotation horizontal_tracker = rotation(PORT17, false);
+rotation vertical_tracker = rotation(PORT19, false);
 // Distance reset sensors
 distance front_sensor = distance(PORT16);
 // left is actually 21 not a placeholder
@@ -80,22 +80,22 @@ double wheel_distance_in = (36.0 / 48.0) * 2.75 * M_PI;
 // distance_* : Linear PID for straight driving
 // turn_*     : PID for turning in place
 // heading_correction_* : PID for heading correction during linear movement
-double distance_kp = 1.5, distance_ki = 0, distance_kd = 4;
-double turn_kp = 0.3, turn_ki = 0, turn_kd = 2;
+double distance_kp = 1.1, distance_ki = 0, distance_kd = 8;
+double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
 double heading_correction_kp = 0.6, heading_correction_ki = 0, heading_correction_kd = 4;
 
 // Enable or disable the use of tracking wheels
 bool using_horizontal_tracker = true;  // Set to true if a horizontal tracking wheel is installed and used for odometry
-bool using_vertical_tracker = false;   // Set to true if a vertical tracking wheel is installed and used for odometry
+bool using_vertical_tracker = true;   // Set to true if a vertical tracking wheel is installed and used for odometry
 
 // IGNORE THESE IF YOU ARE NOT USING TRACKING WHEELS
 // These comments are in the perspective of a top down view of the robot when the robot is facing vertical
 // Vertical distance from the center of the bot to the horizontal tracking wheel (in inches, positive is when the wheel is behind the center)
-double horizontal_tracker_dist_from_center = 2.71875;
+double horizontal_tracker_dist_from_center = -3;
 // Horizontal distance from the center of the bot to the vertical tracking wheel (in inches, positive is when the wheel is to the right of the center)
 double vertical_tracker_dist_from_center = 0;
-double horizontal_tracker_diameter = 2.125; // Diameter of the horizontal tracker wheel (in inches)
-double vertical_tracker_diameter = 2.125; // Diameter of the vertical tracker wheel (in inches)
+double horizontal_tracker_diameter = 2.059; // Diameter of the horizontal tracker wheel (in inches)
+double vertical_tracker_diameter = 2.059; // Diameter of the vertical tracker wheel (in inches)
 
 // Distance Reset setup
 // If you are not using all four distance sensors, just set the unused ones to 0
@@ -106,17 +106,17 @@ double vertical_tracker_diameter = 2.125; // Diameter of the vertical tracker wh
 // double front_sensor_offsetY = 6.5;
 // For the X offset, a negative value indicates that the sensor is located on the left side of the robot, while a positive value indicates that it is on the right side. 
 
-double front_sensor_offsetX = 0.0; 
-double front_sensor_offsetY = 0.0;
+double front_sensor_offsetX = 6.5; 
+double front_sensor_offsetY = 3.6;
 
-double left_sensor_offsetX = 0.0; 
-double left_sensor_offsetY = 0.0;
+double left_sensor_offsetX = -6.5; 
+double left_sensor_offsetY = -3.75;
 
-double right_sensor_offsetX = 0.0;
-double right_sensor_offsetY = 0.0;
+double right_sensor_offsetX = 6.5;
+double right_sensor_offsetY = -3.75;
 
-double back_sensor_offsetX = 0.0;
-double back_sensor_offsetY = 0.0;
+double back_sensor_offsetX = 5.25;
+double back_sensor_offsetY = -4.75;
 
 // ============================================================================
 // ADVANCED TUNING (OPTIONAL)

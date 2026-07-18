@@ -9,27 +9,31 @@
 
   // Modify autonomous, driver, or pre-auton code below
 
-  void runAutonomous() {
-    int auton_selected = 2;
-    thread a(conDisplay);
-    switch(auton_selected) {
-      case 1:
-        calibratePID(2);
-        break; 
-      case 2:
-        trackingAuto();
-        break;
-      case 5:
-        break;
-      case 6:
-        break;
-      case 7:
-        break;
-      case 8:
-        break;
-      case 9:
-        break;
+  // Launches the odometry thread that integrates x_pos/y_pos. First called from
+  // runPreAutonomous so the pose is live for the whole session (pre-auton debug
+  // screen, autonomous, and driver). The `static thread` initializes exactly
+  // once, so the later calls in runAutonomous/runDriver are no-ops and only a
+  // single tracker ever runs.
+  static void startTracking() {
+    if (using_horizontal_tracker && using_vertical_tracker) {
+      static thread odom = thread(trackXYOdomWheel);
+    } else if (using_horizontal_tracker) {
+      static thread odom = thread(trackXOdomWheel);
+    } else if (using_vertical_tracker) {
+      static thread odom = thread(trackYOdomWheel);
+    } else {
+      static thread odom = thread(trackNoOdomWheel);
     }
+  }
+
+  void runAutonomous() {
+    // PID tuning auton -- runs immediately when autonomous starts.
+    //   mode 1: forward/back PID -> drive forward 48"
+    //   mode 2: turn PID         -> turn to 90 degrees
+    startTracking(); // make sure odometry is running during the test
+    int pid_mode = 2;
+    //calibratePID(pid_mode);
+    qual_right();
   }
 
   // controller_1 input variables (snake_case)
@@ -184,6 +188,10 @@ int timeLimit = 3000;
   bool drive_code = false;
   bool determined = false;
 
+  // Debug toggle: when true, the brain screen shows the live odom pose instead
+  // of the pre-match driver/no-driver selector. Flip to false for competition.
+  bool debug = true;
+
   static bool isRed() {
     return Brain.Screen.xPosition() > 0 && Brain.Screen.xPosition() < 240 &&
           Brain.Screen.yPosition() > 0 && Brain.Screen.yPosition() < 240;
@@ -221,114 +229,27 @@ int timeLimit = 3000;
     }
   }
 
-  static int page = 1;
-
-  static float telemetryX() {
-    return drive_code ? 30 : 15;
-  }
-
   /*
-  * updatePage
-  * Cycles the brain screen telemetry page (1-4) each time the screen is
-  * tapped and released.
+  * debugScreen
+  * If `debug` is true, continuously prints the live odom pose (x_pos, y_pos and
+  * inertial heading/theta) to the brain screen -- blocks so it stays up while
+  * you watch the numbers. If `debug` is false, falls through to the normal
+  * pre-match auto selector instead.
   */
-  void updatePage() {
-    while (true) {
-      if (Brain.Screen.pressing()) {
-        while (Brain.Screen.pressing()) {
-          wait(10, msec);
-        }
-        page++;
-      }
-      if (page >= 5) {
-        page = 1;
-      }
-      wait(10, msec);
+  void debugScreen() {
+    if (!debug) {
+      selector();
+      return;
     }
-  }
 
-  /*
-  * brainDisplay
-  * Continuously redraws motor diagnostics (power/temperature/torque/velocity)
-  * on the brain screen, switching layout based on drive_code.
-  */
-  void brainDisplay() {
+    Brain.Screen.setFont(mono30);
     while (true) {
-      Brain.Screen.setFillColor(white);
-      Brain.Screen.drawRectangle(0, 50, 480, 190);
-      Brain.Screen.setPenColor(black);
-      if (!drive_code) {
-        Brain.Screen.setFont(mono15);
-        if (page == 1) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Friction: %f", intake.power());
-          Brain.Screen.printAt(telemetryX(), 100, "Left Cascade --> Friction: %f", leftCascade.power());
-          Brain.Screen.printAt(telemetryX(), 130, "Right Cascade --> Friction: %f", rightCascade.power());
-        } else if (page == 2) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Temperature: %f", intake.temperature());
-          Brain.Screen.printAt(telemetryX(), 100, "Left Cascade --> Temperature: %f", leftCascade.temperature());
-          Brain.Screen.printAt(telemetryX(), 130, "Right Cascade --> Temperature: %f", rightCascade.temperature());
-        } else if (page == 3) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Torque: %f", intake.torque());
-          Brain.Screen.printAt(telemetryX(), 100, "Left Cascade --> Torque: %f", leftCascade.torque());
-          Brain.Screen.printAt(telemetryX(), 130, "Right Cascade --> Torque: %f", rightCascade.torque());
-        } else if (page == 4) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Velocity: %f", intake.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 100, "Left Cascade --> Velocity: %f", leftCascade.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 130, "Right Cascade --> Velocity: %f", rightCascade.velocity(pct));
-        }
-      } else {
-        Brain.Screen.setFont(mono12);
-        if (page == 1) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Friction: %f", intake.power());
-          Brain.Screen.printAt(telemetryX(), 80, "Left Cascade --> Friction: %f", leftCascade.power());
-          Brain.Screen.printAt(telemetryX(), 90, "Right Cascade --> Friction: %f", rightCascade.power());
-
-          Brain.Screen.printAt(telemetryX(), 110, "L1 --> Friction: %f", left_chassis1.power());
-          Brain.Screen.printAt(telemetryX(), 120, "L2 --> Friction: %f", left_chassis2.power());
-          Brain.Screen.printAt(telemetryX(), 130, "L3 --> Friction: %f", left_chassis3.power());
-
-          Brain.Screen.printAt(telemetryX(), 150, "R1 --> Friction: %f", right_chassis1.power());
-          Brain.Screen.printAt(telemetryX(), 160, "R2 --> Friction: %f", right_chassis2.power());
-          Brain.Screen.printAt(telemetryX(), 170, "R3 --> Friction: %f", right_chassis3.power());
-        } else if (page == 2) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Temperature: %f", intake.temperature());
-          Brain.Screen.printAt(telemetryX(), 80, "Left Cascade --> Temperature: %f", leftCascade.temperature());
-          Brain.Screen.printAt(telemetryX(), 90, "Right Cascade --> Temperature: %f", rightCascade.temperature());
-
-          Brain.Screen.printAt(telemetryX(), 110, "L1 --> Temperature: %f", left_chassis1.temperature());
-          Brain.Screen.printAt(telemetryX(), 120, "L2 --> Temperature: %f", left_chassis2.temperature());
-          Brain.Screen.printAt(telemetryX(), 130, "L3 --> Temperature: %f", left_chassis3.temperature());
-
-          Brain.Screen.printAt(telemetryX(), 150, "R1 --> Temperature: %f", right_chassis1.temperature());
-          Brain.Screen.printAt(telemetryX(), 160, "R2 --> Temperature: %f", right_chassis2.temperature());
-          Brain.Screen.printAt(telemetryX(), 170, "R3 --> Temperature: %f", right_chassis3.temperature());
-        } else if (page == 3) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Torque: %f", intake.torque());
-          Brain.Screen.printAt(telemetryX(), 80, "Left Cascade --> Torque: %f", leftCascade.torque());
-          Brain.Screen.printAt(telemetryX(), 90, "Right Cascade --> Torque: %f", rightCascade.torque());
-
-          Brain.Screen.printAt(telemetryX(), 110, "L1 --> Torque: %f", left_chassis1.torque());
-          Brain.Screen.printAt(telemetryX(), 120, "L2 --> Torque: %f", left_chassis2.torque());
-          Brain.Screen.printAt(telemetryX(), 130, "L3 --> Torque: %f", left_chassis3.torque());
-
-          Brain.Screen.printAt(telemetryX(), 150, "R1 --> Torque: %f", right_chassis1.torque());
-          Brain.Screen.printAt(telemetryX(), 160, "R2 --> Torque: %f", right_chassis2.torque());
-          Brain.Screen.printAt(telemetryX(), 170, "R3 --> Torque: %f", right_chassis3.torque());
-        } else if (page == 4) {
-          Brain.Screen.printAt(telemetryX(), 70, "Intake --> Velocity: %f", intake.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 80, "Left Cascade --> Velocity: %f", leftCascade.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 90, "Right Cascade --> Velocity: %f", rightCascade.velocity(pct));
-
-          Brain.Screen.printAt(telemetryX(), 110, "L1 --> Velocity: %f", left_chassis1.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 120, "L2 --> Velocity: %f", left_chassis2.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 130, "L3 --> Velocity: %f", left_chassis3.velocity(pct));
-
-          Brain.Screen.printAt(telemetryX(), 150, "R1 --> Velocity: %f", right_chassis1.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 160, "R2 --> Velocity: %f", right_chassis2.velocity(pct));
-          Brain.Screen.printAt(telemetryX(), 170, "R3 --> Velocity: %f", right_chassis3.velocity(pct));
-        }
-      }
-      wait(10, msec);
+      Brain.Screen.clearScreen();
+      Brain.Screen.setPenColor(white);
+      Brain.Screen.printAt(20, 60,  "X:     %.2f", x_pos);
+      Brain.Screen.printAt(20, 110, "Y:     %.2f", y_pos);
+      Brain.Screen.printAt(20, 160, "Theta: %.2f", getInertialHeading());
+      wait(50, msec);
     }
   }
 
@@ -493,28 +414,6 @@ std::string classifyHue(double hue) {
   }
 
   /*
-  * conDisplay
-  * Controller-screen readout: sort timer, the color we're keeping, and the
-  * color currently seen.
-  */
-  void conDisplay() {
-    controller_1.Screen.clearScreen();
-    while (true) {
-      controller_1.Screen.setCursor(1, 1);
-      controller_1.Screen.clearLine();
-      controller_1.Screen.print("Vertical Tracking  %f", left_chassis1.position(deg));
-      controller_1.Screen.setCursor(2, 1);
-      controller_1.Screen.clearLine();
-      controller_1.Screen.print("%s", expectedColor.c_str());
-      controller_1.Screen.setCursor(3, 1);
-      controller_1.Screen.clearLine();
-      // Detected color + raw hue, so the classifyHue bands can be tuned on-robot
-      controller_1.Screen.print("%s %d", trueColor().c_str(), (int)getHue());
-      wait(20, msec);
-    }
-  }
-
-  /*
   * toggleToggle
   * Toggles the pneumatic wing on each press-and-release of ButtonB.
   */
@@ -558,22 +457,23 @@ std::string classifyHue(double hue) {
   }
 
   void runDriver() {
-    x_pos = 0;
-    y_pos = -48;
-    inertial_sensor.setHeading(0,degrees);
     claw.set(false);
     stopChassis(coast);
     heading_correction = false;
     leftCascade.resetPosition();
 
+    startTracking(); // no-op if pre-auton already started it; safety net otherwise
+
+    // Seed the driver-start pose atomically through the odom loop (setPos) so it
+    // can't race the already-running tracker. Uses setRotation internally, which
+    // is what getInertialHeading()/odom read -- setHeading() would not reset it.
+    setPos(0, -48, 0);
+
     thread cascade = thread(cascadeIntake);
     thread claw_raise = thread(cupUp);
-    thread display = thread(brainDisplay);
-    thread page_update = thread(updatePage);
     thread sort = thread(colorSort);
     thread sort_timer = thread(colorSort_Timer);
     thread pin_swap_watchdog = thread(pinSwapWatchdog);
-    thread con_display = thread(conDisplay);
     thread wing_toggle = thread(toggleToggle);
     thread switch_grab_point = thread(changeGrabPoint);
     thread flip_cup = thread(flipCup);
@@ -631,29 +531,24 @@ std::string classifyHue(double hue) {
     pinColor2.setLightPower(100, pct);
     pinColor2.integrationTime(25);
     pinSwap.set(true); // retract the solenoid at start
-
-    // Let the operator pick driver mode on the brain touchscreen
-    selector();
-    // Calibrate inertial sensor
     inertial_sensor.calibrate();
-
-    // Wait for the Inertial Sensor to calibrate
     while (inertial_sensor.isCalibrating()) {
       wait(10, msec);
     }
+    controller_1.Screen.clearScreen();
+    controller_1.rumble("."); // short rumble to indicate calibration complete
 
-    double current_heading = inertial_sensor.heading();
-    Brain.Screen.print(current_heading);
-    
-    // odom tracking
-    resetChassis();
-    if(using_horizontal_tracker && using_vertical_tracker) {
-      thread odom = thread(trackXYOdomWheel);
-    } else if (using_horizontal_tracker) {
-      thread odom = thread(trackXOdomWheel);
-    } else if (using_vertical_tracker) {
-      thread odom = thread(trackYOdomWheel);
-    } else {
-      thread odom = thread(trackNoOdomWheel);
-    }
+    // Start odometry here so the pose is live for the whole session -- pre-auton
+    // (debug screen), autonomous, and driver. startTracking() spawns a single
+    // static thread, so the later calls in runAutonomous/runDriver are no-ops
+    // and this one thread keeps integrating across every period.
+    startTracking();
+
+    // Debug: show live odom pose; otherwise let the operator pick driver mode
+    // on the brain touchscreen. (In debug mode this blocks, holding the pose
+    // readout on screen until the match starts.)
+    debugScreen();
+    // Note: the drive encoders were already zeroed by startTracking() (each
+    // tracker calls resetChassis() at startup), so we deliberately do NOT reset
+    // them again here -- doing so mid-flight would jolt the live odom pose.
   }

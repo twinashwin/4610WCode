@@ -13,7 +13,17 @@
 bool is_turning = false;
 double prev_left_output = 0, prev_right_output = 0;
 double x_pos = 0, y_pos = 0;
+int odom_ticks = 0; // TEMP DIAGNOSTIC: counts trackXYOdomWheel loop iterations
 double correct_angle = 0;
+
+// Pose-override request, consumed by whichever track* odom loop is running.
+// setPos() posts the target pose here instead of writing x_pos/y_pos/heading
+// directly, so the running odom loop can apply the heading change and re-seed
+// its own prev_* state in the same iteration. Doing it any other way lets the
+// loop see a heading discontinuity and integrate a phantom position shift
+// (the tracker offsets from center make a pure rotation look like translation).
+bool odom_set_pending = false;
+double odom_set_x = 0, odom_set_y = 0, odom_set_theta = 0;
 // Field config for distance resets, DO NOT CHANGE
 double field_half_size = 70.25;  // Half field size in inches
 
@@ -186,7 +196,10 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
       current_heading = getInertialHeading();
       output = pid.update(current_heading); // PID update for heading
       // Draw heading trace
-      Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
+      // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
+      // write is the main source of loop-period jitter, which perturbs the
+      // (dt-less) derivative term. Drawing less keeps the turn D term steadier.
+      if (index % 3 == 0) Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
       // Clamp output
@@ -201,7 +214,10 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
     while (getInertialHeading() > turn_angle && Brain.timer(msec) - start_time <= time_limit_msec) {
       current_heading = getInertialHeading();
       output = pid.update(current_heading);
-      Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
+      // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
+      // write is the main source of loop-period jitter, which perturbs the
+      // (dt-less) derivative term. Drawing less keeps the turn D term steadier.
+      if (index % 3 == 0) Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
       if(output < min_output) output = min_output;
@@ -215,7 +231,10 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
     while (!pid.targetArrived() && Brain.timer(msec) - start_time <= time_limit_msec) {
       current_heading = getInertialHeading();
       output = pid.update(current_heading);
-      Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
+      // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
+      // write is the main source of loop-period jitter, which perturbs the
+      // (dt-less) derivative term. Drawing less keeps the turn D term steadier.
+      if (index % 3 == 0) Brain.Screen.drawLine(index * 3, fabs(previous_heading) * draw_amplifier, (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
       if(output > max_output) output = max_output;
@@ -586,8 +605,10 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
       output = pid.update(current_heading);
 
       // Draw heading trace
-      Brain.Screen.drawLine(
-          index * 3, fabs(previous_heading) * draw_amplifier, 
+      // Throttle the live graph to 1-in-3 iterations to keep loop timing (and
+      // thus the dt-less derivative term) steadier -- see turnToAngle.
+      if (index % 3 == 0) Brain.Screen.drawLine(
+          index * 3, fabs(previous_heading) * draw_amplifier,
           (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
@@ -608,8 +629,10 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
       output = pid.update(current_heading);
 
       // Draw heading trace
-      Brain.Screen.drawLine(
-          index * 3, fabs(previous_heading) * draw_amplifier, 
+      // Throttle the live graph to 1-in-3 iterations to keep loop timing (and
+      // thus the dt-less derivative term) steadier -- see turnToAngle.
+      if (index % 3 == 0) Brain.Screen.drawLine(
+          index * 3, fabs(previous_heading) * draw_amplifier,
           (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
@@ -630,8 +653,10 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
       output = pid.update(current_heading);
 
       // Draw heading trace
-      Brain.Screen.drawLine(
-          index * 3, fabs(previous_heading) * draw_amplifier, 
+      // Throttle the live graph to 1-in-3 iterations to keep loop timing (and
+      // thus the dt-less derivative term) steadier -- see turnToAngle.
+      if (index % 3 == 0) Brain.Screen.drawLine(
+          index * 3, fabs(previous_heading) * draw_amplifier,
           (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
@@ -652,8 +677,10 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
       output = pid.update(current_heading);
 
       // Draw heading trace
-      Brain.Screen.drawLine(
-          index * 3, fabs(previous_heading) * draw_amplifier, 
+      // Throttle the live graph to 1-in-3 iterations to keep loop timing (and
+      // thus the dt-less derivative term) steadier -- see turnToAngle.
+      if (index % 3 == 0) Brain.Screen.drawLine(
+          index * 3, fabs(previous_heading) * draw_amplifier,
           (index + 1) * 3, fabs(current_heading * draw_amplifier));
       index++;
       previous_heading = current_heading;
@@ -674,9 +701,9 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
     current_heading = getInertialHeading();
     output = pid.update(current_heading);
 
-    // Draw heading trace
-    Brain.Screen.drawLine(
-        index * 3, fabs(previous_heading) * draw_amplifier, 
+    // Draw heading trace (throttled 1-in-3 to keep loop timing steady)
+    if (index % 3 == 0) Brain.Screen.drawLine(
+        index * 3, fabs(previous_heading) * draw_amplifier,
         (index + 1) * 3, fabs(current_heading * draw_amplifier));
     index++;
     previous_heading = current_heading;
@@ -742,6 +769,41 @@ void correctHeading() {
 }
 
 /*
+ * setPos
+ * Overrides the current odometry pose. Sets the tracked (x, y) position (inches,
+ * origin = field center) and the heading (theta, degrees, same convention as
+ * getInertialHeading(): 0 = +Y, 90 = +X, increasing clockwise). Use it to seed
+ * the starting pose at the beginning of autonomous, or to snap the pose after a
+ * known landmark.
+ *
+ * The request is handed to whichever track* odom loop is running, which applies
+ * the heading + pose and re-seeds its own prev_* state in a single iteration, so
+ * the loop never integrates the heading jump as a phantom translation. If no
+ * odom loop consumes it within a short window (e.g. called before tracking has
+ * started), it is applied directly here as a fallback.
+ */
+void setPos(double x, double y, double theta) {
+  odom_set_x = x;
+  odom_set_y = y;
+  odom_set_theta = theta;
+  odom_set_pending = true;
+
+  // Wait briefly for the odom loop to apply it (atomic path); fall back to a
+  // direct write if nothing consumes the request.
+  double start = Brain.timer(msec);
+  while (odom_set_pending && Brain.timer(msec) - start < 60) {
+    wait(5, msec);
+  }
+  if (odom_set_pending) {
+    inertial_sensor.setRotation(theta, degrees);
+    correct_angle = theta;
+    x_pos = x;
+    y_pos = y;
+    odom_set_pending = false;
+  }
+}
+
+/*
  * trackNoOdomWheel
  * Tracks the robot's position using only drivetrain encoders and inertial sensor.
  * Assumes no external odometry tracking wheels.
@@ -755,6 +817,20 @@ void trackNoOdomWheel() {
   double delta_local_y_in = 0;
 
   while (true) {
+    if (odom_set_pending) {
+      // Apply a setPos() request atomically: set heading + pose, then re-seed
+      // prev_* from the NEW state so this iteration integrates a zero delta.
+      inertial_sensor.setRotation(odom_set_theta, degrees);
+      correct_angle = odom_set_theta;
+      x_pos = odom_set_x;
+      y_pos = odom_set_y;
+      prev_heading_rad = degToRad(getInertialHeading());
+      prev_left_deg = getLeftRotationDegree();
+      prev_right_deg = getRightRotationDegree();
+      odom_set_pending = false;
+      wait(10, msec);
+      continue;
+    }
     double heading_rad = degToRad(getInertialHeading());
     double left_deg = getLeftRotationDegree();
     double right_deg = getRightRotationDegree();
@@ -800,6 +876,21 @@ void trackXYOdomWheel() {
   double local_polar_angle_rad = 0;
 
   while (true) {
+    if (odom_set_pending) {
+      // Apply a setPos() request atomically: set heading + pose, then re-seed
+      // prev_* from the NEW state so this iteration integrates a zero delta.
+      inertial_sensor.setRotation(odom_set_theta, degrees);
+      correct_angle = odom_set_theta;
+      x_pos = odom_set_x;
+      y_pos = odom_set_y;
+      prev_heading_rad = degToRad(getInertialHeading());
+      prev_horizontal_pos_deg = horizontal_tracker.position(degrees);
+      prev_vertical_pos_deg = vertical_tracker.position(degrees);
+      odom_set_pending = false;
+      wait(10, msec);
+      continue;
+    }
+    odom_ticks++; // TEMP DIAGNOSTIC: proves this loop is actually executing
     double heading_rad = degToRad(getInertialHeading());
     double horizontal_pos_deg = horizontal_tracker.position(degrees);
     double vertical_pos_deg = vertical_tracker.position(degrees);
@@ -852,6 +943,21 @@ void trackXOdomWheel() {
   double local_polar_angle_rad = 0;
 
   while (true) {
+    if (odom_set_pending) {
+      // Apply a setPos() request atomically: set heading + pose, then re-seed
+      // prev_* from the NEW state so this iteration integrates a zero delta.
+      inertial_sensor.setRotation(odom_set_theta, degrees);
+      correct_angle = odom_set_theta;
+      x_pos = odom_set_x;
+      y_pos = odom_set_y;
+      prev_heading_rad = degToRad(getInertialHeading());
+      prev_horizontal_pos_deg = horizontal_tracker.position(degrees);
+      prev_left_deg = getLeftRotationDegree();
+      prev_right_deg = getRightRotationDegree();
+      odom_set_pending = false;
+      wait(10, msec);
+      continue;
+    }
     double heading_rad = degToRad(getInertialHeading());
     double horizontal_pos_deg = horizontal_tracker.position(degrees);
     double left_deg = getLeftRotationDegree();
@@ -906,6 +1012,19 @@ void trackYOdomWheel() {
   double delta_local_y_in = 0;
 
   while (true) {
+    if (odom_set_pending) {
+      // Apply a setPos() request atomically: set heading + pose, then re-seed
+      // prev_* from the NEW state so this iteration integrates a zero delta.
+      inertial_sensor.setRotation(odom_set_theta, degrees);
+      correct_angle = odom_set_theta;
+      x_pos = odom_set_x;
+      y_pos = odom_set_y;
+      prev_heading_rad = degToRad(getInertialHeading());
+      prev_vertical_pos_deg = vertical_tracker.position(degrees);
+      odom_set_pending = false;
+      wait(10, msec);
+      continue;
+    }
     double heading_rad = degToRad(getInertialHeading());
     double vertical_pos_deg = vertical_tracker.position(degrees);
     double delta_heading_rad = heading_rad - prev_heading_rad;
@@ -978,9 +1097,9 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec) {
     current_heading = getInertialHeading();
     output = pid.update(current_heading);
 
-    // Draw heading trace
-    Brain.Screen.drawLine(
-        index * 3, fabs(previous_heading) * draw_amplifier, 
+    // Draw heading trace (throttled 1-in-3 to keep loop timing steady)
+    if (index % 3 == 0) Brain.Screen.drawLine(
+        index * 3, fabs(previous_heading) * draw_amplifier,
         (index + 1) * 3, fabs(current_heading * draw_amplifier));
     index++;
     previous_heading = current_heading;

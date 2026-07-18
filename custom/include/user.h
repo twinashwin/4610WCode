@@ -12,9 +12,9 @@ void cascadeIntake();
 void selector();
 extern bool drive_code;
 
-// --- Brain screen telemetry display ---
-void brainDisplay();
-void updatePage();
+// --- Debug: live odom pose on the brain, else the auto selector ---
+void debugScreen();
+extern bool debug;
 
 // --- Color sort: keep expectedColor, flip out everything else ---
 double getHue();
@@ -24,6 +24,5 @@ void colorSort();
 void colorSort_Timer();
 void pinSwapWatchdog();
 
-// --- Controller screen readout + pneumatic wing toggle ---
-void conDisplay();
+// --- Pneumatic wing toggle ---
 void toggleToggle();
