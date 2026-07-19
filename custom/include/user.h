@@ -24,5 +24,16 @@ void colorSort();
 void colorSort_Timer();
 void pinSwapWatchdog();
 
-// --- Pneumatic wing toggle ---
+// --- Pneumatic toggle toggle ---
 void toggleToggle();
+
+// --- Cascade lift PID (height in inches from the PORT11 clawHeight sensor) ---
+double getCascadeHeight();
+void moveCascadeTo(double heightIn, double timeLimitMsec = 3000, double maxVolts = 12);
+void moveCascade(double deltaIn, double timeLimitMsec = 3000, double maxVolts = 12);
+void cancelCascadeMove();
+void dropCascadeToPin(double timeLimitMsec = 1500, double dropVolts = 12);
+void startCascadePID(); // spawns the worker thread (once); safe to call repeatedly
+extern volatile bool cascade_pid_active;    // true while the PID owns the cascade motors
+extern volatile double cascade_target_in;   // telemetry for tuning
+extern volatile double cascade_last_output; // telemetry for tuning (volts)

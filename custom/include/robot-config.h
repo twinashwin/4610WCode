@@ -37,13 +37,12 @@ extern distance postFlip;
 extern digital_out claw;
 extern digital_out clawFlip;
 extern digital_out pinSwap;
-extern digital_out colorFlipper;
 extern digital_out hood;
 
 extern limit pinSwapLimit1;
 extern limit pinSwapLimit2;
 
-extern digital_out wing;
+extern digital_out toggle;
 
 // USER-CONFIGURABLE PARAMETERS (CHANGE BEFORE USING THIS TEMPLATE)
 extern double distance_between_wheels;
@@ -51,6 +50,8 @@ extern double wheel_distance_in;
 extern double distance_kp, distance_ki, distance_kd;
 extern double turn_kp, turn_ki, turn_kd;
 extern double heading_correction_kp, heading_correction_ki, heading_correction_kd;
+extern double cascade_kp, cascade_ki, cascade_kd;
+extern double cascade_kf;
 
 extern bool using_horizontal_tracker;
 extern bool using_vertical_tracker;

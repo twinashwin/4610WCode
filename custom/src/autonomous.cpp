@@ -8,6 +8,7 @@
 
 #include "../include/autonomous.h"
 #include "../include/robot-config.h"
+#include "../include/user.h"
 #include "motor-control.h"
 
 // IMPORTANT: Remember to add respective function declarations to custom/include/autonomous.h
@@ -58,9 +59,36 @@ static void printPosController(){
               << "  odomY=" << y_pos << "\n";
 }
 
+// Watches an active cascade PID move: prints target/height/error/output to
+// the brain screen + console every 50 ms until the worker finishes (arrived,
+// timed out, or cancelled), then settles 1 s and logs the final error.
+static void watchCascadeMove(const char* label){
+    double start = Brain.timer(msec);
+    while (cascade_pid_active && Brain.timer(msec) - start < 10000) {
+        double height = getCascadeHeight();
+        double error = cascade_target_in - height;
+        Brain.Screen.setCursor(1, 1);
+        Brain.Screen.clearLine(1);
+        Brain.Screen.print("tgt %.2f  ht %.2f", (double)cascade_target_in, height);
+        Brain.Screen.setCursor(2, 1);
+        Brain.Screen.clearLine(2);
+        Brain.Screen.print("err %.2f  out %.1fV", error, (double)cascade_last_output);
+        printf("%s t=%.0f tgt=%.2f ht=%.2f err=%.2f out=%.2f\n",
+               label, Brain.timer(msec) - start, (double)cascade_target_in,
+               height, error, (double)cascade_last_output);
+        wait(50, msec);
+    }
+    wait(1, sec); // settle on the brake-hold before reading the final error
+    printf("%s FINAL tgt=%.2f ht=%.2f err=%.2f\n",
+           label, (double)cascade_target_in, getCascadeHeight(),
+           cascade_target_in - getCascadeHeight());
+}
+
 // Simple PID tuning auton. Runs immediately when autonomous starts.
 //   mode 1: forward/back PID -> drive forward 48 inches
 //   mode 2: turn PID         -> turn to 90 degrees
+//   mode 3: cascade lift PID -> up 6" / down to 2" / relative +3" / home 0"
+//           (tuning notes live next to cascade_kp in robot-config.cpp)
 void calibratePID(int mode){
     // Zero the pose so the readout is relative to the start of the test:
     // a clean 48" drive reads ~(0, 48); a 90 deg turn ends at heading 90.
@@ -103,8 +131,22 @@ void calibratePID(int mode){
         resetPositionFront();
         resetPositionRight();
 
-        
 
+
+    }else if(mode == 3){
+        // Cascade lift PID tune. Non-blocking moves, so watchCascadeMove
+        // polls cascade_pid_active while streaming telemetry.
+        startCascadePID();
+        moveCascadeTo(6);        // large up-move
+        watchCascadeMove("up 6");
+        moveCascadeTo(2);        // down-move: exposes gravity asymmetry
+        watchCascadeMove("down 2");
+        moveCascade(3);          // relative move from wherever it settled
+        watchCascadeMove("rel +3");
+        moveCascadeTo(28, 6000); // full travel: sensor must stay valid the whole way
+        watchCascadeMove("top 28");
+        moveCascadeTo(0, 6000);  // full drop back to the bottom
+        watchCascadeMove("home 0");
     }
     wait(1.5, sec);      // let the robot settle before reading the pose
     printPos();           // console log
@@ -116,29 +158,43 @@ void qual_right(){
     setPos(63, 6.5, 90);
     resetPositionFront();
     correct_angle = 90;
-    
+    claw.set(false);
+    hood.set(true);
+    moveCascadeTo(9, 1000);
     // go to first goal
-    moveToPoint(53, 24, -1, 2000);
-
-    // score (placeholder for now)
-    resetPositionFront();
-    resetPositionLeft();
-
-    // go forward a bit
-    driveTo(8, 1000);
-
-    // turn to toggle
-    turnToAngle(270, 1000);
+    moveToPoint(49, 19, -1, 1000);
+    moveCascadeTo(.5, 1000);
+    while (cascade_pid_active) wait(10, msec);
+    claw.set(true);
+    moveToPoint(45, 12, 1, 2000, false);
     
-    // go to toggle
-    driveTo(-9, 1000);
+
+    
+    moveToPoint(63, 15, -1, 1000);
     // maybe make this one mvmnt
 
-
-    // toggle (placeholder for now)
-    resetPositionBack();
-
+  
+    swing(270, right, -1, 750);
+    turnToAngle(320, 1000);
+    swing(230, right, 1, 1000);
+    driveTo(-4, 750);
+    swing(270, right, -1, 500);
+    driveTo(-3, 500);
+    claw.set(false);
+    turnToAngle(200, 1000);
+    moveCascadeTo(6, 1000);
+    moveToPoint(50, 5, 1, 1000);
     
+    moveToPoint(49, 19, -1, 1000);
+    moveCascadeTo(3, 1000);
+    while (cascade_pid_active) wait(10, msec);
+    claw.set(true);
+    driveTo(12, 1000, false);
+    boomerang(28, 20, -1, 135, 0.4, 1000, false, 12, false, 5, 10);
+    wait(500, msec);
+    driveTo(-2, 1000, true, 7);
+    claw.set(false);
+    wait(500, msec);
 
 
 }

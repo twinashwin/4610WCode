@@ -1,6 +1,7 @@
   #include "vex.h"
   #include "motor-control.h"
   #include "utils.h"
+  #include "pid.h"
   #include <cmath>
   #include <string>
   #include "../custom/include/autonomous.h"
@@ -30,10 +31,12 @@
     // PID tuning auton -- runs immediately when autonomous starts.
     //   mode 1: forward/back PID -> drive forward 48"
     //   mode 2: turn PID         -> turn to 90 degrees
+    //   mode 3: cascade lift PID -> up/down/relative height test sequence
     startTracking(); // make sure odometry is running during the test
-    int pid_mode = 2;
-    //calibratePID(pid_mode);
-    qual_right();
+    startCascadePID(); // cascade PID worker (no-op until a move is commanded)
+    int pid_mode = 3;
+   //calibratePID(pid_mode);
+   qual_right();
   }
 
   // controller_1 input variables (snake_case)
@@ -82,6 +85,205 @@ int timeLimit = 3000;
   bool intaking = false;
 
   /*
+  * Cascade lift PID (height from the PORT11 clawHeight distance sensor).
+  * Height convention: the sensor reads 0 in at cascade height 0 and the
+  * reading increases as the cascade rises, so height is the reading directly.
+  * Up = spin(fwd, +volts) on the cascade motors + the ratcheted intake.
+  *
+  * Non-blocking: moveCascade/moveCascadeTo record a target and bump the
+  * command generation, then return immediately. cascadePIDTask (one
+  * persistent worker thread) picks the command up, runs the PID loop, and
+  * ends the move with stop(hold) so the lift holds its height. A newer
+  * command makes the worker's generation stale so it restarts on the new
+  * target; cancelCascadeMove() makes it abandon the move without touching
+  * the motors (the canceller owns them).
+  */
+
+  // Physical travel limit of the cascade as the sensor measures it: at the
+  // hard stop the sensor reads ~28.7", so clamp just below to keep the PID
+  // from stalling the motors at full volts against the stop.
+  static const double CASCADE_MAX_HEIGHT_IN = 28.5;
+
+  static volatile double cascade_timeout_ms = 3000;
+  static volatile double cascade_max_volts = 12;
+  static volatile int cascade_cmd_gen = 0;    // bumped by each new command
+  static volatile bool cascade_cancelled = false;
+  volatile double cascade_target_in = 0;
+  volatile double cascade_last_output = 0;    // telemetry for tuning
+  volatile bool cascade_pid_active = false;   // true while the PID owns the motors
+
+  // Below this height an invalid reading means the claw is sitting on top of
+  // the lidar (closer than its minimum range), i.e. the cascade is at 0 --
+  // not that the sensor lost its target.
+  static const double CASCADE_BOTTOM_BLIND_IN = 3;
+
+  // Is the clawHeight sensor currently returning a real reading? The V5
+  // distance sensor reports ~9999 mm when it sees no object, which would
+  // look like a 390" error and slam the lift at full volts.
+  static bool cascadeSensorValid() {
+    return clawHeight.isObjectDetected() && clawHeight.objectDistance(mm) < 9000;
+  }
+
+  double getCascadeHeight() {
+    static double last_valid_in = 0;
+    if (cascadeSensorValid()) {
+      last_valid_in = clawHeight.objectDistance(distanceUnits::in);
+      return last_valid_in;
+    }
+    if (last_valid_in <= CASCADE_BOTTOM_BLIND_IN) {
+      // No reading and we were last near the bottom: the claw is on top of
+      // the lidar, so the cascade is at 0.
+      last_valid_in = 0;
+      return 0;
+    }
+    // No reading while up high: genuine dropout. Hold the last good value so
+    // one bad sample can't corrupt the PID or a relative moveCascade() call.
+    return last_valid_in;
+  }
+
+  void moveCascadeTo(double heightIn, double timeLimitMsec, double maxVolts) {
+    if (heightIn < 0) heightIn = 0;
+    
+    if (heightIn > CASCADE_MAX_HEIGHT_IN) heightIn = CASCADE_MAX_HEIGHT_IN;
+    cascade_target_in = heightIn;
+    cascade_timeout_ms = timeLimitMsec;
+    cascade_max_volts = fabs(maxVolts);
+    cascade_cancelled = false;
+    cascade_pid_active = true; // set before the gen bump so callers can poll right away
+    cascade_cmd_gen = cascade_cmd_gen + 1;
+  }
+
+  void moveCascade(double deltaIn, double timeLimitMsec, double maxVolts) {
+    moveCascadeTo(getCascadeHeight() + deltaIn, timeLimitMsec, maxVolts);
+  }
+
+  void cancelCascadeMove() {
+    // The worker sees the flag within one 10 ms tick and abandons the move
+    // without a final motor command -- the canceller owns the motors now.
+    cascade_cancelled = true;
+    cascade_pid_active = false;
+  }
+
+  static void cascadePIDTask() {
+    int run_gen = 0;
+    while (true) {
+      if (cascade_cmd_gen != run_gen && !cascade_cancelled) {
+        int my_gen = cascade_cmd_gen;
+        run_gen = my_gen;
+
+        // Fresh PID per move: PID::arrived latches true once reached and
+        // setTarget never clears it.
+        PID pid = PID(cascade_kp, cascade_ki, cascade_kd);
+        pid.setTarget(cascade_target_in);
+        // The voltage needed to hold the lift grows with extension (~2.7 V
+        // low, ~6+ V near the top), so the integral must be allowed to wind
+        // up to ~8 V and to accumulate from ~5" out (the up-move stall zone).
+        pid.setIntegralMax(8);
+        pid.setIntegralRange(5);
+        pid.setSmallBigErrorTolerance(0.25, 0.75); // inches
+        pid.setSmallBigErrorDuration(50, 250);     // msec
+        pid.setDerivativeTolerance(0.5);
+
+        double start_time = Brain.timer(msec);
+        double sensor_lost_ms = 0;
+        while (!pid.targetArrived() &&
+               Brain.timer(msec) - start_time <= cascade_timeout_ms &&
+               cascade_cmd_gen == my_gen && !cascade_cancelled) {
+          if (cascadeSensorValid() ||
+              getCascadeHeight() <= CASCADE_BOTTOM_BLIND_IN) {
+            // A blind sensor near the bottom is expected (claw on the lidar,
+            // height reads as 0) -- only count dropouts that happen up high.
+            sensor_lost_ms = 0;
+          } else {
+            // getCascadeHeight() freezes on the last good value during a
+            // dropout; if the sensor stays lost, stop where we are instead
+            // of driving blind on a stale reading.
+            sensor_lost_ms += 10;
+            if (sensor_lost_ms > 1000) break;
+          }
+          double out = pid.update(getCascadeHeight());
+          out += cascade_kf; // gravity feedforward (0 unless tuned in)
+          if (out > cascade_max_volts) out = cascade_max_volts;
+          if (out < -cascade_max_volts) out = -cascade_max_volts;
+          cascade_last_output = out;
+          // positive error = target above current height -> up = fwd volts
+          // (fwd is up: flipCup drives reverse to put the claw down on the
+          // lidar; the "cascade up" comment on R2 in cascadeIntake is wrong)
+          // (intake is ratcheted to the cascade, so it gets the same command)
+          leftCascade.spin(fwd, out, volt);
+          rightCascade.spin(fwd, out, volt);
+          intake.spin(fwd, out, volt);
+          wait(10, msec);
+        }
+        if (cascade_cmd_gen == my_gen && !cascade_cancelled) {
+          // Arrived or timed out (not cancelled/superseded): hold height.
+          leftCascade.stop(hold);
+          rightCascade.stop(hold);
+          intake.stop(hold);
+          cascade_pid_active = false;
+          cascade_last_output = 0;
+        }
+      } else if (cascade_cmd_gen != run_gen) {
+        run_gen = cascade_cmd_gen; // command was cancelled before pickup
+      }
+      wait(10, msec);
+    }
+  }
+
+  void startCascadePID() {
+    // `static thread` initializes exactly once (same idiom as startTracking),
+    // so calling this from both runAutonomous and runDriver is safe.
+    static thread worker = thread(cascadePIDTask);
+  }
+
+  /*
+  * dropCascadeToPin
+  * Drives the cascade down at a fixed voltage until the clawHeight sensor
+  * shows it has stopped falling, i.e. until it lands on the pin, then holds.
+  * Blocking. Follows the same ownership protocol as the PID worker: it
+  * aborts without a final motor command if a manual input cancels it or a
+  * new moveCascadeTo supersedes it mid-drop.
+  */
+  void dropCascadeToPin(double timeLimitMsec, double dropVolts) {
+    cancelCascadeMove();
+    wait(20, msec); // one worker tick so it abandons before we command the motors
+    int my_gen = cascade_cmd_gen;
+    cascade_pid_active = true; // keeps cascadeIntake's idle-stop off the motors
+    // reverse = down (fwd is up, see cascadePIDTask)
+    leftCascade.spin(reverse, dropVolts, volt);
+    rightCascade.spin(reverse, dropVolts, volt);
+    intake.spin(reverse, dropVolts, volt);
+
+    double start_time = Brain.timer(msec);
+    // Stall detection from the clawHeight sensor: the height is checked in
+    // STALL_WINDOW_MS windows (long enough to average out sensor noise);
+    // if it changed less than STALL_MOVE_IN over a window, the cascade has
+    // stopped falling -- it's on the pin.
+    const double STALL_WINDOW_MS = 100;
+    const double STALL_MOVE_IN = 0.15;
+    double window_height = getCascadeHeight();
+    double window_time = start_time;
+    while (Brain.timer(msec) - start_time <= timeLimitMsec) {
+      if (cascade_cmd_gen != my_gen || !cascade_pid_active) {
+        return; // cancelled or superseded: the new owner has the motors
+      }
+      double now = Brain.timer(msec);
+      // 150 ms grace so the standstill at spin-up doesn't read as the pin
+      if (now - start_time > 150 && now - window_time >= STALL_WINDOW_MS) {
+        double h = getCascadeHeight();
+        if (fabs(h - window_height) < STALL_MOVE_IN) break; // on the pin
+        window_height = h;
+        window_time = now;
+      }
+      wait(10, msec);
+    }
+    leftCascade.stop(hold);
+    rightCascade.stop(hold);
+    intake.stop(hold);
+    cascade_pid_active = false;
+  }
+
+  /*
   * cascadeIntake
   * Runs the cascade lift + intake together off controller_1's R1/R2 bumpers.
   * R2 = cascade up (fixed), R1 = intake/down at the shared `power` (so colorSort
@@ -90,19 +292,23 @@ int timeLimit = 3000;
   void cascadeIntake() {
     while (true) {
       if (controller_1.ButtonR2.pressing()) {
-        // cascade up
+        // cascade up -- manual input overrides an active PID move
+        if (cascade_pid_active) cancelCascadeMove();
         intaking = false;
         leftCascade.spin(reverse, 12, volt);
         rightCascade.spin(reverse, 12, volt);
         intake.spin(reverse, 12, volt);
       } else if (controller_1.ButtonR1.pressing()) {
         // intake / cascade down at the shared power (colorSort-modulated)
+        if (cascade_pid_active) cancelCascadeMove();
         intaking = true;
         leftCascade.spin(fwd, power, pct);
         rightCascade.spin(fwd, power, pct);
         intake.spin(fwd, power, pct);
       }
-      else {
+      else if (!cascade_pid_active) {
+        // idle-stop only when the PID doesn't own the cascade motors,
+        // otherwise this 10 ms stop() would strobe against the PID output
         intaking = false;
         leftCascade.stop();
         rightCascade.stop();
@@ -128,6 +334,7 @@ int timeLimit = 3000;
               while(controller_1.ButtonDown.pressing()){
                   wait(10,msec);
               }
+              cancelCascadeMove();
               while(clawHeight.objectDistance(mm) < 15){
                   leftCascade.spin(reverse,12,volt);
                   rightCascade.spin(reverse,12,volt);
@@ -146,6 +353,7 @@ int timeLimit = 3000;
               while(controller_1.ButtonRight.pressing()){
                   wait(10,msec);
               }
+              cancelCascadeMove();
 
               claw.set(false);
               wait(10,msec);
@@ -172,7 +380,7 @@ int timeLimit = 3000;
 
   void cupUp(){
       while(1){
-          if(!intaking && clawHeight.objectDistance(mm) < 15 && claw.value()==1){
+          if(!intaking && !cascade_pid_active && clawHeight.objectDistance(mm) < 15 && claw.value()==1){
                 while(clawHeight.objectDistance(mm) < 15){
                 leftCascade.spin(reverse,12,volt);
                 rightCascade.spin(reverse,12,volt);
@@ -415,32 +623,32 @@ std::string classifyHue(double hue) {
 
   /*
   * toggleToggle
-  * Toggles the pneumatic wing on each press-and-release of ButtonB.
+  * Toggles the pneumatic toggle on each press-and-release of ButtonB.
   */
   void toggleToggle() {
-    bool winged = false;
+    bool toggleed = false;
     while (true) {
       if (controller_1.ButtonB.pressing()) {
         while (controller_1.ButtonB.pressing()) {
           wait(10, msec);
         }
-        winged = !winged;
+        toggleed = !toggleed;
       }
-      wing.set(winged);
+      toggle.set(toggleed);
       wait(10, msec);
     }
   }
 
   void clawToggle() {
-    bool winged = false;
+    bool toggleed = false;
     while (true) {
       if (controller_1.ButtonA.pressing()) {
         while (controller_1.ButtonA.pressing()) {
           wait(10, msec);
         }
-        winged = !winged;
+        toggleed = !toggleed;
       }
-      claw.set(winged);
+      claw.set(toggleed);
       wait(10, msec);
     }
   }
@@ -469,12 +677,14 @@ std::string classifyHue(double hue) {
     // is what getInertialHeading()/odom read -- setHeading() would not reset it.
     setPos(0, -48, 0);
 
+    startCascadePID(); // cascade PID worker (no-op until a move is commanded)
+
     thread cascade = thread(cascadeIntake);
     thread claw_raise = thread(cupUp);
     thread sort = thread(colorSort);
     thread sort_timer = thread(colorSort_Timer);
     thread pin_swap_watchdog = thread(pinSwapWatchdog);
-    thread wing_toggle = thread(toggleToggle);
+    thread toggle_toggle = thread(toggleToggle);
     thread switch_grab_point = thread(changeGrabPoint);
     thread flip_cup = thread(flipCup);
     thread claw = thread(clawToggle);

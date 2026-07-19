@@ -551,12 +551,13 @@ void curveCircle(double result_angle_deg, double center_radius, double time_limi
  * Swing
  * Performs a swing turn, rotating the robot around a point while driving forward or backward.
  * - swing_angle: Target angle to swing to (in degrees).
+ * - drive_side: Which side of the drive moves (left or right); the other side holds.
  * - drive_direction: Direction to drive (1 for forward, -1 for backward).
  * - time_limit_msec: Maximum time allowed for the swing (in milliseconds).
  * - exit: If true, stops the robot at the end; if false, allows chaining.
  * - max_output: Maximum voltage output to motors.
  */
-void swing(double swing_angle, double drive_direction, double time_limit_msec, bool exit, double max_output) {
+void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit, double max_output) {
   stopChassis(vex::brakeType::coast); // Stop chassis before starting swing
   is_turning = true;                  // Set turning state
   double threshold = 1;
@@ -586,12 +587,12 @@ void swing(double swing_angle, double drive_direction, double time_limit_msec, b
   int index = 1;
   int choice = 1;
 
-  // Determine which side to swing and direction
-  if(swing_angle - correct_angle < 0 && drive_direction == 1) {
+  // Map the chosen drive side + direction to the swing case
+  if(drive_side == vex::turnType::right && drive_direction == 1) {
     choice = 1;
-  } else if(swing_angle - correct_angle > 0 && drive_direction == 1) {
+  } else if(drive_side == vex::turnType::left && drive_direction == 1) {
     choice = 2;
-  } else if(swing_angle - correct_angle < 0 && drive_direction == -1) {
+  } else if(drive_side == vex::turnType::left && drive_direction == -1) {
     choice = 3;
   } else {
     choice = 4;
@@ -1261,8 +1262,10 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
  * - exit: If true, stops the robot at the end; if false, allows chaining.
  * - max_output: Maximum voltage output to motors.
  * - overturn: If true, allows overturning for sharp turns.
+ * - slow_dist: Distance from target (in inches) at which to start slowing down (0 disables).
+ * - slow_output: Voltage cap when at the target; ramps linearly from max_output at slow_dist.
  */
-void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit, double max_output, bool overturn) {
+void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit, double max_output, bool overturn, double slow_dist, double slow_output) {
   stopChassis(vex::brakeType::coast); // Stop chassis before moving
   is_turning = true;                  // Set turning state
   double threshold = 0.5;
@@ -1357,8 +1360,14 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
       left_output = -slip_speed;
     }
 
+    // Ramp the voltage cap down from max_output to slow_output inside slow_dist
+    double effective_max = max_output;
+    if(slow_dist > 0 && hypotenuse < slow_dist) {
+      effective_max = slow_output + (max_output - slow_output) * (hypotenuse / slow_dist);
+    }
+
     // Overturn logic for sharp turns
-    overturn_value = fabs(left_output) + fabs(correction_output) - max_output;
+    overturn_value = fabs(left_output) + fabs(correction_output) - effective_max;
     if(overturn_value > 0 && overturn) {
       if(left_output > 0) {
         left_output -= overturn_value;
@@ -1372,7 +1381,7 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
     right_output = right_output - correction_output;
 
     // Max Output Check
-    scaleToMax(left_output, right_output, max_output);
+    scaleToMax(left_output, right_output, effective_max);
 
     // Max Acceleration/Deceleration Check
     if(prev_left_output - left_output > max_slew_rev) {

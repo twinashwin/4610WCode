@@ -17,7 +17,7 @@ double normalizeTarget(double angle);
 void turnToAngle(double turn_angle, double time_limit_msec, bool exit = true, double max_output = 12);
 void driveTo(double distance_in, double time_limit_msec, bool exit = true, double max_output = 12);
 void curveCircle(double result_angle_deg, double center_radius, double time_limit_msec, bool exit = true, double max_output = 12);
-void swing(double swing_angle, double drive_direction, double time_limit_msec, bool exit = true, double max_output = 12);
+void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit = true, double max_output = 12);
 
 void stopChassis(vex::brakeType type = vex::brake);
 void resetChassis();
@@ -31,7 +31,7 @@ void trackXOdomWheel();
 void trackYOdomWheel();
 void turnToPoint(double x, double y, int dir, double time_limit_msec);
 void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false);
-void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false);
+void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double slow_dist = 0, double slow_output = 4);
 
 void resetPositionWithSensor(vex::distance& sensor, double sensor_offset, double sensor_angle_deg, double field_half_size = 72);
 void resetPositionFront();

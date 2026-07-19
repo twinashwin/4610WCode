@@ -20,9 +20,9 @@ motor right_chassis2 = motor(PORT6, ratio18_1, false);
 motor right_chassis3 = motor(PORT7, ratio6_1, false);
 
 // Cascade/intake motors
-motor leftCascade = motor(PORT9,ratio6_1,false);
-motor rightCascade = motor(PORT10, ratio6_1,true);
-motor intake = motor(PORT1, ratio6_1, true);
+motor leftCascade = motor(PORT9,ratio6_1,true);
+motor rightCascade = motor(PORT10, ratio6_1,false);
+motor intake = motor(PORT1, ratio6_1, false);
 
 // Motor groups for cascade/intake and chassis
 motor_group ratchetSystem = (leftCascade, rightCascade, intake);
@@ -54,17 +54,14 @@ distance postFlip = distance(PORT20);
 
 
 /*================THREE WIRE DEVICES==================*/
-digital_out claw = digital_out(Brain.ThreeWirePort.C);
-digital_out clawFlip = digital_out(Brain.ThreeWirePort.B);
+digital_out claw = digital_out(Brain.ThreeWirePort.G);
+digital_out clawFlip = digital_out(Brain.ThreeWirePort.H);
 digital_out pinSwap = digital_out(Brain.ThreeWirePort.D);
-digital_out colorFlipper = digital_out(Brain.ThreeWirePort.A);
-digital_out hood = digital_out(Brain.ThreeWirePort.E);
+digital_out hood = digital_out(Brain.ThreeWirePort.B);
 
-limit pinSwapLimit1 = limit(Brain.ThreeWirePort.F);
-limit pinSwapLimit2 = limit(Brain.ThreeWirePort.G);
 
-// Pneumatic wing (toggled by the driver)
-digital_out wing = digital_out(Brain.ThreeWirePort.H);
+// Pneumatic toggle (toggled by the driver)
+digital_out toggle = digital_out(Brain.ThreeWirePort.A);
 
 // ============================================================================
 // USER-CONFIGURABLE PARAMETERS (CHANGE BEFORE USING THIS TEMPLATE)
@@ -84,6 +81,19 @@ double distance_kp = 1.1, distance_ki = 0, distance_kd = 8;
 double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
 double heading_correction_kp = 0.6, heading_correction_ki = 0, heading_correction_kd = 4;
 
+// cascade_* : Lift height PID (inches from the clawHeight sensor -> volts).
+// Tune with calibratePID(3) (set pid_mode = 3 in runAutonomous):
+//   1. kd = 0, ki = 0. If the lift crawls or stops short, raise cascade_kp
+//      ~50% per run; if it overshoots/oscillates, back off ~25%. Goal: fast
+//      approach with at most one small overshoot.
+//   2. Add cascade_kd (start at 5x kp, step +5) until the overshoot damps.
+//      Jitter means the derivative is amplifying distance-sensor noise ->
+//      lower kd (or loosen the tolerances in cascadePIDTask).
+//   3. Only if up-moves settle consistently short: try cascade_kf = 1.0 volt
+//      first; otherwise ki = 0.02-0.05. stop(hold) holds height after arrival.
+double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
+double cascade_kf = 1.0; // constant gravity feedforward (volts, + pushes up)
+
 // Enable or disable the use of tracking wheels
 bool using_horizontal_tracker = true;  // Set to true if a horizontal tracking wheel is installed and used for odometry
 bool using_vertical_tracker = true;   // Set to true if a vertical tracking wheel is installed and used for odometry
@@ -91,7 +101,7 @@ bool using_vertical_tracker = true;   // Set to true if a vertical tracking whee
 // IGNORE THESE IF YOU ARE NOT USING TRACKING WHEELS
 // These comments are in the perspective of a top down view of the robot when the robot is facing vertical
 // Vertical distance from the center of the bot to the horizontal tracking wheel (in inches, positive is when the wheel is behind the center)
-double horizontal_tracker_dist_from_center = -3;
+double horizontal_tracker_dist_from_center = 3;
 // Horizontal distance from the center of the bot to the vertical tracking wheel (in inches, positive is when the wheel is to the right of the center)
 double vertical_tracker_dist_from_center = 0;
 double horizontal_tracker_diameter = 2.059; // Diameter of the horizontal tracker wheel (in inches)
