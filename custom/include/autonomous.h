@@ -7,3 +7,4 @@ void redGoalRush();
 void calibratePID(int mode);
 void trackingAuto();
 void qual_right();
+void skills_1();

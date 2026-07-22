@@ -198,3 +198,36 @@ void qual_right(){
 
 
 }
+
+void skills_1(){
+    setPos(-4, -60, 0);
+    printPos();
+    moveCascadeTo(6.5,1000);
+    driveTo(3.5,500,true,12);
+    toggle.set(true);
+    wait(1000,msec);
+    swing(305,left,-1,250,true,12);
+    swing(0,left,1,500,true,12);
+    swing(315,left,-1,250,true,12);
+    resetPositionBack();
+    printPos();
+    boomerang(0,-48,1,45,.4,2000,false);
+    moveToPoint(-21,-48,-1,2000,true,12);
+    // driveTo(-20,1000,true,10);
+    moveCascadeTo(3,1000);
+    while (cascade_pid_active) wait(10, msec);
+    claw.set(true);
+    //22, 38
+    //
+    boomerang(0,-48,1,65,.4,2500,true);
+    printPos();
+    moveCascadeTo(0,1000);
+    driveTo(-30,1000,true,8);
+    swing(0,left,1,500,true,12);
+    claw.set(false);
+    // swing(315,right,1,500,true,12);
+    turnToAngle(315,500);
+    boomerang(-44,-44,1,90,.3,3000);
+    driveTo(-24,1000);
+    stopChassis(coast);
+}

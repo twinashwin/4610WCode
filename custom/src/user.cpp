@@ -36,7 +36,8 @@
     startCascadePID(); // cascade PID worker (no-op until a move is commanded)
     int pid_mode = 3;
    //calibratePID(pid_mode);
-   qual_right();
+  //  qual_right();
+    skills_1();
   }
 
   // controller_1 input variables (snake_case)
