@@ -160,20 +160,14 @@ void qual_right(){
     correct_angle = 90;
     claw.set(false);
     hood.set(true);
-    moveCascadeTo(9, 1000);
+    moveCascadeTo(6, 1000);
     // go to first goal
     moveToPoint(49, 19, -1, 1000);
-    moveCascadeTo(.5, 1000);
-    while (cascade_pid_active) wait(10, msec);
+    dropCascadeToPin();
     claw.set(true);
     moveToPoint(45, 12, 1, 2000, false);
-    
-
-    
+    toggle.set(true);
     moveToPoint(63, 15, -1, 1000);
-    // maybe make this one mvmnt
-
-  
     swing(270, right, -1, 750);
     turnToAngle(320, 1000);
     swing(230, right, 1, 1000);
@@ -181,20 +175,24 @@ void qual_right(){
     swing(270, right, -1, 500);
     driveTo(-3, 500);
     claw.set(false);
+    toggle.set(false);
+    moveCascadeTo(9, 1000);
     turnToAngle(200, 1000);
-    moveCascadeTo(6, 1000);
     moveToPoint(50, 5, 1, 1000);
     
-    moveToPoint(49, 19, -1, 1000);
-    moveCascadeTo(3, 1000);
-    while (cascade_pid_active) wait(10, msec);
+    moveToPoint(48, 17, -1, 1000);
+    dropCascadeToPin();
     claw.set(true);
     driveTo(12, 1000, false);
-    boomerang(28, 20, -1, 135, 0.4, 1000, false, 12, false, 5, 10);
+    boomerang(27, 19, -1, 135, 0.4, 1000, true, 12, false);
     wait(500, msec);
-    driveTo(-2, 1000, true, 7);
+    driveTo(-6, 1000, true, 5);
     claw.set(false);
-    wait(500, msec);
+    moveCascade(18, 1000);
+    boomerang(43, -19, -1, -43, 0.4, 4000, false, 12, true);
+    driveTo(-6, 1000);
+    dropCascadeToPin();
+    
 
 
 }

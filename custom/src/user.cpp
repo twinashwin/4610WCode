@@ -36,8 +36,17 @@
     startCascadePID(); // cascade PID worker (no-op until a move is commanded)
     int pid_mode = 3;
    //calibratePID(pid_mode);
+<<<<<<< Updated upstream
   //  qual_right();
     skills_1();
+=======
+   double auton_start = Brain.timer(msec);
+   qual_right();
+   double auton_time = (Brain.timer(msec) - auton_start) / 1000.0;
+   controller_1.Screen.clearScreen();
+   controller_1.Screen.setCursor(1, 1);
+   controller_1.Screen.print("Auton: %.2f s", auton_time);
+>>>>>>> Stashed changes
   }
 
   // controller_1 input variables (snake_case)
