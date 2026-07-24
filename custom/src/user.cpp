@@ -290,15 +290,19 @@ int timeLimit = 3000;
   * R2 = cascade up (fixed), R1 = intake/down at the shared `power` (so colorSort
   * can modulate it). L1/L2 select the color the sorter should keep.
   */
+
+  bool cascadeRunning = false;
+
   void cascadeIntake() {
     while (true) {
-      if (controller_1.ButtonR2.pressing()) {
+      if (controller_1.ButtonL1.pressing()) {
         // cascade up -- manual input overrides an active PID move
         if (cascade_pid_active) cancelCascadeMove();
         intaking = false;
         leftCascade.spin(reverse, 12, volt);
         rightCascade.spin(reverse, 12, volt);
         intake.spin(reverse, 12, volt);
+        cascadeRunning = true;
       } else if (controller_1.ButtonR1.pressing()) {
         // intake / cascade down at the shared power (colorSort-modulated)
         if (cascade_pid_active) cancelCascadeMove();
@@ -306,6 +310,7 @@ int timeLimit = 3000;
         leftCascade.spin(fwd, power, pct);
         rightCascade.spin(fwd, power, pct);
         intake.spin(fwd, power, pct);
+        cascadeRunning = false;
       }
       else if (!cascade_pid_active) {
         // idle-stop only when the PID doesn't own the cascade motors,
@@ -314,12 +319,13 @@ int timeLimit = 3000;
         leftCascade.stop();
         rightCascade.stop();
         intake.stop();
+        cascadeRunning = false;
       }
 
       // Pick the color the sorter keeps (the other colors get flipped out)
-      if (controller_1.ButtonL1.pressing()) {
+      if (controller_1.ButtonR1.pressing()) {
         expectedColor = "Blue";
-      } else if (controller_1.ButtonL2.pressing()) {
+      } else if (controller_1.ButtonR2.pressing()) {
         expectedColor = "Yellow";
       }
       wait(10, msec);
@@ -348,10 +354,30 @@ int timeLimit = 3000;
       }
   }
 
-  void changeGrabPoint(){
+
+  void flipPinCup(){
       while(1){
           if(controller_1.ButtonRight.pressing()){
               while(controller_1.ButtonRight.pressing()){
+                  wait(10,msec);
+              }
+              cancelCascadeMove();
+              while(clawHeight.objectDistance(mm) < 30){
+                  leftCascade.spin(reverse,12,volt);
+                  rightCascade.spin(reverse,12,volt);
+                  intake.spin(reverse,12,volt);
+              }
+
+              clawFlip.set(!clawFlip.value());
+
+          }
+      }
+  }
+
+  void changeGrabPoint(){
+      while(1){
+          if(controller_1.ButtonB.pressing()){
+              while(controller_1.ButtonB.pressing()){
                   wait(10,msec);
               }
               cancelCascadeMove();
@@ -629,8 +655,8 @@ std::string classifyHue(double hue) {
   void toggleToggle() {
     bool toggleed = false;
     while (true) {
-      if (controller_1.ButtonB.pressing()) {
-        while (controller_1.ButtonB.pressing()) {
+      if (controller_1.ButtonY.pressing()) {
+        while (controller_1.ButtonY.pressing()) {
           wait(10, msec);
         }
         toggleed = !toggleed;
@@ -643,8 +669,8 @@ std::string classifyHue(double hue) {
   void clawToggle() {
     bool toggleed = false;
     while (true) {
-      if (controller_1.ButtonA.pressing()) {
-        while (controller_1.ButtonA.pressing()) {
+      if (controller_1.ButtonL2.pressing()) {
+        while (controller_1.ButtonL2.pressing()) {
           wait(10, msec);
         }
         toggleed = !toggleed;
@@ -665,6 +691,21 @@ std::string classifyHue(double hue) {
     }
   }
 
+  void hoodManager(){
+      while(1){
+        if(!intaking || clawHeight.objectDistance(mm)>15){
+
+            if(hood.value()==0){
+                std::cout << "entered loop";
+                hood.set(true);
+            }
+        }else{
+          hood.set(false);
+      }
+      wait(10,msec);
+    }
+  }
+
   void runDriver() {
     claw.set(false);
     stopChassis(coast);
@@ -682,9 +723,10 @@ std::string classifyHue(double hue) {
 
     thread cascade = thread(cascadeIntake);
     thread claw_raise = thread(cupUp);
-    thread sort = thread(colorSort);
-    thread sort_timer = thread(colorSort_Timer);
-    thread pin_swap_watchdog = thread(pinSwapWatchdog);
+    thread hood = thread(hoodManager);
+   // thread sort = thread(colorSort);
+  //  thread sort_timer = thread(colorSort_Timer);
+   // thread pin_swap_watchdog = thread(pinSwapWatchdog);
     thread toggle_toggle = thread(toggleToggle);
     thread switch_grab_point = thread(changeGrabPoint);
     thread flip_cup = thread(flipCup);

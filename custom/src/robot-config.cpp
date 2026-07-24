@@ -20,9 +20,9 @@ motor right_chassis2 = motor(PORT6, ratio18_1, false);
 motor right_chassis3 = motor(PORT7, ratio6_1, false);
 
 // Cascade/intake motors
-motor leftCascade = motor(PORT9,ratio6_1,true);
-motor rightCascade = motor(PORT10, ratio6_1,false);
-motor intake = motor(PORT1, ratio6_1, false);
+motor leftCascade = motor(PORT9,ratio6_1,false);
+motor rightCascade = motor(PORT10, ratio6_1,true);
+motor intake = motor(PORT1, ratio6_1, true);
 
 // Motor groups for cascade/intake and chassis
 motor_group ratchetSystem = (leftCascade, rightCascade, intake);
@@ -55,9 +55,9 @@ distance postFlip = distance(PORT20);
 
 /*================THREE WIRE DEVICES==================*/
 digital_out claw = digital_out(Brain.ThreeWirePort.G);
-digital_out clawFlip = digital_out(Brain.ThreeWirePort.H);
+digital_out clawFlip = digital_out(Brain.ThreeWirePort.F);
 digital_out pinSwap = digital_out(Brain.ThreeWirePort.D);
-digital_out hood = digital_out(Brain.ThreeWirePort.B);
+digital_out hood = digital_out(Brain.ThreeWirePort.H);
 
 
 // Pneumatic toggle (toggled by the driver)
