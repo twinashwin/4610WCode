@@ -36,19 +36,16 @@
     startCascadePID(); // cascade PID worker (no-op until a move is commanded)
     int pid_mode = 3;
    //calibratePID(pid_mode);
-<<<<<<< Updated upstream
-  //  qual_right();
-    skills_1();
-=======
    double auton_start = Brain.timer(msec);
    qual_right();
    double auton_time = (Brain.timer(msec) - auton_start) / 1000.0;
    controller_1.Screen.clearScreen();
    controller_1.Screen.setCursor(1, 1);
    controller_1.Screen.print("Auton: %.2f s", auton_time);
->>>>>>> Stashed changes
   }
 
+
+  
   // controller_1 input variables (snake_case)
   int ch1, ch2, ch3, ch4;
   bool l1, l2, r1, r2;
@@ -304,7 +301,7 @@ int timeLimit = 3000;
 
   void cascadeIntake() {
     while (true) {
-      if (controller_1.ButtonL1.pressing()) {
+      if (controller_1.ButtonR2.pressing()) {
         // cascade up -- manual input overrides an active PID move
         if (cascade_pid_active) cancelCascadeMove();
         intaking = false;
@@ -334,7 +331,7 @@ int timeLimit = 3000;
       // Pick the color the sorter keeps (the other colors get flipped out)
       if (controller_1.ButtonR1.pressing()) {
         expectedColor = "Blue";
-      } else if (controller_1.ButtonR2.pressing()) {
+      } else if (controller_1.ButtonL1.pressing()) {
         expectedColor = "Yellow";
       }
       wait(10, msec);
@@ -366,6 +363,7 @@ int timeLimit = 3000;
 
   void flipPinCup(){
       while(1){
+        std::cout << clawHeight.objectDistance(mm);
           if(controller_1.ButtonRight.pressing()){
               while(controller_1.ButtonRight.pressing()){
                   wait(10,msec);
@@ -416,7 +414,7 @@ int timeLimit = 3000;
 
   void cupUp(){
       while(1){
-          if(!intaking && !cascade_pid_active && clawHeight.objectDistance(mm) < 15 && claw.value()==1){
+          if(!intaking && !cascade_pid_active && clawHeight.objectDistance(mm) < 15 && claw.value()==0){
                 while(clawHeight.objectDistance(mm) < 15){
                 leftCascade.spin(reverse,12,volt);
                 rightCascade.spin(reverse,12,volt);
@@ -704,12 +702,13 @@ std::string classifyHue(double hue) {
       while(1){
         if(!intaking || clawHeight.objectDistance(mm)>15){
 
-            if(hood.value()==0){
+            if(hood.value()==1){
                 std::cout << "entered loop";
-                hood.set(true);
+                hood.set(false);
             }
         }else{
-          hood.set(false);
+          hood.set(true);
+          std::cout << intaking;
       }
       wait(10,msec);
     }
@@ -739,6 +738,7 @@ std::string classifyHue(double hue) {
     thread toggle_toggle = thread(toggleToggle);
     thread switch_grab_point = thread(changeGrabPoint);
     thread flip_cup = thread(flipCup);
+    thread flip_pin_cup = thread(flipPinCup);
     thread claw = thread(clawToggle);
     thread get_point = thread(getPoint);
     thread drive;
