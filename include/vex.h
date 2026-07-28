@@ -15,7 +15,9 @@
 #include "v5.h"
 #include "v5_vcs.h"
 
-#include "../custom/include/robot-config.h"
+// Every device and tuning constant on the robot, so that including vex.h is
+// enough to reach them from any file. See custom/include/config/devices.h.
+#include "config/devices.h"
 
 #define waitUntil(condition)                                                   \
   do {                                                                         \

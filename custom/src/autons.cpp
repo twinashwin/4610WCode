@@ -1,0 +1,307 @@
+/*----------------------------------------------------------------------------*/
+/*                                                                            */
+/*  autons.cpp                                                                */
+/*                                                                            */
+/*  Every autonomous routine, the table the selector reads, and                */
+/*  runAutonomous() -- the entry point the competition switch calls.           */
+/*                                                                            */
+/*  FIELD COORDINATES are inches from the center of the field, with +Y toward  */
+/*  the far side and +X to the right. Headings are degrees, 0 = facing +Y,     */
+/*  increasing clockwise. A routine's first job is always to tell odometry     */
+/*  where it is starting with setPos(), because everything after that is       */
+/*  relative to it.                                                           */
+/*                                                                            */
+/*  A note on the motion calls, all from include/motor-control.h:              */
+/*    driveTo(inches, ms)              straight line                          */
+/*    turnToAngle(deg, ms)             turn in place                          */
+/*    moveToPoint(x, y, dir, ms)       drive to a coordinate; dir 1 = forward, */
+/*                                     -1 = backward                          */
+/*    boomerang(x, y, dir, angle, ...) arrive at a coordinate on a heading     */
+/*    swing(deg, side, dir, ms)        turn around one side of the drive       */
+/*    resetPosition*()                 snap the pose off a field wall          */
+/*  The trailing `exit` argument on several of them means "settle before       */
+/*  returning"; passing false chains straight into the next movement.          */
+/*                                                                            */
+/*----------------------------------------------------------------------------*/
+
+#include "vex.h"
+#include "motor-control.h"
+#include "pid.h"
+#include "utils.h"
+#include "autons.h"
+#include "selector.h"
+#include "telemetry.h"
+#include "subsystems/cascade.h"
+#include "subsystems/chassis.h"
+#include <cmath>
+
+namespace autons {
+
+// ============================================================================
+// PID tuning wrappers
+//
+// The table needs plain void() functions, so each tuning mode gets one.
+// ============================================================================
+
+static void tuneDrive() { calibratePID(1); }
+static void tuneTurn() { calibratePID(2); }
+static void tuneCascade() { calibratePID(3); }
+
+// ============================================================================
+// The routine table
+//
+// This is the list the selector screen draws, in this order. Keep it to 8
+// entries or fewer unless you also grow the grid in selector.cpp.
+// ============================================================================
+
+const Entry table[] = {
+    {Routine::QualRight,    "Qual Right",   qualRight},
+    {Routine::AWP,          "AWP",          awpAuto},
+    {Routine::Skills,       "Skills",       skills1},
+    {Routine::TrackingTest, "Tracking",     trackingTest},
+    {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
+    {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
+    {Routine::TuneCascade,  "Tune: Lift",   tuneCascade},
+};
+
+const int count = sizeof(table) / sizeof(table[0]);
+
+void run(Routine id) {
+  for (int i = 0; i < count; i++) {
+    if (table[i].id == id) {
+      table[i].run();
+      return;
+    }
+  }
+}
+
+const char* name(Routine id) {
+  for (int i = 0; i < count; i++) {
+    if (table[i].id == id) return table[i].name;
+  }
+  return "?";
+}
+
+// ============================================================================
+// Match routines
+// ============================================================================
+
+/*
+ * qualRight
+ * Right-side qualification auton. Starts at (63, 6.5) facing 90 degrees, with
+ * the claw open and the hood down.
+ *
+ * Scores two goals: drives out to the first goal, drops onto the pin and grabs
+ * it, works it into the corner with a series of swings, releases, then repeats
+ * on a second goal and carries it back across the field.
+ */
+void qualRight() {
+  setPos(63, 6.5, 90);
+  resetPositionFront();
+  correct_angle = 90;
+  claw_piston.set(false);
+  hood_piston.set(true);
+  cascade::moveTo(6, 1000);
+
+  // go to first goal
+  moveToPoint(49, 19, -1, 1000);
+  cascade::dropToPin();
+  claw_piston.set(true);
+  moveToPoint(45, 12, 1, 2000, false);
+  toggle_piston.set(true);
+  moveToPoint(63, 15, -1, 1000);
+
+  // work the goal into the corner
+  swing(270, right, -1, 750);
+  turnToAngle(320, 1000);
+  swing(230, right, 1, 1000);
+  driveTo(-4, 750);
+  swing(270, right, -1, 500);
+  driveTo(-3, 500);
+  claw_piston.set(false);
+  toggle_piston.set(false);
+
+  // second goal
+  cascade::moveTo(9, 1000);
+  turnToAngle(200, 1000);
+  moveToPoint(50, 5, 1, 1000);
+  moveToPoint(48, 17, -1, 1000);
+  cascade::dropToPin();
+  claw_piston.set(true);
+  driveTo(12, 1000, false);
+  boomerang(27, 19, -1, 135, 0.4, 1000, true, 12, false);
+  wait(500, msec);
+  driveTo(-6, 1000, true, 5);
+  claw_piston.set(false);
+
+  // carry back across the field
+  cascade::moveBy(18, 1000);
+  boomerang(43, -19, -1, -43, 0.4, 4000, false, 12, true);
+  driveTo(-6, 1000);
+  cascade::dropToPin();
+}
+
+/*
+ * awpAuto
+ * Autonomous win point. Starts at (12, -60) facing 180, backed up against the
+ * wall so the pose can be snapped off it.
+ *
+ * Short by design: raise the lift, nudge forward, then back off to touch.
+ */
+void awpAuto() {
+  setPos(12, -60, 180);
+  resetPositionBack();
+  correct_angle = 180;
+  cascade::moveBy(13, 5000);
+  driveTo(3, 500, false);
+  driveTo(-5, 1200, true);
+}
+
+/*
+ * skills1
+ * Programming skills run.
+ *
+ * The body below is commented out and was left that way in the original code.
+ * It is kept here rather than deleted so the route is not lost. The device and
+ * cascade calls inside it have been renamed along with everything else, so it
+ * will still compile if you uncomment it.
+ */
+void skills1() {
+  //     setPos(-4, -60, 0);
+  //     telemetry::printPos();
+  //     cascade::moveTo(6.5, 1000);
+  //     driveTo(3.5, 500, true, 12);
+  //     toggle_piston.set(true);
+  //     wait(1000, msec);
+  //     swing(305, left, -1, 250, true, 12);
+  //     swing(0, left, 1, 500, true, 12);
+  //     swing(315, left, -1, 250, true, 12);
+  //     resetPositionBack();
+  //     telemetry::printPos();
+  //     boomerang(0, -48, 1, 45, .4, 2000, false);
+  //     moveToPoint(-21, -48, -1, 2000, true, 12);
+  //     // driveTo(-20, 1000, true, 10);
+  //     cascade::moveTo(3, 1000);
+  //     while (cascade::isPidActive()) wait(10, msec);
+  //     claw_piston.set(true);
+  //     // 22, 38
+  //     //
+  //     boomerang(0, -48, 1, 65, .4, 2500, true);
+  //     telemetry::printPos();
+  //     cascade::moveTo(0, 1000);
+  //     driveTo(-30, 1000, true, 8);
+  //     swing(0, left, 1, 500, true, 12);
+  //     claw_piston.set(false);
+  //     // swing(315, right, 1, 500, true, 12);
+  //     turnToAngle(315, 500);
+  //     boomerang(-44, -44, 1, 90, .3, 3000);
+  //     driveTo(-24, 1000);
+  //     stopChassis(coast);
+}
+
+// ============================================================================
+// Test and tuning routines
+// ============================================================================
+
+void trackingTest() {
+  x_pos = 0;
+  y_pos = 48;
+  inertial_sensor.setHeading(0, deg);
+  while (true) {
+    telemetry::printPos();
+    wait(3, sec);
+  }
+}
+
+void calibratePID(int mode) {
+  // Zero the pose so the readout is relative to the start of the test: a clean
+  // 48" drive reads ~(0, 48); a 90 degree turn ends at heading 90.
+  //
+  // Use setRotation, not setHeading: getInertialHeading() (and the odom / turn
+  // code) read inertial_sensor.rotation(), a separate accumulator that
+  // setHeading() does not touch.
+  x_pos = 0;
+  y_pos = 0;
+  inertial_sensor.setRotation(0, degrees);
+  resetChassis();  // zero drive encoders so the readouts reflect only this move
+
+  if (mode == 1) {
+    driveTo(48, 5000);
+
+  } else if (mode == 2) {
+    /**
+        turnToAngle(90, 5000);
+        wait(1, sec); // let the robot settle before reading the pose
+        telemetry::printPos();           // console log
+        turnToAngle(0, 5000); // return to 0 so you can run the test again without moving the bot
+        wait(1, sec); // let the robot settle before reading the pose
+        telemetry::printPos();           // console log
+        turnToAngle(-90, 5000); // turn to 90 again so you can read the controller screen
+        wait(1, sec); // let the robot settle before reading the pose
+        telemetry::printPos();           // console log
+        turnToAngle(0, 5000); // return to 0 so you can run the test again without moving the bot
+        wait(1, sec); // let the robot settle before reading the pose
+        telemetry::printPos();           // console log
+        turnToAngle(180, 5000); // turn to 90 again so you can read the controller screen
+        wait(1, sec); // let the robot settle before reading the pose
+        telemetry::printPos();           // console log
+        turnToAngle(0, 5000); // return to 0 so you can
+    */
+    telemetry::printPos();  // console log
+    setPos(24, -24, 180);
+    moveToPoint(48, -48, 1, 5000);
+    wait(1, sec);  // let the robot settle before reading the pose
+    telemetry::printPos();
+    // turnToAngle(90, 1000);
+    wait(1, sec);
+    telemetry::printPos();
+    resetPositionFront();
+    resetPositionRight();
+
+  } else if (mode == 3) {
+    // Cascade lift PID tune. The moves are non-blocking, so watchCascadeMove
+    // polls the subsystem while streaming telemetry.
+    cascade::start();
+    cascade::moveTo(6);  // large up-move
+    telemetry::watchCascadeMove("up 6");
+    cascade::moveTo(2);  // down-move: exposes gravity asymmetry
+    telemetry::watchCascadeMove("down 2");
+    cascade::moveBy(3);  // relative move from wherever it settled
+    telemetry::watchCascadeMove("rel +3");
+    cascade::moveTo(28, 6000);  // full travel: sensor must stay valid the whole way
+    telemetry::watchCascadeMove("top 28");
+    cascade::moveTo(0, 6000);   // full drop back to the bottom
+    telemetry::watchCascadeMove("home 0");
+  }
+
+  wait(1.5, sec);  // let the robot settle before reading the pose
+  telemetry::printPos();            // console log
+  telemetry::printPosController();  // controller screen
+}
+
+}  // namespace autons
+
+// ============================================================================
+// Autonomous entry point
+// ============================================================================
+
+/*
+ * runAutonomous
+ * Called by the competition switch. Runs whichever routine the selector is
+ * holding -- which is default_routine from config/tuning.cpp if nobody picked
+ * one -- and reports how long it took on the controller screen, so you can see
+ * at a glance whether the routine finished or ran out of match time.
+ */
+void runAutonomous() {
+  chassis::startTracking();  // no-op if pre-auton already started it
+  cascade::start();             // no-op until a move is commanded
+
+  double auton_start = Brain.timer(msec);
+  autons::run(selector::routine());
+  double auton_time = (Brain.timer(msec) - auton_start) / 1000.0;
+
+  controller_1.Screen.clearScreen();
+  controller_1.Screen.setCursor(1, 1);
+  controller_1.Screen.print("%s: %.2f s", autons::name(selector::routine()),
+                            auton_time);
+}

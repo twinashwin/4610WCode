@@ -4,8 +4,7 @@
 #include <ctime>
 #include <cmath>
 #include "motor-control.h"
-#include "../custom/include/autonomous.h"
-#include "../custom/include/robot-config.h"
+// Devices and tuning constants arrive through vex.h -> config/devices.h.
 
 // ============================================================================
 // INTERNAL STATE (DO NOT CHANGE)

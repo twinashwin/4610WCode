@@ -10,8 +10,9 @@
 #include "vex.h"
 #include "motor-control.h"
 #include "math.h"
-#include "../custom/include/autonomous.h"
-#include "../custom/include/user.h"
+// The three entry points below. robot.h also maps out where everything else in
+// custom/ lives.
+#include "robot.h"
 
 using namespace vex;
 
