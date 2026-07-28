@@ -2,22 +2,34 @@
 /*                                                                            */
 /*  subsystems/cascade.h                                                      */
 /*                                                                            */
-/*  The cascade lift and the intake that is ratcheted to it. Owns three        */
-/*  motors (left_cascade, right_cascade, intake_motor) and the                */
+/*  The cascade lift. Owns left_cascade, right_cascade and the                */
 /*  cascade_height_sensor lidar.                                              */
+/*                                                                            */
+/*  The intake used to be part of this subsystem, because it was ratcheted to  */
+/*  the lift and could only be commanded together with it. That ratchet is     */
+/*  gone -- see subsystems/intake.h. Nothing in this file touches              */
+/*  intake_motor, and nothing here should start to.                            */
 /*                                                                            */
 /*  HEIGHT CONVENTION: the sensor reads 0 in at the bottom and grows as the    */
 /*  lift rises, up to ~40.7 in at the top hard stop, so a height IS a sensor   */
-/*  reading. Raising the lift means spin(reverse, ...) on all three motors.    */
+/*  reading. Raising the lift means spin(reverse, ...) on both motors.         */
 /*                                                                            */
 /*  WHO OWNS THE MOTORS: only one thing may command the cascade motors at a    */
 /*  time. There are three claimants:                                          */
 /*    - the PID worker started by cascade::start(), running a moveTo/moveBy    */
 /*    - cascade::dropToPin(), which drives down until it stalls on the pin     */
-/*    - cascade::manualControl(), the driver's R1/R2 loop                      */
+/*    - cascade::manualControl(), the driver's L1/L2 loop                      */
 /*  Handoff goes through cascade::isPidActive() and cascade::cancelMove():     */
 /*  whoever wants the motors cancels the current move first, and the loser     */
 /*  abandons without issuing a final motor command. See cascade.cpp.           */
+/*                                                                            */
+/*  THE BOTTOM LIMIT: the lift hangs from a string on a spool. If the motors   */
+/*  keep driving down after the lift is already on the floor, the string pays  */
+/*  out its slack and re-wraps the other way around the spool, which hauls the */
+/*  lift back UP. None of the three claimants above may drive down past the    */
+/*  bottom, so all three go through one internal choke point that enforces a   */
+/*  latched bottom limit -- see atBottom() below and driveLift() in            */
+/*  cascade.cpp. Never spin the cascade motors directly.                       */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -74,33 +86,31 @@ void cancelMove();
 // True while a PID move owns the motors. Also true during dropToPin().
 bool isPidActive();
 
+// True while the lift is latched at the bottom. Every down command -- manual,
+// PID, or dropToPin -- is ignored until the lift is driven back up, which is
+// what keeps the string from re-spooling and lifting the cascade again.
+//
+// The latch is set from the lidar alone: a sustained dropout while descending
+// means the claw is sitting on the sensor, i.e. we are on the floor. One
+// consequence worth knowing: if the lidar fails outright the latch engages and
+// the lift cannot be driven down at all. That is the safe direction to fail --
+// driving down blind is exactly what wrecks the spool.
+bool atBottom();
+
 // BLOCKING. Drive the lift down at a fixed voltage until the height stops
 // changing, i.e. until it lands on the pin, then hold. Aborts without a final
-// motor command if something else cancels or supersedes it mid-drop.
+// motor command if something else cancels or supersedes it mid-drop, and stops
+// early if it misses the pin and reaches the bottom instead.
 void dropToPin(double timeLimitMsec = 1500, double dropVolts = 12);
-
-// BLOCKING. Drive the lift up at a fixed voltage until it reaches targetIn (or
-// the time limit runs out), then hold. This is the dumb, fast version of
-// moveTo() -- no PID, no settling, just "get above this height", which is what
-// the driver macros want before they fire a piston.
-//
-// Claims the motors for the duration exactly like dropToPin(), so the driver's
-// idle-stop cannot strobe against it, and aborts without a final motor command
-// if something else takes over mid-raise.
-void raiseTo(double targetIn, double timeLimitMsec = 1500, double raiseVolts = 12);
 
 // ===== Driver control =====
 
-// THREAD. The driver's cascade/intake loop:
-//   R2 -> cascade up at full volts
-//   R1 -> intake / cascade down at the color sorter's current intake power
+// THREAD. The driver's lift loop:
+//   L2 -> cascade up at full volts
+//   L1 -> cascade down at full volts, ignored once atBottom() latches
 //   neither -> stop, unless a PID move currently owns the motors
 // Manual input always wins: pressing either bumper cancels an active PID move.
-// Also handles the R1/L1 in-match color-sort override.
 void manualControl();
-
-// True while the driver is holding R1 (intaking). Read by the hood subsystem.
-bool isIntaking();
 
 // ===== Tuning telemetry =====
 //

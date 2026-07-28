@@ -3,7 +3,7 @@
 /*  subsystems/colorsort.h                                                    */
 /*                                                                            */
 /*  Rejects game pieces that are not the color we want. Owns the two intake    */
-/*  optical sensors, the post_flip_sensor, and the pin_swap_piston.            */
+/*  optical sensors, the post_flip_sensor, and the pin_swap piston.           */
 /*                                                                            */
 /*  It does NOT own the intake motors. Instead it publishes an intake power    */
 /*  through intakePower(), which cascade::manualControl() applies while the    */
@@ -12,8 +12,8 @@
 /*                                                                            */
 /*  Sequence for a wrong-color piece: slow the intake to a crawl, wait for the */
 /*  piece to reach post_flip_sensor, back it off briefly to seat it, fire      */
-/*  pin_swap_piston to flip it around, jog forward then hard reverse to clear  */
-/*  it, and resume full speed.                                                 */
+/*  pin_swap to flip it around, jog forward then hard reverse to clear it,     */
+/*  and resume full speed.                                                     */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 

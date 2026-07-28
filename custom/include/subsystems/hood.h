@@ -2,12 +2,17 @@
 /*                                                                            */
 /*  subsystems/hood.h                                                         */
 /*                                                                            */
-/*  The intake hood piston. Small enough to be one function, but it has real   */
-/*  logic worth keeping separate: the hood must be DOWN to intake, and it has  */
-/*  to stay down after the driver lets go of the intake button, so the state   */
-/*  is latched rather than following the intake button directly.               */
+/*  The intake hood piston. Owns hood_piston and nothing else.                */
 /*                                                                            */
-/*  Owns hood_piston. Reads cascade::height() and cascade::isIntaking().       */
+/*  Driver-controlled: B toggles it up/down, and it stays where it was last    */
+/*  put.                                                                      */
+/*                                                                            */
+/*  This used to latch itself down automatically whenever the driver intaked   */
+/*  with the lift low, releasing only when the lift rose past a threshold.     */
+/*  That was replaced with explicit buttons -- a hood that moves on its own    */
+/*  mid-match is hard to reason about from the driver's seat, and the latch    */
+/*  depended on cascade::isIntaking(), which no longer exists now that the     */
+/*  intake is its own subsystem.                                              */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -16,9 +21,11 @@
 
 namespace hood {
 
-// THREAD. Latches the hood down when the driver intakes with the cascade low,
-// and releases it only when the cascade rises past the threshold.
-void manage();
+// THREAD. B toggles the hood up/down on each press-and-release.
+void manualControl();
+
+// True when the hood is currently down.
+bool isDown();
 
 }  // namespace hood
 

@@ -64,11 +64,14 @@ extern motor_group right_chassis;
 // Cascade lift + intake
 // ============================================================================
 
-// The lift motors and the intake are mechanically ratcheted together, so they
-// are always commanded with the same voltage in the same direction.
-// Direction convention: spin(reverse, ...) raises the cascade.
+// The two lift motors. Direction convention: spin(reverse, ...) raises the
+// cascade. Owned by subsystems/cascade.h.
 extern motor left_cascade;
 extern motor right_cascade;
+
+// The intake roller. Independent of the lift -- these used to be ratcheted
+// together and always commanded as one, which is why older code drove all
+// three motors from a single function. Owned by subsystems/intake.h.
 extern motor intake_motor;
 
 
@@ -133,11 +136,17 @@ extern distance post_flip_sensor;
 // Pneumatics (3-wire ports)
 // ============================================================================
 
-extern digital_out claw_piston;       // G -- grabs a goal
-extern digital_out claw_flip_piston;  // F -- rotates the claw to flip a cup
-extern digital_out pin_swap_piston;   // D -- flips a wrong-color pin around
-extern digital_out hood_piston;       // H -- true = hood down, false = hood up
-extern digital_out toggle_piston;     // A -- driver-toggled mechanism
+extern digital_out claw;         // G -- grabs a goal
+extern digital_out pin_swap;     // D -- flips a wrong-color pin around
+extern digital_out hood_piston;  // H -- true = hood down, false = hood up
+extern digital_out wing;         // A -- driver-toggled wing
+
+// hood_piston keeps its suffix on purpose: the bare name `hood` is already the
+// subsystem namespace in subsystems/hood.h, and a global of the same name at
+// the same scope will not compile.
+
+// NOTE: port F is free. It held claw_flip_piston, which rotated the claw to
+// flip a cup; the mechanism and both macros that drove it were removed.
 
 // ============================================================================
 // VEXcode boilerplate

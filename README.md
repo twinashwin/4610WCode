@@ -64,18 +64,22 @@ Two screens on the brain:
 | Input | Action | Lives in |
 |---|---|---|
 | Left stick | Arcade drive (Axis3 fwd/back, Axis1 turn) | `subsystems/chassis.cpp` |
-| **R2** | Cascade up | `subsystems/cascade.cpp` |
-| **R1** | Intake / cascade down, and sort for our alliance color | `subsystems/cascade.cpp` |
-| **L1** | Sort for yellow instead | `subsystems/cascade.cpp` |
-| **L2** | Claw open/closed | `macros.cpp` |
-| **Y** | Toggle piston | `macros.cpp` |
-| **B** | Change grab point — release, raise, re-grip, lower | `macros.cpp` |
-| **Down** | Flip cup — raise clear, rotate the claw over | `macros.cpp` |
-| **Right** | Flip pin cup — same, but raises higher first | `macros.cpp` |
+| **R1** | Intake, keeping our alliance color | `subsystems/intake.cpp` |
+| **A** | Intake, keeping neutral (yellow) | `subsystems/intake.cpp` |
+| **L2** | Cascade up | `subsystems/cascade.cpp` |
+| **L1** | Cascade down | `subsystems/cascade.cpp` |
+| **R2** | Claw open/closed | `macros.cpp` |
+| **B** | Hood up/down | `subsystems/hood.cpp` |
+| **Left** | Horizontal wing deploy/retract | `macros.cpp` |
 | **X** | Print the current pose to the console | `macros.cpp` |
-| *(none)* | Cup up — automatically keeps a held cup off the floor | `macros.cpp` |
 
-Every macro gives up the lift the instant you touch R1 or R2.
+Unbound: **Y**, **Right**, **Up**, **Down**.
+
+**R1 and A differ only in what the sorter keeps** — both run the roller the same way. R1 is always "our color" whichever alliance you picked, so it stays correct without the driver thinking about it.
+
+**R2, B and Left are toggles** — one press-and-release flips the state and it stays there.
+
+**L1/L2 override an auton lift move.** Either bumper cancels a running PID move and hands the motors to you.
 
 ---
 
@@ -90,7 +94,8 @@ custom/
       tuning.h               every tunable number
       types.h                shared enums (Alliance, Routine, PieceColor)
     subsystems/
-      cascade.h              lift + ratcheted intake
+      cascade.h              the lift
+      intake.h               the intake roller
       colorsort.h            game-piece color sorting
       hood.h                 intake hood
       chassis.h              driver driving + odometry startup
@@ -144,9 +149,9 @@ For PID specifically, the selector has three tuning routines — **Tune: Drive**
 
 ## Things that will catch you out
 
-**The cascade height sensor lies at the bottom.** The lidar reads ~9999 mm when the claw sits inside its minimum range — which is exactly where the lift rests. That reads as *very high*, not *very low*. **Always call `cascade::height()`** (inches, blind zone handled), never `cascade_height_sensor` directly. This bug previously made the flip macros fire their piston without ever raising the lift.
+**The cascade height sensor lies at the bottom.** The lidar reads ~9999 mm when the claw sits inside its minimum range — which is exactly where the lift rests. That reads as *very high*, not *very low*. **Always call `cascade::height()`** (inches, blind zone handled), never `cascade_height_sensor` directly. This has already caused one real bug: several macros compared the raw millimetre reading against thresholds like `< 15`, so at the bottom `9999 < 15` was false, their raise loop never ran, and they carried on with the lift still down.
 
-**Only one thing may drive the cascade motors at a time.** The PID worker, `dropToPin()`, `raiseTo()`, and the driver's R1/R2 loop all coordinate through `cascade::isPidActive()` / `cascade::cancelMove()`. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
+**Only one thing may drive the cascade motors at a time.** The PID worker, `dropToPin()`, and the driver's L1/L2 loop all coordinate through `cascade::isPidActive()` / `cascade::cancelMove()`. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
 
 **Some names are load-bearing.** The drivetrain devices, odometry sensors, and drive tuning constants are referenced by name from `src/motor-control.cpp`. They're marked `LIBRARY-REFERENCED NAMES, DO NOT RENAME` in `config/devices.h` and `config/tuning.h`. Everything else in `custom/` is ours and safe to rename.
 
@@ -163,7 +168,7 @@ For PID specifically, the selector has three tuning routines — **Tune: Drive**
 | `left_chassis1` / `2` / `3` | 13 / 4 / 8 | reversed; `2` is an 18:1 cartridge, the others 6:1 |
 | `right_chassis1` / `2` / `3` | 18 / 6 / 7 | `2` is an 18:1 cartridge |
 | `left_cascade` / `right_cascade` | 9 / 10 | `right` reversed; **`reverse` = up** |
-| `intake_motor` | 1 | reversed; ratcheted to the cascade |
+| `intake_motor` | 1 | reversed; independent of the lift |
 | `inertial_sensor` | 12 | |
 | `horizontal_tracker` / `vertical_tracker` | 17 / 19 | odometry tracking wheels |
 | `front` / `left` / `right` / `back_sensor` | 16 / 21 / 14 / 5 | wall distance sensors for pose resets |
@@ -171,4 +176,10 @@ For PID specifically, the selector has three tuning routines — **Tune: Drive**
 | `pin_color1` / `pin_color2` | 3 / 2 | optical, averaged for color sorting |
 | `post_flip_sensor` | 20 | gates the intake during a color flip |
 
-**3-wire:** `claw_piston` G · `claw_flip_piston` F · `pin_swap_piston` D · `hood_piston` H · `toggle_piston` A
+**3-wire:** `claw` G · `pin_swap` D · `hood_piston` H · `wing` A
+
+`hood_piston` is the one that keeps its suffix — the bare name `hood` is already the subsystem namespace, and a global of the same name will not compile.
+
+Port **F** is free — it held `claw_flip_piston` until that mechanism was removed.
+
+**Down** and **Right** are unbound for the same reason: they ran the two cup-flip macros.

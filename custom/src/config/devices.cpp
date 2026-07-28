@@ -39,14 +39,19 @@ motor_group left_chassis = motor_group(left_chassis1, left_chassis2, left_chassi
 motor_group right_chassis = motor_group(right_chassis1, right_chassis2, right_chassis3);
 
 // ============================================================================
-// Cascade lift + intake
+// Cascade lift
 // ============================================================================
 
 // right_cascade is reversed so both lift motors raise the cascade on the same
-// command. All three are ratcheted together, so they always get the same
-// voltage in the same direction.
+// command.
 motor left_cascade = motor(PORT9, ratio6_1, false);
 motor right_cascade = motor(PORT10, ratio6_1, true);
+
+// ============================================================================
+// Intake
+// ============================================================================
+
+// Runs independently of the lift. Reversed so positive voltage intakes.
 motor intake_motor = motor(PORT1, ratio6_1, true);
 
 
@@ -85,11 +90,12 @@ distance post_flip_sensor = distance(PORT20);
 // Pneumatics (3-wire ports)
 // ============================================================================
 
-digital_out claw_piston = digital_out(Brain.ThreeWirePort.G);
-digital_out claw_flip_piston = digital_out(Brain.ThreeWirePort.F);
-digital_out pin_swap_piston = digital_out(Brain.ThreeWirePort.D);
+digital_out claw = digital_out(Brain.ThreeWirePort.F);
+digital_out pin_swap = digital_out(Brain.ThreeWirePort.D);
 digital_out hood_piston = digital_out(Brain.ThreeWirePort.H);
-digital_out toggle_piston = digital_out(Brain.ThreeWirePort.A);
+digital_out wing = digital_out(Brain.ThreeWirePort.A);
+
+// Port F is unused. It held claw_flip_piston until that mechanism was removed.
 
 // ============================================================================
 // VEXcode boilerplate

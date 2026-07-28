@@ -152,7 +152,7 @@ void init() {
   pin_color2.setLightPower(100, pct);
   pin_color2.integrationTime(25);
 
-  pin_swap_piston.set(true);  // retract the solenoid at start
+  pin_swap.set(true);  // retract the solenoid at start
 }
 
 // ============================================================================
@@ -212,7 +212,7 @@ static void sortTask() {
         power = 0;
         wait(WAIT_TOFLIP_MS, msec);
         // The solenoid has no auto-retract; either stroke performs a swap
-        pin_swap_piston.set(false);
+        pin_swap.set(false);
         wait(SWAP_SETTLE_MS, msec);
 
         // Post-flip jog: nudge forward, then kick reverse to settle the piece
@@ -257,7 +257,7 @@ static void watchdogTask() {
     } else {
       idle += 10;
       if (idle >= TIME_LIMIT_MS) {
-        pin_swap_piston.set(true);
+        pin_swap.set(true);
       }
     }
     wait(10, msec);

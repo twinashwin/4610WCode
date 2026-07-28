@@ -99,16 +99,16 @@ void qualRight() {
   setPos(63, 6.5, 90);
   resetPositionFront();
   correct_angle = 90;
-  claw_piston.set(false);
+  claw.set(false);
   hood_piston.set(true);
   cascade::moveTo(6, 1000);
 
   // go to first goal
   moveToPoint(49, 19, -1, 1000);
   cascade::dropToPin();
-  claw_piston.set(true);
+  claw.set(true);
   moveToPoint(45, 12, 1, 2000, false);
-  toggle_piston.set(true);
+  wing.set(true);
   moveToPoint(63, 15, -1, 1000);
 
   // work the goal into the corner
@@ -118,8 +118,8 @@ void qualRight() {
   driveTo(-4, 750);
   swing(270, right, -1, 500);
   driveTo(-3, 500);
-  claw_piston.set(false);
-  toggle_piston.set(false);
+  claw.set(false);
+  wing.set(false);
 
   // second goal
   cascade::moveTo(9, 1000);
@@ -127,12 +127,12 @@ void qualRight() {
   moveToPoint(50, 5, 1, 1000);
   moveToPoint(48, 17, -1, 1000);
   cascade::dropToPin();
-  claw_piston.set(true);
+  claw.set(true);
   driveTo(12, 1000, false);
   boomerang(27, 19, -1, 135, 0.4, 1000, true, 12, false);
   wait(500, msec);
   driveTo(-6, 1000, true, 5);
-  claw_piston.set(false);
+  claw.set(false);
 
   // carry back across the field
   cascade::moveBy(18, 1000);
@@ -143,18 +143,25 @@ void qualRight() {
 
 /*
  * awpAuto
- * Autonomous win point. Starts at (12, -60) facing 180, backed up against the
+ * Autonomous win point. Starts at (12, 60) facing 270, backed up against the
  * wall so the pose can be snapped off it.
  *
  * Short by design: raise the lift, nudge forward, then back off to touch.
  */
 void awpAuto() {
-  setPos(12, -60, 180);
+  setPos(60, 4, 270);
   resetPositionBack();
-  correct_angle = 180;
-  cascade::moveBy(13, 5000);
-  driveTo(3, 500, false);
-  driveTo(-5, 1200, true);
+  correct_angle = 270;
+  cascade::moveTo(10, 5000);
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  moveToPoint(49, 19, -1, 1000, false);
+  cascade::moveTo(2.5, 5000);
+  driveTo(-10, 750);
+  hood_piston.set(false);
+  claw.set(true);
 }
 
 /*
@@ -171,7 +178,7 @@ void skills1() {
   //     telemetry::printPos();
   //     cascade::moveTo(6.5, 1000);
   //     driveTo(3.5, 500, true, 12);
-  //     toggle_piston.set(true);
+  //     wing.set(true);
   //     wait(1000, msec);
   //     swing(305, left, -1, 250, true, 12);
   //     swing(0, left, 1, 500, true, 12);
@@ -183,7 +190,7 @@ void skills1() {
   //     // driveTo(-20, 1000, true, 10);
   //     cascade::moveTo(3, 1000);
   //     while (cascade::isPidActive()) wait(10, msec);
-  //     claw_piston.set(true);
+  //     claw.set(true);
   //     // 22, 38
   //     //
   //     boomerang(0, -48, 1, 65, .4, 2500, true);
@@ -191,7 +198,7 @@ void skills1() {
   //     cascade::moveTo(0, 1000);
   //     driveTo(-30, 1000, true, 8);
   //     swing(0, left, 1, 500, true, 12);
-  //     claw_piston.set(false);
+  //     claw.set(false);
   //     // swing(315, right, 1, 500, true, 12);
   //     turnToAngle(315, 500);
   //     boomerang(-44, -44, 1, 90, .3, 3000);

@@ -22,9 +22,10 @@
 #include "robot.h"
 #include "macros.h"
 #include "subsystems/cascade.h"
-#include "subsystems/colorsort.h"
 #include "subsystems/chassis.h"
+#include "subsystems/colorsort.h"
 #include "subsystems/hood.h"
+#include "subsystems/intake.h"
 
 // Where the robot is assumed to be standing when driver control starts. Only
 // matters for the odom readout on the debug screen during a driver practice
@@ -34,7 +35,7 @@ static const double DRIVER_START_Y = -48;
 static const double DRIVER_START_HEADING = 0;
 
 void runDriver() {
-  claw_piston.set(false);
+  claw.set(false);
   stopChassis(coast);
 
   // The driver steers; nothing should be fighting them to hold a heading.
@@ -52,20 +53,17 @@ void runDriver() {
   cascade::start();  // PID worker; idle until a macro commands a move
 
   // ===== One thread per behavior =====
-  thread cascade_control = thread(cascade::manualControl);
-  thread hood_control = thread(hood::manage);
+  thread cascade_control = thread(cascade::manualControl);  // L1 / L2
+  thread intake_control = thread(intake::manualControl);    // R1 / A
+  thread hood_control = thread(hood::manualControl);        // B
 
-  thread cup_up = thread(macros::cupUp);
-  thread toggle_toggle = thread(macros::toggleToggle);
-  thread claw_toggle = thread(macros::clawToggle);
-  thread grab_point = thread(macros::changeGrabPoint);
-  thread flip_cup = thread(macros::flipCup);
-  thread flip_pin_cup = thread(macros::flipPinCup);
-  thread print_point = thread(macros::printPoint);
+  thread claw_toggle = thread(macros::clawToggle);  // R2
+  thread wing_toggle = thread(macros::wingToggle);  // Left
+  thread print_point = thread(macros::printPoint);  // X
 
   // Color sorting is wired up but left off, as it was in the original code.
-  // Uncomment to run it; it drives the intake power that cascade::manualControl
-  // applies while R1 is held.
+  // Uncomment to run it; it drives the intake power that intake::manualControl
+  // applies while an intake button is held.
   // colorsort::start();
 
   // ===== Drive =====

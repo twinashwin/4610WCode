@@ -49,6 +49,10 @@ static void debugScreenTask() {
     // string, or the call is ambiguous between printAt's two overloads.
     Brain.Screen.printAt(250, 120, false, "Valid: %s",
                          cascade::sensorValid() ? "yes" : "NO");
+    // "BOTTOM" means down commands are being refused so the string cannot
+    // re-spool and haul the lift back up. Driving up clears it.
+    Brain.Screen.printAt(250, 150, false, "Btm:   %s",
+                         cascade::atBottom() ? "BOTTOM" : "-");
 
     // Color sort: what it is keeping, and what it sees right now.
     Brain.Screen.printAt(20, 150, false, "Keep:  %s",
