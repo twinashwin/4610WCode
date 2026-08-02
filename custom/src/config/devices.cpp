@@ -74,15 +74,14 @@ distance back_sensor = distance(PORT5);
 // ============================================================================
 
 // Read this through cascade::height() rather than directly -- see the warning
-// in config/devices.h about the ~9999 mm blind reading at the bottom.
+// in config/devices.h about its two blind zones and the trusted band.
 distance cascade_height_sensor = distance(PORT11);
 
 // ============================================================================
 // Color sort
 // ============================================================================
 
-optical pin_color1 = optical(PORT3);
-optical pin_color2 = optical(PORT2);
+optical pin_color = optical(PORT2);
 
 distance post_flip_sensor = distance(PORT20);
 
@@ -90,12 +89,19 @@ distance post_flip_sensor = distance(PORT20);
 // Pneumatics (3-wire ports)
 // ============================================================================
 
-digital_out claw = digital_out(Brain.ThreeWirePort.F);
-digital_out pin_swap = digital_out(Brain.ThreeWirePort.D);
-digital_out hood_piston = digital_out(Brain.ThreeWirePort.H);
-digital_out wing = digital_out(Brain.ThreeWirePort.A);
+// Bottom-of-travel limit switch. Closes when the cascade lands on it, and that
+// is the definition of the bottom -- see subsystems/cascade.h.
+//
+// PLACEHOLDER until the switch is actually on the robot. Confirm the port
+// matches how it gets wired, then set cascade_limit_installed = true in
+// config/tuning.cpp -- until that flag is set nothing reads this, and the lift
+// keeps its old sensor-based bottom.
+limit cascade_bottom = limit(Brain.ThreeWirePort.E);
 
-// Port F is unused. It held claw_flip_piston until that mechanism was removed.
+digital_out claw_piston = digital_out(Brain.ThreeWirePort.F);
+digital_out claw_position = digital_out(Brain.ThreeWirePort.G);
+digital_out pin_swap = digital_out(Brain.ThreeWirePort.D);
+digital_out wing = digital_out(Brain.ThreeWirePort.A);
 
 // ============================================================================
 // VEXcode boilerplate

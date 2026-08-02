@@ -21,10 +21,11 @@
 #include "motor-control.h"
 #include "robot.h"
 #include "macros.h"
+#include "telemetry.h"
 #include "subsystems/cascade.h"
 #include "subsystems/chassis.h"
+#include "subsystems/claw.h"
 #include "subsystems/colorsort.h"
-#include "subsystems/hood.h"
 #include "subsystems/intake.h"
 
 // Where the robot is assumed to be standing when driver control starts. Only
@@ -35,12 +36,17 @@ static const double DRIVER_START_Y = -48;
 static const double DRIVER_START_HEADING = 0;
 
 void runDriver() {
-  claw.set(false);
+  claw::close();
   stopChassis(coast);
 
   // The driver steers; nothing should be fighting them to hold a heading.
   heading_correction = false;
-  left_cascade.resetPosition();
+
+  // Nothing resets the cascade encoders here any more: cascade.cpp now reads
+  // them to cover the bottom few inches the lidar cannot see, and zeroing one
+  // of the two motors mid-session would move its idea of where the floor is
+  // until the lidar next sees the lift. The subsystem does not need them
+  // zeroed -- it derives its own reference from the lidar.
 
   chassis::startTracking();  // no-op if pre-auton already started it
 
@@ -52,18 +58,24 @@ void runDriver() {
 
   cascade::start();  // PID worker; idle until a macro commands a move
 
+  // Stream the lift's sensors to the console while debugging. No-op when
+  // `debug` is false, so this is safe to leave in for a competition.
+  telemetry::startCascadeLog();
+
   // ===== One thread per behavior =====
   thread cascade_control = thread(cascade::manualControl);  // L1 / L2
-  thread intake_control = thread(intake::manualControl);    // R1 / A
-  thread hood_control = thread(hood::manualControl);        // B
+  thread intake_control = thread(intake::manualControl);    // R1 / Y / Down
+  thread claw_grab = thread(claw::grabControl);             // R2
+  thread claw_move = thread(claw::positionControl);         // B
 
-  thread claw_toggle = thread(macros::clawToggle);  // R2
   thread wing_toggle = thread(macros::wingToggle);  // Left
   thread print_point = thread(macros::printPoint);  // X
 
   // Color sorting is wired up but left off, as it was in the original code.
   // Uncomment to run it; it drives the intake power that intake::manualControl
   // applies while an intake button is held.
+  //
+  // 
   // colorsort::start();
 
   // ===== Drive =====

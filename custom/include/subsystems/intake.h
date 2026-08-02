@@ -23,15 +23,21 @@
 namespace intake {
 
 // THREAD. The driver's intake loop:
-//   R1 -> intake, sorting for our alliance color
-//   A  -> intake, sorting for neutral (yellow) pins
-//   neither -> stop
-// Both buttons run the roller the same way; they differ only in what the color
+//   R1   -> intake, sorting for our alliance color
+//   Y    -> intake, sorting for neutral (yellow) pins
+//   Down -> reverse the roller at full power, no sorting
+//   none -> stop
+// R1 and Y run the roller the same way; they differ only in what the color
 // sorter keeps. Holding R1 always means "our color", so it is correct on either
 // alliance without the driver thinking about it.
+//
+// Down wins over both, and does not go through colorsort::intakePower() at all.
+// It is the eject/unjam command: the driver is overriding the sorter, so the
+// sorter does not get a say in the speed.
 void manualControl();
 
-// True while the driver is holding either intake button.
+// True while the driver is commanding the roller, in either direction. Says
+// nothing about which way it is turning.
 bool isRunning();
 
 }  // namespace intake

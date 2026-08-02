@@ -33,6 +33,7 @@
 #include "telemetry.h"
 #include "subsystems/cascade.h"
 #include "subsystems/chassis.h"
+#include "subsystems/claw.h"
 #include <cmath>
 
 namespace autons {
@@ -89,7 +90,7 @@ const char* name(Routine id) {
 /*
  * qualRight
  * Right-side qualification auton. Starts at (63, 6.5) facing 90 degrees, with
- * the claw open and the hood down.
+ * the claw closed and up.
  *
  * Scores two goals: drives out to the first goal, drops onto the pin and grabs
  * it, works it into the corner with a series of swings, releases, then repeats
@@ -99,14 +100,14 @@ void qualRight() {
   setPos(63, 6.5, 90);
   resetPositionFront();
   correct_angle = 90;
-  claw.set(false);
-  hood_piston.set(true);
+  claw::close();
+  claw::up();
   cascade::moveTo(6, 1000);
 
   // go to first goal
   moveToPoint(49, 19, -1, 1000);
   cascade::dropToPin();
-  claw.set(true);
+  claw::open();
   moveToPoint(45, 12, 1, 2000, false);
   wing.set(true);
   moveToPoint(63, 15, -1, 1000);
@@ -118,7 +119,7 @@ void qualRight() {
   driveTo(-4, 750);
   swing(270, right, -1, 500);
   driveTo(-3, 500);
-  claw.set(false);
+  claw::close();
   wing.set(false);
 
   // second goal
@@ -127,12 +128,12 @@ void qualRight() {
   moveToPoint(50, 5, 1, 1000);
   moveToPoint(48, 17, -1, 1000);
   cascade::dropToPin();
-  claw.set(true);
+  claw::open();
   driveTo(12, 1000, false);
   boomerang(27, 19, -1, 135, 0.4, 1000, true, 12, false);
   wait(500, msec);
   driveTo(-6, 1000, true, 5);
-  claw.set(false);
+  claw::close();
 
   // carry back across the field
   cascade::moveBy(18, 1000);
@@ -150,18 +151,51 @@ void qualRight() {
  */
 void awpAuto() {
   setPos(60, 4, 270);
+
   resetPositionBack();
   correct_angle = 270;
-  cascade::moveTo(10, 5000);
+ cascade::moveTo(2, 5000);
   driveTo(4, 500, false);
   driveTo(-15, 400, true, 12);
   driveTo(4, 500, false);
   driveTo(-15, 400, true, 12);
-  moveToPoint(49, 19, -1, 1000, false);
-  cascade::moveTo(2.5, 5000);
-  driveTo(-10, 750);
-  hood_piston.set(false);
-  claw.set(true);
+ cascade::moveTo(-2, 5000);
+ //intake_motor.spin(fwd, 12, volt);
+  moveToPoint(44, 27, -1, 1000);
+// driveTo(-3, 1000);
+ claw::down();
+ wait(1, sec);
+  claw::open();
+  wait(500, msec);
+   driveTo(14, 1000);
+   //intake_motor.stop();
+  swing(225, right, -1, 1000);
+ boomerang(65, 24, -1, 90, 0.4, 1500);
+ swing(270, right, 1, 1000);
+ driveTo(2, 1000, false, 5);
+ claw::close();
+
+// //  cascade::dropToPin();
+//   //driveTo(-10, 750);
+//   claw::down();
+//   claw::open();
+
+//   swing(270, right, -1, 750);
+//   turnToAngle(320, 1000);
+//   swing(230, right, 1, 1000);
+//   driveTo(-4, 750);
+//   swing(270, right, -1, 500);
+//   driveTo(-3, 500);
+//   claw::close();
+//   wing.set(false);
+
+//   // second goal
+//  // cascade::moveTo(9, 1000);
+//   turnToAngle(200, 1000);
+//   moveToPoint(50, 5, 1, 1000);
+//   moveToPoint(48, 17, -1, 1000);
+// //  cascade::dropToPin();
+//   claw::open();
 }
 
 /*
@@ -190,7 +224,7 @@ void skills1() {
   //     // driveTo(-20, 1000, true, 10);
   //     cascade::moveTo(3, 1000);
   //     while (cascade::isPidActive()) wait(10, msec);
-  //     claw.set(true);
+  //     claw::open();
   //     // 22, 38
   //     //
   //     boomerang(0, -48, 1, 65, .4, 2500, true);
@@ -198,7 +232,7 @@ void skills1() {
   //     cascade::moveTo(0, 1000);
   //     driveTo(-30, 1000, true, 8);
   //     swing(0, left, 1, 500, true, 12);
-  //     claw.set(false);
+  //     claw::close();
   //     // swing(315, right, 1, 500, true, 12);
   //     turnToAngle(315, 500);
   //     boomerang(-44, -44, 1, 90, .3, 3000);
@@ -275,7 +309,7 @@ void calibratePID(int mode) {
     telemetry::watchCascadeMove("down 2");
     cascade::moveBy(3);  // relative move from wherever it settled
     telemetry::watchCascadeMove("rel +3");
-    cascade::moveTo(28, 6000);  // full travel: sensor must stay valid the whole way
+    cascade::moveTo(28, 6000);  // near-full travel: also checks cascade_in_per_rev
     telemetry::watchCascadeMove("top 28");
     cascade::moveTo(0, 6000);   // full drop back to the bottom
     telemetry::watchCascadeMove("home 0");

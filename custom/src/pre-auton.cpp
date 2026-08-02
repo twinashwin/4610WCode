@@ -19,6 +19,8 @@
 #include "telemetry.h"
 #include "subsystems/colorsort.h"
 #include "subsystems/chassis.h"
+#include "subsystems/cascade.h"
+#include "subsystems/claw.h"
 
 void runPreAutonomous() {
   // Initializing Robot Configuration. DO NOT REMOVE!
@@ -26,6 +28,14 @@ void runPreAutonomous() {
 
   // Optical LEDs on, pin-swap piston retracted, intake power reset.
   colorsort::init();
+  claw::up();
+
+  // THE CASCADE MUST BE RESTING ON THE FLOOR RIGHT NOW. This is the only time
+  // the lift's zero is established -- its height comes from the motor encoders,
+  // which are relative, and nothing re-zeroes them afterwards. Power on with
+  // the lift up and every cascade height is wrong for the rest of the match,
+  // including the bottom stop that keeps the string from unspooling.
+  cascade::zeroHeight();
 
   // The inertial must finish calibrating before anything reads a heading, and
   // the robot has to sit still while it does.

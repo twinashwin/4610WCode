@@ -2,15 +2,19 @@
 /*                                                                            */
 /*  subsystems/colorsort.h                                                    */
 /*                                                                            */
-/*  Rejects game pieces that are not the color we want. Owns the two intake    */
-/*  optical sensors, the post_flip_sensor, and the pin_swap piston.           */
+/*  Turns around game pieces that arrive the wrong way round. Owns the intake  */
+/*  optical sensor, the post_flip_sensor, and the pin_swap piston.            */
+/*                                                                            */
+/*  Pieces are two-tone and arrive in either orientation. Only the end that    */
+/*  reaches the sensor first is read: if it is not the color we are keeping,   */
+/*  the piece is flipped. The far end is never consulted.                      */
 /*                                                                            */
 /*  It does NOT own the intake motors. Instead it publishes an intake power    */
 /*  through intakePower(), which cascade::manualControl() applies while the    */
 /*  driver holds R1 -- that is how the sorter slows, stops, and reverses the   */
 /*  intake mid-flip without fighting the driver for the motors.                */
 /*                                                                            */
-/*  Sequence for a wrong-color piece: slow the intake to a crawl, wait for the */
+/*  Sequence for a wrong-facing piece: slow the intake to a crawl, wait for the*/
 /*  piece to reach post_flip_sensor, back it off briefly to seat it, fire      */
 /*  pin_swap to flip it around, jog forward then hard reverse to clear it,     */
 /*  and resume full speed.                                                     */
@@ -38,21 +42,22 @@ void setExpected(PieceColor color);
 // silently undone a red-alliance selection.
 void useAllianceColor();
 
-// The color currently being kept; everything else gets flipped.
+// The color currently being kept. A piece whose LEADING end is this color
+// passes through; any other leading end gets flipped.
 PieceColor expected();
 
 // ===== Reading the sensors =====
 
-// Average hue of the two optical sensors, in degrees.
+// Hue at the optical sensor, in degrees.
 double hue();
 
-// True if either optical sensor sees a nearby object.
+// True if the optical sensor sees a nearby object.
 bool isNear();
 
 // Classify a raw hue reading into a color band.
 PieceColor classifyHue(double hueDeg);
 
-// The color of the piece at the sensors, or PieceColor::None if nothing is
+// The color of the piece at the sensor, or PieceColor::None if nothing is
 // close enough to classify.
 PieceColor detectedColor();
 
@@ -61,7 +66,7 @@ const char* name(PieceColor color);
 
 // ===== Running the sorter =====
 
-// One-time hardware setup: switch the optical LEDs on, set their integration
+// One-time hardware setup: switch the optical LED on, set its integration
 // time, retract the pin-swap piston, and reset the intake power. Called from
 // runPreAutonomous() before the sorter runs.
 void init();

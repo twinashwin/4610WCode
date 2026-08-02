@@ -103,50 +103,75 @@ extern distance back_sensor;
 // Cascade height sensor
 // ============================================================================
 
-// Upward-facing lidar that measures how high the cascade is.
+// Upward-facing lidar that measures how high the cascade is. The reference for
+// every lift height on this robot -- but only inside a band, because it has a
+// blind spot at each end. The motor encoders cover the rest; see the fusion
+// notes in subsystems/cascade.h.
 //
-// Reads ~0 in at the bottom and grows to ~40.7 in at the top hard stop, so the
-// raw reading IS the height -- no inversion needed.
+// Reads ~0 in at the bottom and grows as the lift rises, so the raw reading IS
+// the height -- no inversion needed. Note it does not agree with a tape measure
+// (it called the same travel 40.7 in that the tape calls 36), so "lidar inches"
+// are their own scale and everything in the code is expressed in them.
 //
-// Two failure modes to know about, both handled by cascade::height():
+// Three failure modes, which together define the trusted band:
 //   1. At the very bottom the claw sits closer than the sensor's minimum
 //      range, so the raw reading jumps to ~9999 mm. That looks like "very
-//      high", not "very low".
-//   2. Up high the sensor can briefly lose its target and report the same
-//      ~9999 mm.
+//      high", not "very low". -> cascade_lidar_min_in
+//   2. Near full extension the cascade bends under its own weight and the beam
+//      wanders off its target, which reports a plausible WRONG height rather
+//      than no height -- the dangerous one, because no validity check catches
+//      it. -> cascade_lidar_max_in
+//   3. Anywhere, the sensor can briefly lose its target and report ~9999 mm.
+//      -> sensorValid(), which falls the height back onto the encoders.
 // Never read this sensor directly for control decisions -- call
-// cascade::height(), which returns inches and handles both cases.
+// cascade::height().
 extern distance cascade_height_sensor;
 
 // ============================================================================
 // Color sort
 // ============================================================================
 
-// The two optical sensors that read the color of an incoming game piece. They
-// are averaged (see colorsort::hue()) so a piece off-center on one sensor
-// still classifies correctly. Their LEDs are switched on in pre-auton.
-extern optical pin_color1;
-extern optical pin_color2;
+// The optical sensor that reads the color of an incoming game piece. Its LED
+// is switched on in pre-auton.
+//
+// There used to be two of these, mounted either side of the intake and hue-
+// averaged so a piece sitting off-center on one of them still classified. The
+// second sensor was removed in hardware, so this reads alone now.
+extern optical pin_color;
 
 // Sits past the color sensors. When it sees an object, a piece being sorted
 // has travelled far enough into the intake to be flipped.
 extern distance post_flip_sensor;
 
 // ============================================================================
+// Bottom limit switch (3-wire port)
+// ============================================================================
+
+// Closes when the cascade lands on it. This IS the bottom -- every down command
+// is refused the moment it reads pressed, and nothing else gets a vote. Read it
+// through cascade::atBottom() rather than directly.
+//
+// A stuck-CLOSED switch means the lift can never be lowered, which is loud and
+// obvious. A stuck-OPEN one means no bottom limit at all, which is not -- so
+// cascade.cpp keeps a raw-encoder backstop underneath it. If the lift starts
+// unspooling at the floor, suspect the switch before the code.
+extern limit cascade_bottom;  // E
+
+// ============================================================================
 // Pneumatics (3-wire ports)
 // ============================================================================
 
-extern digital_out claw;         // G -- grabs a goal
-extern digital_out pin_swap;     // D -- flips a wrong-color pin around
-extern digital_out hood_piston;  // H -- true = hood down, false = hood up
-extern digital_out wing;         // A -- driver-toggled wing
+extern digital_out claw_piston;    // F -- true = claw open, false = closed
+extern digital_out claw_position;  // H -- true = claw up, false = claw down
+extern digital_out pin_swap;       // D -- flips a wrong-color pin around
+extern digital_out wing;           // A -- driver-toggled wing
 
-// hood_piston keeps its suffix on purpose: the bare name `hood` is already the
-// subsystem namespace in subsystems/hood.h, and a global of the same name at
+// Both claw pistons carry a suffix on purpose: the bare name `claw` is the
+// subsystem namespace in subsystems/claw.h, and a global of the same name at
 // the same scope will not compile.
-
-// NOTE: port F is free. It held claw_flip_piston, which rotated the claw to
-// flip a cup; the mechanism and both macros that drove it were removed.
+//
+// claw_position was called hood_piston until the mechanism it drives became
+// part of the claw rather than a separate intake hood.
 
 // ============================================================================
 // VEXcode boilerplate

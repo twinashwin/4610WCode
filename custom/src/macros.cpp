@@ -34,18 +34,6 @@ static void waitForRelease(const controller::button& button) {
   }
 }
 
-void clawToggle() {
-  bool closed = false;
-  while (true) {
-    if (controller_1.ButtonR2.pressing()) {
-      waitForRelease(controller_1.ButtonR2);
-      closed = !closed;
-    }
-    claw.set(closed);
-    wait(TICK_MS, msec);
-  }
-}
-
 void wingToggle() {
   bool deployed = false;
   while (true) {

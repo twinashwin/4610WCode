@@ -81,6 +81,29 @@ extern double chase_power;       // boomerang aggressiveness
 extern double cascade_kp, cascade_ki, cascade_kd;
 extern double cascade_kf;  // V, constant gravity feedforward (+ pushes up)
 
+// Lift travel per cascade motor revolution, in LIDAR inches -- the encoders
+// have to speak the lidar's scale so the handoff between them is invisible.
+// Measure it off the live "in/rev" readout, not a tape -- see tuning.cpp.
+extern double cascade_in_per_rev;
+
+// The band of lidar readings that are trusted, in lidar inches. Inside it the
+// sensor anchors the height; outside it the encoders dead-reckon. The ceiling
+// is where the cascade's own intermediate stage rises into the beam and the
+// sensor starts ranging on that instead -- see tuning.cpp.
+extern double cascade_lidar_min_in, cascade_lidar_max_in;
+
+// Minimum signal strength (objectRawSize) a reading must have, 0 to disable.
+// The real target returns 47-62, the intruding stage 3-23.
+extern double cascade_lidar_min_size;
+
+// Is the bottom-of-travel limit switch wired up? While false the lift uses its
+// sensor-based bottom instead, because an unwired switch reads "not pressed"
+// forever and trusting that would leave descents unstopped.
+extern bool cascade_limit_installed;
+
+// in, the height cascade::dropToPin() lowers the claw to.
+extern double cascade_pin_height_in;
+
 // ============================================================================
 // Match-day defaults  (ours -- safe to rename)
 // ============================================================================

@@ -11,7 +11,7 @@
 /*    config/types.h           shared enums (Alliance, Routine, PieceColor)    */
 /*    subsystems/cascade.h     lift + intake                                   */
 /*    subsystems/colorsort.h   game-piece color sorting                        */
-/*    subsystems/hood.h        intake hood                                     */
+/*    subsystems/claw.h        claw grab + claw position                       */
 /*    subsystems/chassis.h     driver driving + odometry startup              */
 /*    macros.h                 driver button macros                            */
 /*    autons.h                 autonomous routines                             */

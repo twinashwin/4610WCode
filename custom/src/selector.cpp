@@ -25,6 +25,12 @@ namespace selector {
 // Screen layout
 // ============================================================================
 
+static bool routine_selected = false;
+static Routine selected_routine = Routine::TuneCascade;
+
+static bool alliance_selected = false;
+static Alliance selected_alliance = Alliance::Blue;
+
 static const int SCREEN_W = 480;
 static const int SCREEN_H = 240;
 
@@ -40,12 +46,6 @@ static const int CELL_H = (SCREEN_H - HEADER_H) / GRID_ROWS;    // 50
 // Both selections start unset, and the getters fall through to the configured
 // defaults, which is what makes "nobody touched the screen" safe.
 // ============================================================================
-
-static bool routine_selected = false;
-static Routine selected_routine = Routine::AWP;
-
-static bool alliance_selected = false;
-static Alliance selected_alliance = Alliance::Blue;
 
 Routine routine() {
   return routine_selected ? selected_routine : default_routine;

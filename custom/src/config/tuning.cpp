@@ -126,15 +126,15 @@ double chase_power = 2;
 // Cascade lift PID gains
 // ============================================================================
 
-// Height PID for the cascade: error in inches (from cascade_height_sensor),
-// output in volts.
+// Height PID for the cascade: error in inches (from the motor encoders, see
+// cascade_in_per_rev below), output in volts.
 //
 // Tune with the TuneCascade routine on the selector:
 //   1. Start with kd = 0, ki = 0. If the lift crawls or stops short, raise
 //      cascade_kp ~50% per run; if it overshoots or oscillates, back off ~25%.
 //      Goal: a fast approach with at most one small overshoot.
 //   2. Add cascade_kd (start around 5x kp, step +5) until the overshoot damps
-//      out. Jitter means the derivative is amplifying distance-sensor noise --
+//      out. Jitter means the derivative is amplifying encoder quantization --
 //      lower kd, or loosen the tolerances in cascade.cpp's pidTask().
 //   3. Only if up-moves consistently settle short: try cascade_kf = 1.0 V
 //      first, otherwise ki = 0.02-0.05. The lift holds its height with
@@ -146,6 +146,121 @@ double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
 // have to build the whole holding voltage out of error.
 double cascade_kf = 1.0;
 
+// Height the lift gains per revolution of a cascade motor, IN LIDAR INCHES.
+//
+// The lidar is the reference for every height in this robot -- it is the scale
+// the auton numbers were written against -- and the encoders only fill in where
+// the lidar cannot see (below cascade_lidar_min_in, above cascade_lidar_max_in).
+// For that handoff to be invisible the encoder has to speak the lidar's scale,
+// so this is deliberately NOT the number a tape measure gives you.
+//
+// TO MEASURE IT: read "in/rev" off the debug screen. cascade.cpp computes it
+// live from any stretch of travel inside the lidar's good band -- lidar inches
+// travelled divided by motor revolutions turned -- and it does not depend on the
+// value set here, so it stays honest even while this constant is wrong. Raise
+// and lower the lift a few times through the middle of the range and copy what
+// it settles on.
+//
+// MEASURED 1.47, off two clean stretches of a logged full-travel run: 1.441 on
+// the way up (lidar 3.58->9.53 over 4.128 rev) and 1.502 on the way down (5.59
+// ->1.06 over 3.015 rev). So the lidar's inches ARE tape inches to within a few
+// percent -- the tape says 1.525 over the full travel.
+//
+// Both earlier figures were artifacts and are now explained: the "40.7 at the
+// hard stop" comment was simply stale, and the 4.368 the live estimator once
+// reported came from the beam's false target (see LIDAR_JUMP_IN in
+// cascade.cpp), which made it divide a 20" jump by a fraction of a revolution.
+// The estimator is only trustworthy now that those readings are rejected.
+//
+// FOR REFERENCE, what the mechanism says in TRUE inches: a 0.25" winch through
+// 48:36 gearing gives pi * 0.25 * 48/36 = 1.047" of string per motor rev (or
+// 0.589" if the motor gear is the 36), times the continuous routing's stage
+// multiplier. The tape's 1.525 fits 2 stages on the 36:48 reduction with the
+// spool's effective diameter grown to ~0.32" by wrapped layers. Useful as a
+// sanity check on the mechanism; it does not set this constant.
+//
+// SIGN: must be POSITIVE. If raising the lift makes "Rev" go NEGATIVE, the
+// motors' reported direction is flipped relative to what cascade.cpp assumes
+// (up = spin(reverse)); fix the reverse flags on left_cascade / right_cascade
+// in config/devices.cpp rather than papering over it with a negative number.
+//
+// NOT PERFECTLY LINEAR: a 0.25" core is small enough that wrap layers grow the
+// effective spool diameter as string winds on, so the real travel per revolution
+// near the top is larger than at the floor. This constant is the average, which
+// is why the lidar re-anchoring the encoder on every pass through the good band
+// matters -- it corrects the accumulated error rather than letting it ride.
+double cascade_in_per_rev = 1.47;
+
+// ----- The lidar's good band -----
+//
+// The window of lidar readings that are actually trustworthy, in lidar inches.
+// Inside it the sensor anchors the height; outside it the encoders dead-reckon
+// (see the fusion notes at the top of subsystems/cascade.cpp).
+
+// Below this the reading saturates. MEASURED: with the lift on the floor the
+// sensor reads 0.04" (1 mm) and stays there for the first ~0.7" of travel, then
+// tracks smoothly all the way up. So there is no real bottom blind zone -- the
+// old "~3 inches" figure came from the previous mechanism and was throwing away
+// good readings. 1.0 keeps us off the saturated stretch and nothing more.
+//
+// Note the sensor reads ~1.3" LOW: it shows 0 when the lift is about 1.3" up.
+// That is a constant offset, which the fusion absorbs; it is not a scale error.
+double cascade_lidar_min_in = 1.0;
+
+// Above this the lidar is ignored EVEN IF IT RETURNS A READING.
+//
+// MEASURED at 13, and the reason is not what we assumed. The beam does not lose
+// the lift near full extension -- it never drops out at all (drops=0 across two
+// full-travel captures). What happens at ~13.5" is that the cascade's own
+// INTERMEDIATE STAGE rises into the beam path and the sensor starts ranging on
+// that instead. Logged: between two points the lidar moved 4.97" while the
+// encoder moved 8.6" of lift, a ratio of 0.58 -- half-speed, exactly what an
+// intermediate stage of a continuously-rigged cascade does.
+//
+// So this is not a margin to be tuned generously. Above it the lidar is
+// measuring a different object and is not wrong-by-a-bit, it is wrong-by-half.
+// Raising it does not buy more coverage, it buys corrupted anchors.
+double cascade_lidar_max_in = 13;
+
+// ----- The bottom limit switch -----
+//
+// Is the bottom-of-travel limit switch actually wired up? FALSE until it is.
+//
+// This matters because an unwired switch reads "not pressed" forever, which is
+// indistinguishable from "the lift is nowhere near the floor". Trusting it
+// before it exists would leave descents with nothing to stop them but the
+// raw-encoder backstop, i.e. about an inch of unspooling every time.
+//
+// So while this is false the lift keeps the sensor-based bottom it has now.
+// Flip it to true once the switch is on the robot and the port in
+// config/devices.cpp matches, and the limit switch becomes the only thing that
+// decides -- no heights, no estimates, no drift.
+bool cascade_limit_installed = true;
+
+// (cascade_slack_amps lived here: a motor-current threshold below which the
+// string was considered to be paying out slack rather than lowering the lift.
+// Removed -- the current does not separate those two cases on this robot, so no
+// threshold worked and it was never enabled. See the SLACK DETECTION note in
+// subsystems/cascade.cpp.)
+
+// Minimum objectRawSize() a reading must have to be believed, or 0 to disable.
+//
+// The sensor's own signal strength turns out to separate the real target from
+// the intruding stage cleanly: across a full capture the real target read 47-62
+// and every false reading read 3-23, with nothing in between. This is a second,
+// independent check on top of the height band -- worth having because it keys
+// on the reflection itself rather than on where we think the lift is, so it
+// still works when the height estimate is the thing that has gone wrong.
+//
+// Readings that report size -1 (unknown, seen only within a couple of inches of
+// the sensor) are NOT rejected: no false target has ever reported one.
+double cascade_lidar_min_size = 35;
+
+// Height (lidar inches) the claw is lowered to by cascade::dropToPin(). Measure
+// it once: raise the lift until the claw sits on the pin and read "Lift" off the
+// debug screen. Pass an argument to dropToPin() to override it for one call.
+double cascade_pin_height_in = 3.0;
+
 // ============================================================================
 // Match-day defaults
 // ============================================================================
@@ -153,6 +268,7 @@ double cascade_kf = 1.0;
 // What runs if nobody taps a routine on the selector screen. Set this to
 // whatever auton you would want by default at a competition.
 Routine default_routine = Routine::AWP;
+//Routine default_routine = Routine::TuneCascade;
 
 // Which alliance the color sorter assumes if nobody taps a side. Blue alliance
 // keeps blue pieces; see colorsort::setAlliance().

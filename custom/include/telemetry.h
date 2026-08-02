@@ -37,6 +37,16 @@ void printPosController();
 // apart.
 void watchCascadeMove(const char* label);
 
+// Start streaming EVERYTHING about the lift to the console as CSV, 20 lines a
+// second, as a background thread. For diagnosing the sensors rather than the
+// gains: it logs both sensors raw, side by side, plus which one the control
+// path is actually anchored to and how many times the lidar has dropped out.
+//
+// Only runs when `debug` is true. Drive the lift up and down on L1/L2 and copy
+// the whole capture out of the terminal -- one run over the full travel is
+// enough to settle the scale, the trusted band, and any dropout pattern.
+void startCascadeLog();
+
 }  // namespace telemetry
 
 #endif // __TELEMETRY_H__
