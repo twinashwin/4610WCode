@@ -34,6 +34,7 @@
 #include "subsystems/cascade.h"
 #include "subsystems/chassis.h"
 #include "subsystems/claw.h"
+#include "subsystems/intake.h"
 #include <cmath>
 
 namespace autons {
@@ -150,30 +151,97 @@ void qualRight() {
  * Short by design: raise the lift, nudge forward, then back off to touch.
  */
 void awpAuto() {
+  // Motion log run banner. No-op unless motion_log is true in config/tuning.cpp
+  // -- see the notes there. The motionMark() calls below label the moves in the
+  // capture and record the pose going into each phase, including across the
+  // swings and the claw work, which the motion log cannot see by itself.
+  telemetry::startMotionRun("awpAuto");
+
   setPos(60, 4, 270);
 
   resetPositionBack();
   correct_angle = 270;
+  telemetry::motionMark("seeded off the back wall");
  cascade::moveTo(2, 5000);
+
+  telemetry::motionMark("wall slams");
   driveTo(4, 500, false);
   driveTo(-15, 400, true, 12);
   driveTo(4, 500, false);
   driveTo(-15, 400, true, 12);
  cascade::moveTo(-2, 5000);
  //intake_motor.spin(fwd, 12, volt);
-  moveToPoint(44, 27, -1, 1000);
-// driveTo(-3, 1000);
+
+  telemetry::motionMark("to the first goal");
+  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+  // its rear meets the goal about 12 inches out and it stops there -- and that
+  // is the point: driving into the goal is how the claw ends up on it. A target
+  // at the contact point instead leaves the robot parked a foot short, which
+  // arrives beautifully and scores nothing.
+  moveToPoint(46, 21, -1, 1500, false, 8);
+  driveTo(-1, 1500, true, 4);
  claw::down();
- wait(1, sec);
+ wait(750, msec);
   claw::open();
   wait(500, msec);
-   driveTo(14, 1000);
+
+   telemetry::motionMark("turn and clear");
+   swing(180, right, 1, 1000, false);
+   driveTo(12, 1000);
+
    //intake_motor.stop();
-  swing(225, right, -1, 1000);
- boomerang(65, 24, -1, 90, 0.4, 1500);
- swing(270, right, 1, 1000);
- driveTo(2, 1000, false, 5);
+  swing(210, right, -1, 1000);
+//   driveTo(-8, 1000, true, 8);
+ //claw::close();
+
+telemetry::motionMark("across to the corner");
+
+driveTo(-7, 1000, false, 6);
+  swing(270, right, -1, 1000, true, 6);
+
+ driveTo(-4, 1000, true, 6);
+ wait(500, msec);
  claw::close();
+ driveTo(1, 1000);
+ wait(500, msec);
+ cascade::moveTo(12, 1000);
+
+//  telemetry::motionMark("last boomerang");
+  turnToAngle(210, 1000);
+ driveTo(12, 1000, false);
+ boomerang(47, 22, -1, 135, 0.4, 4000, true, 8);
+ driveTo(-1, 1000, true, 12);
+ cascade::moveTo(0, 1000);
+ wait(500, msec);
+ claw::open();
+ wait(500, msec);
+ //driveTo(6, 1000, false, 12);
+//resetPositionBack();
+//resetPositionLeft();
+telemetry::printPos();
+turnToAngle(210, 1000);
+intake_motor.spin(fwd, 12, volt);
+moveToPoint(31, -20, 1, 1000);
+intake::loadUntilPiece();
+moveToPoint(64, -22, -1, 1000);
+swing(270, left, -1, 1000);
+driveTo(-4, 1000, true, 12);
+claw::close();
+
+// driveTo(57, 3500, true, 12);
+// swing(270, right, -1, 1000);
+// driveTo(-6, 1000, true, 12);
+//   claw::close();
+//  wait(500, msec);
+//  claw::up();
+//  cascade::moveTo(12, 1000);
+//  moveToPoint(52, -26, -1, 1000, true, 12);
+//  cascade::dropToPin();
+
+
+  telemetry::motionMark("end of run");
+//  swing(210, right, -1, 1000);
+
 
 // //  cascade::dropToPin();
 //   //driveTo(-10, 750);

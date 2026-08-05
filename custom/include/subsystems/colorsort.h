@@ -61,6 +61,12 @@ PieceColor classifyHue(double hueDeg);
 // close enough to classify.
 PieceColor detectedColor();
 
+// True when post_flip_sensor sees a piece, i.e. one has travelled far enough
+// into the intake to be flipped. This is the one place the trigger distance is
+// defined -- the sorter and intake::loadUntilPiece() both read it through here
+// so they cannot disagree about where "in the intake" is.
+bool pieceAtFlip();
+
 // Human-readable name for a color, for screens and logging.
 const char* name(PieceColor color);
 

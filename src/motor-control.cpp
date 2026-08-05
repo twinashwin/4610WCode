@@ -4,6 +4,7 @@
 #include <ctime>
 #include <cmath>
 #include "motor-control.h"
+#include "telemetry.h"  // drive motion log; no-ops unless motion_log is true
 // Devices and tuning constants arrive through vex.h -> config/devices.h.
 
 // ============================================================================
@@ -150,6 +151,83 @@ void scaleToMax(double& left_output, double& right_output, double max_output) {
 }
 
 // ============================================================================
+// STALL WATCHDOG
+// ============================================================================
+//
+// A move that is commanding real voltage and not moving is not going to arrive,
+// and every millisecond it spends discovering that is auton time spent pushing
+// on a wall. This watches the POSE rather than motor current, because from the
+// motors' side a robot pinned against a field wall, a robot whose target is
+// inside that wall, and a robot wedged on a goal all look the same -- and all
+// three want the same answer, which is to give up and hand over to the next
+// movement.
+//
+// Rotation counts as moving. A point move that starts badly out of line spends
+// its first stretch turning on the spot with almost no linear velocity, and
+// that is the algorithm working, not a stall.
+//
+// Set stall_timeout_msec to 0 in config/tuning.cpp to switch this off.
+
+// Below this, the robot is not really being asked to move, so failing to move
+// is not a stall -- it is an under-command, and the fix for that is the gains.
+//
+// 1.5 rather than 2.0 because of the gap it left: a boomerang finishing beside
+// its carrot projects most of its drive command away through the cos() term and
+// ends up asking for ~1.7 V at 1.9 inches of error -- too weak to look like a
+// stall, too far out to satisfy the arrival tolerance. It sat there for 600 ms
+// waiting for the time limit. Do not push this much lower; a genuine slow creep
+// to the last half inch lives just underneath it.
+static const double stall_min_volts = 1.5;
+// What counts as "not moving", in inches/sec and degrees/sec.
+static const double stall_min_vel = 1.0;
+static const double stall_min_omega = 8.0;
+
+static double stall_prev_x = 0, stall_prev_y = 0, stall_prev_h = 0,
+              stall_prev_t = 0, stall_still_since = -1;
+
+/*
+ * stallReset
+ * Arms the watchdog at the start of a movement.
+ */
+static void stallReset() {
+  stall_prev_x = x_pos;
+  stall_prev_y = y_pos;
+  stall_prev_h = getInertialHeading();
+  stall_prev_t = Brain.timer(msec);
+  stall_still_since = -1;
+}
+
+/*
+ * stallCheck
+ * Call once per control tick with the volts just commanded. Returns true when
+ * the robot has been asked to move but has not, for stall_timeout_msec.
+ */
+static bool stallCheck(double left_v, double right_v) {
+  if (stall_timeout_msec <= 0) return false;
+  double now = Brain.timer(msec);
+  double dt = now - stall_prev_t;
+  // Measure over a window rather than a single 10 ms tick: over one tick the
+  // pose barely changes even at speed, and encoder quantization is most of it.
+  if (dt < 50) return false;
+
+  double h = getInertialHeading();
+  double vel = hypot(x_pos - stall_prev_x, y_pos - stall_prev_y) / (dt / 1000.0);
+  double omega = fabs(h - stall_prev_h) / (dt / 1000.0);
+  stall_prev_x = x_pos;
+  stall_prev_y = y_pos;
+  stall_prev_h = h;
+  stall_prev_t = now;
+
+  bool asking = fabs(left_v) > stall_min_volts || fabs(right_v) > stall_min_volts;
+  if (asking && vel < stall_min_vel && omega < stall_min_omega) {
+    if (stall_still_since < 0) stall_still_since = now;
+    return now - stall_still_since >= stall_timeout_msec;
+  }
+  stall_still_since = -1;
+  return false;
+}
+
+// ============================================================================
 // MAIN DRIVE AND TURN FUNCTIONS
 // ============================================================================
 
@@ -185,15 +263,17 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
 
   // PID loop for turning
   double start_time = Brain.timer(msec);
-  double output;
+  double output, raw_output = 0;
   double current_heading = getInertialHeading();
   double previous_heading = 0;
   int index = 1;
+  telemetry::motionBegin("turnToAngle", turn_angle, 0, turn_angle, false, 1, max_output, time_limit_msec);
   if(exit == false && correct_angle < turn_angle) {
     // Turn right without stopping at end
     while (getInertialHeading() < turn_angle && Brain.timer(msec) - start_time <= time_limit_msec) {
       current_heading = getInertialHeading();
       output = pid.update(current_heading); // PID update for heading
+      raw_output = output;                  // pre-clamp, for the motion log
       // Draw heading trace
       // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
       // write is the main source of loop-period jitter, which perturbs the
@@ -205,6 +285,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
       if(output < min_output) output = min_output;
       if(output > max_output) output = max_output;
       else if(output < -max_output) output = -max_output;
+      telemetry::motionTick(turn_angle - current_heading, raw_output, turn_angle, 0, output, -output);
       driveChassis(output, -output);
       wait(10, msec);
     }
@@ -213,6 +294,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
     while (getInertialHeading() > turn_angle && Brain.timer(msec) - start_time <= time_limit_msec) {
       current_heading = getInertialHeading();
       output = pid.update(current_heading);
+      raw_output = output;  // pre-clamp, for the motion log
       // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
       // write is the main source of loop-period jitter, which perturbs the
       // (dt-less) derivative term. Drawing less keeps the turn D term steadier.
@@ -222,6 +304,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
       if(output < min_output) output = min_output;
       if(output > max_output) output = max_output;
       else if(output < -max_output) output = -max_output;
+      telemetry::motionTick(turn_angle - current_heading, raw_output, turn_angle, 0, -output, output);
       driveChassis(-output, output);
       wait(10, msec);
     }
@@ -230,6 +313,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
     while (!pid.targetArrived() && Brain.timer(msec) - start_time <= time_limit_msec) {
       current_heading = getInertialHeading();
       output = pid.update(current_heading);
+      raw_output = output;  // pre-clamp, for the motion log
       // Throttle the live graph to 1-in-3 iterations: the per-iteration screen
       // write is the main source of loop-period jitter, which perturbs the
       // (dt-less) derivative term. Drawing less keeps the turn D term steadier.
@@ -238,6 +322,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
       previous_heading = current_heading;
       if(output > max_output) output = max_output;
       else if(output < -max_output) output = -max_output;
+      telemetry::motionTick(turn_angle - current_heading, raw_output, turn_angle, 0, output, -output);
       driveChassis(output, -output);
       wait(10, msec);
     }
@@ -245,6 +330,7 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
   if(exit) {
     stopChassis(vex::hold);
   }
+  telemetry::motionEnd(pid.targetArrived() ? "arrived" : "timeout_or_swept", exit);
   correct_angle = turn_angle;
   is_turning = false;
 }
@@ -290,9 +376,19 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
 
   // Configure PID controllers
   pid_distance.setTarget(distance_in);
-  pid_distance.setIntegralMax(3);  
+  pid_distance.setIntegralMax(3);
+  // Only integrate inside the last 3 inches. The integral exists here to break
+  // static friction when the proportional term has decayed below what it takes
+  // to move a stopped robot; letting it wind up over a whole long drive would
+  // turn it into overshoot instead.
+  pid_distance.setIntegralRange(3);
   pid_distance.setSmallBigErrorTolerance(threshold, threshold * 3);
-  pid_distance.setSmallBigErrorDuration(50, 250);
+  // The big-tolerance arrival is the "close enough, stop trying" path, and at
+  // 250 ms it was firing before the integral had built enough voltage to break
+  // static friction -- a driveTo(-1) declared itself arrived after 261 ms
+  // having travelled 0.00 inches. 500 ms gives the integral room to either move
+  // the robot or hand over to the stall watchdog.
+  pid_distance.setSmallBigErrorDuration(50, 500);
   pid_distance.setDerivativeTolerance(5);
 
   pid_heading.setTarget(normalizeTarget(correct_angle));
@@ -306,14 +402,38 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
   double start_time = Brain.timer(msec);
   double left_output = 0, right_output = 0, correction_output = 0;
   double current_distance = 0, current_angle = 0;
+  double head_target = normalizeTarget(correct_angle);
+  const char* exit_reason = nullptr;  // set by whichever break fires
+  stallReset();
+  // Where a perfect drive would finish, so the log can report the miss the same
+  // way it does for point moves: `along` is how far short the drive stopped and
+  // `lat` is how far it veered off the line. Note this is the ODOMETRY's view of
+  // the same move the encoders are driving -- the two disagreeing is itself
+  // worth seeing, and means the tracking wheels need looking at.
+  telemetry::motionBegin("driveTo",
+                         x_pos + distance_in * drive_direction * sin(degToRad(head_target)),
+                         y_pos + distance_in * drive_direction * cos(degToRad(head_target)),
+                         head_target, true, drive_direction, max_output, time_limit_msec);
 
   // Main PID loop for driving straight
   while (((!pid_distance.targetArrived()) && Brain.timer(msec) - start_time <= time_limit_msec && exit) || (exit == false && current_distance < distance_in && Brain.timer(msec) - start_time <= time_limit_msec)) {
     // Calculate current distance and heading
-    current_distance = (fabs(((getLeftRotationDegree() - start_left) / 360.0) * wheel_distance_in) + fabs(((getRightRotationDegree() - start_right) / 360.0) * wheel_distance_in)) / 2;
+    // SIGNED average of the two sides, not the average of their magnitudes.
+    // With fabs() on each side, a pure rotation reads as forward travel: both
+    // wheels turn, and taking the magnitude first throws away the cancellation.
+    // So a move that has to unwind a heading error "completes" its distance by
+    // turning on the spot -- 8.7 inches of it logged during a 95 degree turn.
+    //
+    // Worse, an unsigned distance can only ever grow, so once it passes the
+    // target the PID reverses and driving back makes the error larger still.
+    // That runs away: logged travelling 22 inches on a driveTo(-4).
+    double left_travel = ((getLeftRotationDegree() - start_left) / 360.0) * wheel_distance_in;
+    double right_travel = ((getRightRotationDegree() - start_right) / 360.0) * wheel_distance_in;
+    current_distance = ((left_travel + right_travel) / 2.0) * drive_direction;
     current_angle = getInertialHeading();
     left_output = pid_distance.update(current_distance) * drive_direction;
     right_output = left_output;
+    double logged_out = left_output;  // what the distance PID asked for, pre-clamp
     correction_output = pid_heading.update(current_angle);
 
     // Minimum Output Check
@@ -346,14 +466,27 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
     }
     prev_left_output = left_output;
     prev_right_output = right_output;
+    telemetry::motionTick(distance_in - current_distance, logged_out,
+                          head_target, correction_output, left_output,
+                          right_output);
     driveChassis(left_output, right_output);
+    if(stallCheck(left_output, right_output)) {
+      exit_reason = "stalled";
+      break;
+    }
     wait(10, msec);
+  }
+  if(!exit_reason) {
+    exit_reason = pid_distance.targetArrived() ? "arrived"
+                : (!exit && current_distance >= distance_in) ? "distance"
+                : "timeout";
   }
   if(exit) {
     prev_left_output = 0;
     prev_right_output = 0;
     stopChassis(vex::hold);
   }
+  telemetry::motionEnd(exit_reason, exit);
   is_turning = false;
 }
 
@@ -1153,10 +1286,19 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
 
   // Set PID targets for distance and heading
   pid_distance.setTarget(hypot(x - x_pos, y - y_pos));
-  pid_distance.setIntegralMax(0);  
+  // Integrate only inside the last 3 inches, and cap what it can contribute at
+  // 3 V. The cap was 0, which in this PID means "do not clamp at all" rather
+  // than "no integral" -- harmless while distance_ki was 0, an unbounded windup
+  // the moment it is not.
+  pid_distance.setIntegralMax(3);
   pid_distance.setIntegralRange(3);
   pid_distance.setSmallBigErrorTolerance(threshold, threshold * 3);
-  pid_distance.setSmallBigErrorDuration(50, 250);
+  // The big-tolerance arrival is the "close enough, stop trying" path, and at
+  // 250 ms it was firing before the integral had built enough voltage to break
+  // static friction -- a driveTo(-1) declared itself arrived after 261 ms
+  // having travelled 0.00 inches. 500 ms gives the integral room to either move
+  // the robot or hand over to the stall watchdog.
+  pid_distance.setSmallBigErrorDuration(50, 500);
   pid_distance.setDerivativeTolerance(5);
   
   pid_heading.setTarget(normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add));
@@ -1170,36 +1312,55 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
 
   // Reset the chassis
   double start_time = Brain.timer(msec);
-  double left_output = 0, right_output = 0, correction_output = 0, prev_left_output = 0, prev_right_output = 0;
-  double exittolerance = 1;
+  double left_output = 0, right_output = 0, correction_output = 0;
+  // How far past the target plane the robot is allowed to be before the
+  // crossing check fires. The check is "(robot - target) . heading >=
+  // -exittolerance", so a positive number here exits EARLY by that many inches.
+  double exittolerance = 0;
+  // Inside this radius the bearing to the target swings wildly (and is
+  // meaningless once the robot is sitting on the point), so the heading target
+  // stops following it and latches at the last good bearing.
+  double close_radius = 8;
+  // The crossing test is only trusted inside this radius -- see the note at the
+  // check itself, and the same guard in boomerang().
+  double cross_check_radius = 10;
   bool perpendicular_line = false, prev_perpendicular_line = true;
 
   double current_angle = 0, overturn_value = 0;
-  bool ch = true;
+  double head_target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
+  const char* exit_reason = nullptr;  // set by whichever break fires
+  stallReset();
+  telemetry::motionBegin("moveToPoint", x, y, head_target, true, dir, max_output, time_limit_msec);
 
   // Main PID loop for moving to point
-  while (Brain.timer(msec) - start_time <= time_limit_msec) {
+  while ((!pid_distance.targetArrived()) && Brain.timer(msec) - start_time <= time_limit_msec) {
     // Continuously update targets as robot moves
-    pid_heading.setTarget(normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add));
+    if(hypot(x - x_pos, y - y_pos) > close_radius) {
+      head_target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
+      pid_heading.setTarget(head_target);
+    }
     pid_distance.setTarget(hypot(x - x_pos, y - y_pos));
     current_angle = getInertialHeading();
     // Calculate drive output based on heading and distance
     left_output = pid_distance.update(0) * cos(degToRad(atan2(x - x_pos, y - y_pos) * 180 / M_PI + add - current_angle)) * dir;
     right_output = left_output;
+    double logged_out = left_output;  // what the distance PID asked for, pre-clamp
     // Check if robot has crossed the perpendicular line to the target
     perpendicular_line = ((y_pos - y) * -cos(degToRad(normalizeTarget(current_angle + add))) <= (x_pos - x) * sin(degToRad(normalizeTarget(current_angle + add))) + exittolerance);
-    if(perpendicular_line && !prev_perpendicular_line) {
+    // Only trusted near the target: far out, the robot's distance to the plane
+    // is odometry noise and one wobble across it reads as an arrival. The
+    // transition is still tracked every tick, so only the break is gated.
+    if(perpendicular_line && !prev_perpendicular_line && hypot(x - x_pos, y - y_pos) < cross_check_radius) {
+      exit_reason = "crossed_line";
       break;
     }
     prev_perpendicular_line = perpendicular_line;
 
-    // Only apply heading correction if far from target
-    if(hypot(x - x_pos, y - y_pos) > 8 && ch == true) {
-      correction_output = pid_heading.update(current_angle);
-    } else {
-      correction_output = 0;
-      ch = false;
-    }
+    // Heading correction stays on all the way in, against the latched target
+    // set above. Switching it off near the target would leave the last stretch
+    // steered open-loop, and whatever heading error the robot carried into it
+    // becomes lateral error at the point.
+    correction_output = pid_heading.update(current_angle);
 
     // Minimum Output Check
     if(min_speed) {
@@ -1238,14 +1399,22 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
     }
     prev_left_output = left_output;
     prev_right_output = right_output;
+    telemetry::motionTick(hypot(x - x_pos, y - y_pos), logged_out, head_target,
+                          correction_output, left_output, right_output);
     driveChassis(left_output, right_output); // Apply output to chassis
+    if(stallCheck(left_output, right_output)) {
+      exit_reason = "stalled";
+      break;
+    }
     wait(10, msec);
   }
+  if(!exit_reason) exit_reason = pid_distance.targetArrived() ? "arrived" : "timeout";
   if(exit == true) {
     prev_left_output = 0;
     prev_right_output = 0;
     stopChassis(vex::hold); // Stop at end if required
   }
+  telemetry::motionEnd(exit_reason, exit);
   correct_angle = getInertialHeading(); // Update global heading
   is_turning = false;                   // Reset turning state
 }
@@ -1294,9 +1463,16 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
   PID pid_heading = PID(heading_correction_kp, heading_correction_ki, heading_correction_kd);
 
   pid_distance.setTarget(0); // Target is dynamically updated
-  pid_distance.setIntegralMax(3);  
+  pid_distance.setIntegralMax(3);
+  // Only integrate inside the last 3 inches -- see the note in driveTo.
+  pid_distance.setIntegralRange(3);
   pid_distance.setSmallBigErrorTolerance(threshold, threshold * 3);
-  pid_distance.setSmallBigErrorDuration(50, 250);
+  // The big-tolerance arrival is the "close enough, stop trying" path, and at
+  // 250 ms it was firing before the integral had built enough voltage to break
+  // static friction -- a driveTo(-1) declared itself arrived after 261 ms
+  // having travelled 0.00 inches. 500 ms gives the integral room to either move
+  // the robot or hand over to the stall watchdog.
+  pid_distance.setSmallBigErrorDuration(50, 500);
   pid_distance.setDerivativeTolerance(5);
 
   pid_heading.setTarget(normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos))));
@@ -1309,9 +1485,28 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
 
   double start_time = Brain.timer(msec);
   double left_output = 0, right_output = 0, correction_output = 0, slip_speed = 0, overturn_value = 0;
-  double exit_tolerance = 3;
+  // How far past the target plane the robot is allowed to be before the
+  // crossing check fires. Positive numbers exit EARLY (the check is
+  // "(robot - target) . heading >= -exit_tolerance"), so keep this at 0 unless
+  // you deliberately want to stop short.
+  double exit_tolerance = 0;
+  // Radius around the target at which a settling move gives up and stops. The
+  // robot is still rolling when this fires, so anything large enough to matter
+  // here shows up as a variable undershoot. Raise it only if the move stalls
+  // out and runs to its time limit instead of arriving.
+  double arrive_radius = 1;
+  // The crossing test is only trusted inside this radius -- see the note at the
+  // check itself. Comfortably larger than any legitimate overshoot, small
+  // enough to exclude an approach running parallel to the plane.
+  double cross_check_radius = 10;
   bool perpendicular_line = false, prev_perpendicular_line = true;
   double current_angle = 0, hypotenuse = 0, carrot_x = 0, carrot_y = 0;
+  double head_target = 0;
+  int prev_head_source = 0;  // which heading source the last tick used
+  const char* exit_reason = nullptr;  // set by whichever break fires
+  bool reached_target = false;        // did it actually get there
+  stallReset();
+  telemetry::motionBegin("boomerang", x, y, a, true, dir, max_output, time_limit_msec);
 
   // Main PID loop for boomerang path
   while ((!pid_distance.targetArrived()) && Brain.timer(msec) - start_time <= time_limit_msec) {
@@ -1324,9 +1519,24 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
     // Calculate drive output based on carrot point
     left_output = pid_distance.update(0) * cos(degToRad(atan2(carrot_x - x_pos, carrot_y - y_pos) * 180 / M_PI + add - current_angle));
     right_output = left_output;
-    // Check if robot has crossed the perpendicular line to the target
-    perpendicular_line = ((y_pos - y) * -cos(degToRad(normalizeTarget(a))) <= (x_pos - x) * sin(degToRad(normalizeTarget(a))) + exit_tolerance);
-    if(perpendicular_line && !prev_perpendicular_line) {
+    double logged_out = left_output;  // what the distance PID asked for, pre-clamp
+    // Check if robot has crossed the perpendicular line to the target.
+    // The line is measured along the direction of travel (a + add), not the
+    // final heading, so it triggers on reverse moves too -- on those the robot
+    // approaches the plane from the other side.
+    perpendicular_line = ((y_pos - y) * -cos(degToRad(normalizeTarget(a + add))) <= (x_pos - x) * sin(degToRad(normalizeTarget(a + add))) + exit_tolerance);
+    // The crossing only means "I have passed the target" when the robot is
+    // actually near it. Far out -- and especially when the approach runs nearly
+    // parallel to the plane, which is exactly what happens when the robot has
+    // to loop around onto its final heading -- its distance to that plane is a
+    // fraction of an inch of odometry noise, and one wobble across reads as an
+    // arrival. Logged doing that 13.65 inches out, 119 degrees off heading.
+    //
+    // The transition is still tracked every tick; only the break is gated, so
+    // coming into range already past the plane cannot fire it spuriously.
+    if(perpendicular_line && !prev_perpendicular_line && hypotenuse < cross_check_radius) {
+      exit_reason = "crossed_line";
+      reached_target = true;
       break;
     }
     prev_perpendicular_line = perpendicular_line;
@@ -1336,19 +1546,43 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
       scaleToMin(left_output, right_output, min_output);
     }
 
-    // Heading correction logic based on distance to carrot/target
-    if(hypot(carrot_x - x_pos, carrot_y - y_pos) > 8) {
-      pid_heading.setTarget(normalizeTarget(radToDeg(atan2(carrot_x - x_pos, carrot_y - y_pos)) + add));
-      correction_output = pid_heading.update(current_angle);
-    } else if(hypot(x - x_pos, y - y_pos) > 6) {
-      pid_heading.setTarget(normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add));
-      correction_output = pid_heading.update(current_angle);
+    // Heading correction. Three sources, in order of how close the robot is:
+    // aim at the carrot, then at the target itself, then just hold the final
+    // angle. The switch between them is a STEP in the heading target -- 25 to
+    // 55 degrees of it -- so two things guard it.
+    //
+    // Hysteresis first: each threshold is an inch looser to leave than to
+    // enter. Without it the robot hovering at exactly 8 inches from its carrot
+    // flips source every tick, which is what happened here; the heading target
+    // chattered between two values 28 degrees apart for a second at a time.
+    //
+    // Then a derivative reset on every real change, because a step in the
+    // target reads as an enormous rate of change: logged at 113 V of heading
+    // correction on one flip and 230 V on another, both of which arrive as the
+    // drive slamming into a turn it was never asked for.
+    double carrot_dist = hypot(carrot_x - x_pos, carrot_y - y_pos);
+    double target_dist = hypot(x - x_pos, y - y_pos);
+    int head_source;
+    if(carrot_dist > (prev_head_source == 1 ? 7.0 : 8.0)) {
+      head_source = 1;
+      head_target = normalizeTarget(radToDeg(atan2(carrot_x - x_pos, carrot_y - y_pos)) + add);
+    } else if(target_dist > (prev_head_source == 2 ? 5.0 : 6.0)) {
+      head_source = 2;
+      head_target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
     } else {
-      pid_heading.setTarget(normalizeTarget(a));
-      correction_output = pid_heading.update(current_angle);
-      if(exit && hypot(x - x_pos, y - y_pos) < 5) {
-        break;
-      }
+      head_source = 3;
+      head_target = normalizeTarget(a);
+    }
+    if(prev_head_source != 0 && head_source != prev_head_source) {
+      pid_heading.resetDerivative();
+    }
+    prev_head_source = head_source;
+    pid_heading.setTarget(head_target);
+    correction_output = pid_heading.update(current_angle);
+    if(head_source == 3 && exit && target_dist < arrive_radius) {
+      exit_reason = "arrive_radius";
+      reached_target = true;
+      break;
     }
 
     // Limit slip speed for smoother curves
@@ -1397,15 +1631,32 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
     }
     prev_left_output = left_output;
     prev_right_output = right_output;
+    telemetry::motionTick(hypot(carrot_x - x_pos, carrot_y - y_pos) * dir,
+                          logged_out, head_target, correction_output,
+                          left_output, right_output);
     driveChassis(left_output, right_output); // Apply output to chassis
+    if(stallCheck(left_output, right_output)) {
+      exit_reason = "stalled";
+      break;
+    }
     wait(10, msec);
+  }
+  if(!exit_reason) {
+    reached_target = pid_distance.targetArrived();
+    exit_reason = reached_target ? "arrived" : "timeout";
   }
   if(exit) {
     prev_left_output = 0;
     prev_right_output = 0;
     stopChassis(vex::hold); // Stop at end if required
   }
-  correct_angle = a;      // Update global heading
+  telemetry::motionEnd(exit_reason, exit);
+  // Only claim the commanded heading if the move actually got there. A move
+  // that stalled or ran out of clock can be a long way off `a`, and leaving
+  // correct_angle at a heading the robot is 110 degrees away from hands the
+  // next driveTo a spin instead of a drive -- which is how a single failed
+  // boomerang takes the rest of the routine with it.
+  correct_angle = reached_target ? a : getInertialHeading();
   is_turning = false;     // Reset turning state
 }
 
@@ -1430,7 +1681,12 @@ void resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
     double sensorReading = sensor.objectDistance(inches);
   
     if (sensorReading < 0 || sensorReading > 200) {
-        return; // Don't reset if reading is clearly garbage
+        // Say so. Returning quietly leaves the pose at whatever setPos() guessed
+        // and there is nothing in the log to distinguish that from a reset that
+        // worked and agreed -- which is how a start position ends up inches out
+        // with every move after it inheriting the error.
+        telemetry::motionMark("POSE RESET REJECTED (sensor out of range)");
+        return;
     }
     
     double current_heading_deg = getInertialHeading();
@@ -1471,6 +1727,8 @@ void resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
     double actualPos = wallSign * (field_half_size - wallToCenter);
 
     if (resettingX) x_pos = actualPos; else y_pos = actualPos;
+    telemetry::motionMark(resettingX ? "pose reset applied (X)"
+                                     : "pose reset applied (Y)");
 }
 
 /*

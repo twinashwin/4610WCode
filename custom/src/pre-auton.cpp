@@ -44,7 +44,6 @@ void runPreAutonomous() {
     wait(10, msec);
   }
   controller_1.Screen.clearScreen();
-  controller_1.rumble(".");  // short rumble to say calibration is done
 
   // Start odometry here so the pose is live for the whole session -- pre-auton,
   // autonomous, and driver control. startTracking() spawns a single thread, so
@@ -65,4 +64,6 @@ void runPreAutonomous() {
   // Seed the color sorter. Returns the configured default until somebody taps
   // an alliance on the selector, which calls this again with their choice.
   colorsort::setAlliance(selector::alliance());
+   controller_1.rumble(".");  // short rumble to say calibration is done
+
 }

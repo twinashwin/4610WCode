@@ -60,7 +60,7 @@ void runDriver() {
 
   // Stream the lift's sensors to the console while debugging. No-op when
   // `debug` is false, so this is safe to leave in for a competition.
-  telemetry::startCascadeLog();
+ // telemetry::startCascadeLog();
 
   // ===== One thread per behavior =====
   thread cascade_control = thread(cascade::manualControl);  // L1 / L2

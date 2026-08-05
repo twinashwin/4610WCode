@@ -228,6 +228,10 @@ PieceColor detectedColor() {
   return PieceColor::None;
 }
 
+bool pieceAtFlip() {
+  return post_flip_sensor.objectDistance(mm) < POSTFLIP_TRIGGER_MM;
+}
+
 const char* name(PieceColor color) {
   switch (color) {
     case PieceColor::Red:    return "Red";
@@ -462,7 +466,7 @@ static void sortTask() {
       if (current_time >= SLOW_TO_SLOWER_MS) {
         power = SLOWER_POWER;
       }
-      if (post_flip_sensor.objectDistance(mm) < POSTFLIP_TRIGGER_MM) {
+      if (pieceAtFlip()) {
         arrived = true;
         break;
       }
@@ -531,7 +535,7 @@ static void timerTask() {
 static void watchdogTask() {
   int idle = 0;
   while (true) {
-    if (post_flip_sensor.objectDistance(mm) < POSTFLIP_TRIGGER_MM) {
+    if (pieceAtFlip()) {
       idle = 0;  // saw a piece -> restart the timer
     } else {
       idle += 10;

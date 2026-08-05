@@ -33,7 +33,13 @@ double wheel_distance_in = (36.0 / 48.0) * 2.75 * M_PI;
 // ============================================================================
 
 // Linear PID for driving straight. Error is in inches, output is in volts.
-double distance_kp = 1.1, distance_ki = 0, distance_kd = 8;
+//
+// ki is small and deliberate: it only accumulates inside the last 3 inches (see
+// setIntegralRange in motor-control.cpp) and can contribute at most 3 V, so its
+// whole job is to break static friction at the end of a move. Without it a
+// stopped robot with an inch of error is asked for 1.1 V and simply does not
+// move -- logged doing exactly that on a driveTo(-1), which travelled 0.00".
+double distance_kp = 1.1, distance_ki = 0.05, distance_kd = 8;
 
 // PID for turning in place. Error is in degrees, output is in volts.
 double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
@@ -121,6 +127,31 @@ double max_slew_decel_rev = 24;
 // Controls slipping during boomerang movements. Decrease if boomerang drifts
 // and is inconsistent; increase for more speed through the curve.
 double chase_power = 2;
+
+// How long a movement is allowed to command real voltage without the pose
+// changing before it gives up and returns, in milliseconds. 0 disables it.
+//
+// This is not an accuracy setting, it is a time-budget one. A robot pushing on
+// a field wall, or told to drive to a coordinate that is inside one, will sit
+// there commanding volts until its time limit expires -- seconds of auton spent
+// going nowhere. Rotating counts as moving, so a point move that starts badly
+// out of line is not cut off while it turns to face its target.
+//
+// Below ~250 the normal hesitation as a heavy robot changes direction starts to
+// look like a stall. Raise it if moves are being cut short while the robot is
+// visibly still working.
+double stall_timeout_msec = 350;
+
+// Stream a CSV trace of every drive motion to the console, plus a summary line
+// per move giving how far off the target it actually finished. This is the
+// capture to take when a move is landing in the wrong place -- see the drive
+// motion log section of telemetry.cpp for what the columns mean.
+//
+// TURN THIS OFF AT A COMPETITION. While it is on, every move that stops (i.e.
+// exit = true) spends an extra 150 ms settling so the final error is measured
+// after the robot has actually stopped rolling rather than mid-coast. That is
+// 150 ms of auton time per move, and the printing itself costs loop time.
+bool motion_log = true;
 
 // ============================================================================
 // Cascade lift PID gains
@@ -268,6 +299,20 @@ double cascade_pin_height_in = 3.0;
 // What runs if nobody taps a routine on the selector screen. Set this to
 // whatever auton you would want by default at a competition.
 Routine default_routine = Routine::AWP;
+
+//Options:
+/*
+const Entry table[] = {
+    {Routine::QualRight,    "Qual Right",   qualRight},
+    {Routine::AWP,          "AWP",          awpAuto},
+    {Routine::Skills,       "Skills",       skills1},
+    {Routine::TrackingTest, "Tracking",     trackingTest},
+    {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
+    {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
+    {Routine::TuneCascade,  "Tune: Lift",   tuneCascade},
+};
+
+*/
 //Routine default_routine = Routine::TuneCascade;
 
 // Which alliance the color sorter assumes if nobody taps a side. Blue alliance

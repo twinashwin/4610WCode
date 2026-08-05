@@ -48,8 +48,15 @@ void PID::setIntegralRange(double new_integral_range) {
   integral_range = new_integral_range;
 }
 
-void PID::clearSumError() { 
+void PID::clearSumError() {
   sum_error = 0;
+}
+
+void PID::resetDerivative() {
+  // update() re-seeds previous_error from the current one when first_time is
+  // set, so the tick that follows a target jump contributes no derivative
+  // instead of contributing the whole jump.
+  first_time = true;
 }
 
 void PID::setDerivativeTolerance(double new_derivative_tolerance) { 

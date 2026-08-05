@@ -73,6 +73,9 @@ extern double min_output;        // V, floor while chaining movements
 extern double max_slew_accel_fwd, max_slew_decel_fwd;  // V per 10 ms
 extern double max_slew_accel_rev, max_slew_decel_rev;  // V per 10 ms
 extern double chase_power;       // boomerang aggressiveness
+extern double stall_timeout_msec;  // give up after this long commanding volts
+                                   // without the pose changing; 0 disables
+extern bool motion_log;          // CSV-trace every drive motion to the console
 
 // ============================================================================
 // Cascade lift PID gains  (ours -- safe to rename)

@@ -61,4 +61,120 @@ void manualControl() {
   }
 }
 
+// ============================================================================
+// Auto-load
+//
+// Feed a piece in and stop on the sensor, without blocking the routine that
+// asked for it. See subsystems/intake.h for the calling pattern.
+// ============================================================================
+
+// Poll interval for the load loop. Matches the 10 ms every other loop in this
+// project runs at; at 100 pct the piece moves far enough in 10 ms that a faster
+// poll would only cost CPU.
+static const int LOAD_TICK_MS = 10;
+
+// Consecutive ticks post_flip_sensor must see the piece before we believe it.
+// One reading is enough to stop the roller early on a glitch, and stopping
+// early leaves the piece short of where the next piece needs it to be.
+static const int LOAD_CONFIRM_TICKS = 2;
+
+// Set by loadUntilPiece(), cleared by the worker when the load ends. This is
+// the flag isLoading() reports, so it must stay true for the whole attempt.
+static volatile bool load_armed = false;
+
+// Owned by the worker: true from the moment it picks up a load until it has
+// stopped the motor. loadUntilPiece() waits on this to hand over cleanly rather
+// than mutating the parameters of a load that is already running.
+static volatile bool load_active = false;
+
+static volatile bool load_saw_piece = false;
+static volatile double load_power = 100;
+static volatile int load_timeout_ms = 0;
+
+/*
+ * loadTask
+ * THREAD. Idles until a load is armed, runs the roller forward until the piece
+ * arrives (or the attempt runs out of time, or someone cancels), stops, and
+ * goes back to idling. One worker for every load, spawned once -- arming a
+ * fresh thread per call would burn a V5 task slot every time an auton loaded a
+ * piece.
+ */
+static void loadTask() {
+  while (true) {
+    if (!load_armed) {
+      wait(LOAD_TICK_MS, msec);
+      continue;
+    }
+
+    load_active = true;
+    load_saw_piece = false;
+    int elapsed = 0;
+    int confirm = 0;
+
+    while (load_armed) {
+      // The driver's buttons own the motor whenever they are commanding it.
+      // Without this, a load left armed into driver control would re-command
+      // the roller every tick against manualControl() -- the same strobe the
+      // cascade macros used to cause.
+      if (running) break;
+
+      if (load_timeout_ms > 0 && elapsed >= load_timeout_ms) break;
+
+      intake_motor.spin(fwd, load_power, pct);
+
+      if (colorsort::pieceAtFlip()) {
+        if (++confirm >= LOAD_CONFIRM_TICKS) {
+          load_saw_piece = true;
+          break;
+        }
+      } else {
+        confirm = 0;
+      }
+
+      wait(LOAD_TICK_MS, msec);
+      elapsed += LOAD_TICK_MS;
+    }
+
+    // Leave the motor alone if the driver is on it -- manualControl() is
+    // commanding it this tick and every tick after.
+    if (!running) {
+      intake_motor.stop();
+    }
+
+    load_armed = false;
+    load_active = false;
+  }
+}
+
+void loadUntilPiece(double power_pct, int timeout_ms) {
+  // Retire whatever is running first, so the worker starts this attempt with a
+  // fresh clock instead of inheriting the previous one's elapsed time.
+  cancelLoad();
+  while (load_active) {
+    wait(LOAD_TICK_MS, msec);
+  }
+
+  load_power = power_pct;
+  load_timeout_ms = timeout_ms;
+  load_saw_piece = false;
+  load_armed = true;
+
+  // `static thread` initializes exactly once, so later calls just re-arm the
+  // worker that is already running.
+  static thread loader = thread(loadTask);
+}
+
+bool isLoading() { return load_armed; }
+
+bool sawPiece() { return load_saw_piece; }
+
+void cancelLoad() { load_armed = false; }
+
+bool waitForLoad() {
+  while (load_armed) {
+    wait(LOAD_TICK_MS, msec);
+  }
+  return load_saw_piece;
+}
+
 }  // namespace intake

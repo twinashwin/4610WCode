@@ -24,6 +24,15 @@ class PID {
 
   // Reset the sum_error for integral.
   void clearSumError();
+
+  // Make the next update() behave as if it were the first: it re-seeds the
+  // previous error instead of differencing against it.
+  //
+  // Call this whenever the TARGET is moved discontinuously. The derivative is
+  // taken on the error, so a step in the target looks exactly like the robot
+  // having jumped: a 28 degree target change with kd = 4 is 112 volts of
+  // derivative in a single tick, which arrives as a slam on the drive.
+  void resetDerivative();
   
   // Set the stable time duration as the exit condition check.
   void setSmallBigErrorDuration(double new_small_error_duration, double new_big_error_duration);

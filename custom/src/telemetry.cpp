@@ -9,7 +9,9 @@
 
 #include "vex.h"
 #include "motor-control.h"
+#include "utils.h"
 #include "telemetry.h"
+#include "selector.h"
 #include "subsystems/cascade.h"
 #include "subsystems/colorsort.h"
 #include <cmath>
@@ -243,6 +245,194 @@ void watchCascadeMove(const char* label) {
          cascade::targetHeight() - cascade::height(), cascade::lidarInches(),
          cascade::revolutions(), cascade::measuredInPerRev(),
          cascade::atBottom() ? "yes" : "no");
+}
+
+// ============================================================================
+// Drive motion log
+// ============================================================================
+//
+// A CSV trace of one drive motion, plus -- the part that actually answers "why
+// did it stop there" -- a summary line measuring where the robot ended up
+// relative to where it was told to go.
+//
+// The motion functions in src/motor-control.cpp call motionBegin/Tick/End.
+// Everything here is a no-op unless `motion_log` is true in config/tuning.cpp.
+//
+// READING THE SUMMARY. The miss is split into two numbers in the robot's own
+// frame at the moment it stopped, because they have different causes:
+//
+//   along  distance short of (negative) or past (positive) the target, measured
+//          along the direction of travel. This is the exit condition and the
+//          distance PID: a consistent negative means the move is quitting early
+//          or stalling out before it arrives.
+//   lat    how far to the right (positive) or left (negative) of the target the
+//          robot finished. The distance PID cannot fix this one -- lateral miss
+//          comes from heading, so it points at the heading gains, the heading
+//          target, or odometry.
+//
+// A move that is 2" short with lat ~0 is a completely different bug from one
+// that is on the plane but 2" to the side, and without the split they look the
+// same on a tape measure.
+//
+// COLUMNS (one line per 50 ms):
+//   t      ms since the move started
+//   err    the error the main PID is working on -- inches for drives, degrees
+//          for turns. For moveToPoint/boomerang this is distance to the target
+//          (boomerang measures to its carrot point, so it does not go to zero
+//          the way the others do)
+//   out    what that PID asked for, in volts, BEFORE clamping and slew
+//   herr   heading error in degrees: what the heading PID sees
+//   hout   the heading correction in volts, added to one side and subtracted
+//          from the other
+//   L,R    what was actually commanded to each side, in volts, after everything
+//   x,y,h  the odom pose
+//   vel    speed in inches/sec, from the pose
+//   w      turn rate in degrees/sec
+//
+// The two comparisons worth making: `out` against `L,R` shows how much of what
+// the PID wanted was thrown away by the clamp (if they disagree for most of the
+// move, max_output is what is controlling the robot, not the gains); and `err`
+// against `vel` at the end shows whether it arrived or stalled -- err flat and
+// nonzero with vel at 0 and a couple of volts on L,R is a stall, not an arrival.
+// ============================================================================
+
+static bool motion_active = false;
+static const char* motion_kind = "";
+static double motion_start = 0;
+static double motion_tx = 0, motion_ty = 0, motion_ta = 0;
+static bool motion_point_target = false;
+static int motion_dir = 1;
+static int motion_calls = 0;
+static int motion_seq = 0;
+static double motion_prev_t = 0, motion_prev_x = 0, motion_prev_y = 0,
+              motion_prev_h = 0;
+
+void startMotionRun(const char* name) {
+  if (!motion_log) return;
+  motion_seq = 0;  // move numbers restart per run, so two runs line up
+  // Blank line first: the terminal usually has boot chatter in it, and this
+  // makes the start of a capture unambiguous when it gets pasted somewhere.
+  printf("\n\n#############################################################\n");
+  printf("# RUN: %s\n", name);
+  // Battery goes in the header because it is the usual explanation for two
+  // runs of the same auton landing in different places. At a fixed max_output
+  // a tired battery is simply a slower robot.
+  printf("# battery=%d%% (%.2fV) alliance=%s\n",
+         (int)Brain.Battery.capacity(percentUnits::pct),
+         Brain.Battery.voltage(volt),
+         selector::alliance() == Alliance::Blue ? "blue" : "red");
+  printf("# dist kp=%.3f ki=%.3f kd=%.3f | head kp=%.3f ki=%.3f kd=%.3f | "
+         "turn kp=%.3f ki=%.3f kd=%.3f\n",
+         distance_kp, distance_ki, distance_kd, heading_correction_kp,
+         heading_correction_ki, heading_correction_kd, turn_kp, turn_ki,
+         turn_kd);
+  printf("# chase_power=%.2f min_output=%.1f wheel_in_per_rev=%.4f\n",
+         chase_power, min_output, wheel_distance_in);
+  printf("#############################################################\n");
+}
+
+void motionMark(const char* label) {
+  if (!motion_log) return;
+  // The pose here is what the NEXT move starts from. A move that lands
+  // perfectly out of a mark that was already wrong is not the move's fault --
+  // this is how that shows up, and it is why the marks bracket the swings and
+  // the claw work, which the motion log does not otherwise see.
+  printf("# >> %s @ (%.2f,%.2f,%.1f)\n", label, x_pos, y_pos,
+         getInertialHeading());
+}
+
+void motionBegin(const char* kind, double tx, double ty, double ta,
+                 bool point_target, int dir, double max_output,
+                 double time_limit_msec) {
+  if (!motion_log) return;
+  motion_active = true;
+  motion_kind = kind;
+  motion_start = Brain.timer(msec);
+  motion_tx = tx;
+  motion_ty = ty;
+  motion_ta = ta;
+  motion_point_target = point_target;
+  motion_dir = dir;
+  motion_calls = 0;
+  motion_seq++;
+  motion_prev_t = motion_start;
+  motion_prev_x = x_pos;
+  motion_prev_y = y_pos;
+  motion_prev_h = getInertialHeading();
+
+  printf("\n# --- move %d: %s ---\n", motion_seq, motion_kind);
+  if (point_target) {
+    printf("# target=(%.2f,%.2f) angle=%.1f dir=%d max=%.1fV limit=%.0fms\n", tx,
+           ty, ta, dir, max_output, time_limit_msec);
+  } else {
+    printf("# target=%.2f dir=%d max=%.1fV limit=%.0fms\n", tx, dir, max_output,
+           time_limit_msec);
+  }
+  printf("# from=(%.2f,%.2f,%.1f) kp=%.3f ki=%.3f kd=%.3f hkp=%.3f hki=%.3f "
+         "hkd=%.3f\n",
+         x_pos, y_pos, getInertialHeading(), distance_kp, distance_ki,
+         distance_kd, heading_correction_kp, heading_correction_ki,
+         heading_correction_kd);
+  printf("t,err,out,herr,hout,L,R,x,y,h,vel,w\n");
+}
+
+void motionTick(double err, double out, double head_target, double hout,
+                double left_v, double right_v) {
+  if (!motion_log || !motion_active) return;
+  // Every fifth call, i.e. 20 lines a second out of a 100 Hz control loop.
+  // Printing on every tick costs enough loop time to move the derivative term,
+  // which would make the log change the thing it is measuring.
+  if (motion_calls++ % 5 != 0) return;
+
+  double now = Brain.timer(msec);
+  double h = getInertialHeading();
+  double dt = (now - motion_prev_t) / 1000.0;
+  double vel = 0, w = 0;
+  if (dt > 0) {
+    vel = hypot(x_pos - motion_prev_x, y_pos - motion_prev_y) / dt;
+    w = (h - motion_prev_h) / dt;
+  }
+  motion_prev_t = now;
+  motion_prev_x = x_pos;
+  motion_prev_y = y_pos;
+  motion_prev_h = h;
+
+  printf("%.0f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.1f,%.0f\n",
+         now - motion_start, err, out, head_target - h, hout, left_v, right_v,
+         x_pos, y_pos, h, vel, w);
+}
+
+void motionEnd(const char* reason, bool exit) {
+  if (!motion_log || !motion_active) return;
+  motion_active = false;
+  double elapsed = Brain.timer(msec) - motion_start;
+
+  // Read the pose AFTER the robot has stopped rolling. Sampling the instant the
+  // loop breaks measures where the robot was when it gave up, not where it
+  // parked, and the difference is most of what a miss looks like on the field.
+  // Only for moves that stop: a chained move is meant to still be moving here,
+  // and waiting would inject a pause into the sequence.
+  if (exit) wait(150, msec);
+
+  double h = getInertialHeading();
+  printf("# %s #%d END reason=%s t=%.0fms pose=(%.2f,%.2f,%.1f)", motion_kind,
+         motion_seq, reason, elapsed, x_pos, y_pos, h);
+
+  if (motion_point_target) {
+    // Split the miss along and across the direction of travel. Heading + 180
+    // when reversing, so "along" always means "in the direction the robot was
+    // going" and a negative number always means it stopped short.
+    double travel = degToRad(h + (motion_dir > 0 ? 0 : 180));
+    double dx = x_pos - motion_tx, dy = y_pos - motion_ty;
+    // x is the sine axis and y the cosine axis in this coordinate system, so
+    // the unit vector along the heading is (sin, cos) and its right-hand
+    // normal is (cos, -sin).
+    double along = dx * sin(travel) + dy * cos(travel);
+    double lat = dx * cos(travel) - dy * sin(travel);
+    printf(" miss=%.2f along=%+.2f lat=%+.2f dh=%+.1f", hypot(dx, dy), along,
+           lat, h - motion_ta);
+  }
+  printf("\n");
 }
 
 }  // namespace telemetry
