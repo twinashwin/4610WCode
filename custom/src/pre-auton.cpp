@@ -28,7 +28,7 @@ void runPreAutonomous() {
 
   // Optical LEDs on, pin-swap piston retracted, intake power reset.
   colorsort::init();
-  claw::up();
+  claw::down();
 
   // THE CASCADE MUST BE RESTING ON THE FLOOR RIGHT NOW. This is the only time
   // the lift's zero is established -- its height comes from the motor encoders,

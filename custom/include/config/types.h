@@ -29,6 +29,9 @@ enum class Alliance {
 enum class Routine {
   QualRight,      // right-side qualification match auton
   AWP,            // autonomous win point
+  TopCup,         // top-side cup auton
+  BottomCup,      // bottom-side cup auton
+  OneEach,        // one goal on each cup
   Skills,         // programming skills run
   TrackingTest,   // odometry sanity check: prints pose forever
   TuneDrive,      // PID tuning: drive forward 48"

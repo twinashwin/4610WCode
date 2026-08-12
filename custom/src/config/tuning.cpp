@@ -151,7 +151,7 @@ double stall_timeout_msec = 350;
 // exit = true) spends an extra 150 ms settling so the final error is measured
 // after the robot has actually stopped rolling rather than mid-coast. That is
 // 150 ms of auton time per move, and the printing itself costs loop time.
-bool motion_log = true;
+bool motion_log = false;
 
 // ============================================================================
 // Cascade lift PID gains
@@ -305,6 +305,9 @@ Routine default_routine = Routine::AWP;
 const Entry table[] = {
     {Routine::QualRight,    "Qual Right",   qualRight},
     {Routine::AWP,          "AWP",          awpAuto},
+    {Routine::TopCup,       "Top Cup",      topCup},
+    {Routine::BottomCup,    "Bottom Cup",   bottomCup},
+    {Routine::OneEach,      "One Each",     oneEach},
     {Routine::Skills,       "Skills",       skills1},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
@@ -323,4 +326,4 @@ Alliance default_alliance = Alliance::Blue;
 //          used for the auton. Handy while testing.
 // false -> brain shows the alliance + routine selector. USE THIS AT A
 //          COMPETITION.
-bool debug = true;
+bool debug = false;

@@ -52,13 +52,17 @@ static void tuneCascade() { calibratePID(3); }
 // ============================================================================
 // The routine table
 //
-// This is the list the selector screen draws, in this order. Keep it to 8
-// entries or fewer unless you also grow the grid in selector.cpp.
+// This is the list the selector screen draws, in this order. The grid in
+// selector.cpp holds 10 cells and this table now fills all 10 -- an eleventh
+// entry will not be reachable on the screen without growing the grid there.
 // ============================================================================
 
 const Entry table[] = {
     {Routine::QualRight,    "Qual Right",   qualRight},
     {Routine::AWP,          "AWP",          awpAuto},
+    {Routine::TopCup,       "Top Cup",      topCup},
+    {Routine::BottomCup,    "Bottom Cup",   bottomCup},
+    {Routine::OneEach,      "One Each",     oneEach},
     {Routine::Skills,       "Skills",       skills1},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
@@ -102,12 +106,9 @@ void qualRight() {
   resetPositionFront();
   correct_angle = 90;
   claw::close();
-  claw::up();
-  cascade::moveTo(6, 1000);
 
   // go to first goal
   moveToPoint(49, 19, -1, 1000);
-  cascade::dropToPin();
   claw::open();
   moveToPoint(45, 12, 1, 2000, false);
   wing.set(true);
@@ -155,7 +156,224 @@ void awpAuto() {
   // -- see the notes there. The motionMark() calls below label the moves in the
   // capture and record the pose going into each phase, including across the
   // swings and the claw work, which the motion log cannot see by itself.
-  telemetry::startMotionRun("awpAuto");
+    telemetry::startMotionRun("awpAuto");
+
+    setPos(60, 4, 90);
+
+    resetPositionFront();
+    correct_angle = 90;
+    intake_motor.spin(fwd, 12, volt);
+    wait(500, msec);
+    telemetry::motionMark("seeded off the back wall");
+    telemetry::motionMark("wall slams");
+    driveTo(-2, 500, false);
+    driveTo(15, 400, true, 12);
+    driveTo(-2, 700, false);
+    driveTo(15, 400, true, 12);
+  //intake_motor.spin(fwd, 12, volt);
+
+    telemetry::motionMark("to the first goal");
+    // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+    // its rear meets the goal about 12 inches out and it stops there -- and that
+    // is the point: driving into the goal is how the claw ends up on it. A target
+    // at the contact point instead leaves the robot parked a foot short, which
+    // arrives beautifully and scores nothing.
+    moveToPoint(50, 20, -1, 1500, false, 12);
+  cascade::moveTo(1, 1000);
+    driveTo(1, 1000);
+
+  wait(500, msec);
+      //swing(180, right, -1, 1000);
+    claw::open();
+    wait(750, msec);
+    intake_motor.stop();
+
+    telemetry::motionMark("turn and clear");
+    swing(180, right, 1, 1000, false);
+    driveTo(12, 1000);
+  cascade::moveTo(0, 1000);
+
+    //intake_motor.stop();
+    swing(230, right, -1, 1000);
+  //   driveTo(-8, 1000, true, 8);
+  claw::close();
+
+  telemetry::motionMark("across to the corner");
+
+  driveTo(-8, 1000, false, 8);
+    swing(270, right, -1, 800, true, 6);
+
+  driveTo(-4, 1000, true, 6);
+  wait(500, msec);
+  claw::close();
+  driveTo(1, 1000);
+  wait(500, msec);
+  cascade::moveTo(12, 1000);
+
+    turnToAngle(210, 1000);
+  driveTo(14, 1000, false);
+  boomerang(47, 22, -1, 180, 0.4, 2500, true, 8);
+  driveTo(-1, 1000, true, 12);
+  cascade::moveTo(0, 1000);
+  wait(250, msec);
+  claw::open();
+  wait(500, msec);
+  //swing(235, left, 1, 1000);
+  driveTo(20, 1000);
+
+ //driveTo(3, 1000, false, 12);
+//resetPositionBack();
+//resetPositionLeft();
+telemetry::printPos();
+
+// turnToAngle(210, 1000);
+// intake_motor.spin(fwd, 12, volt);
+// moveToPoint(31, -20, 1, 1000);
+// intake::loadUntilPiece();
+// // moveToPoint(43, -12, -1, 1000, false, 12);
+// // moveToPoint(64, -16, -1, 1250);
+// boomerang(64, -22, -1, 310, 0.6, 2000, false);
+// swing(270, left, -1, 1000);
+// driveTo(-1, 1000);
+// claw::close();
+// wait(500, msec);
+// claw::up();
+// intake_motor.spin(fwd, 12, volt);
+// cascade::moveTo(12, 1000);
+// swing(340, left, 1, 1000, false, 12);
+// driveTo(10, 1000, false, 12);
+// claw::down();
+// boomerang(48, -20, -1, 0, 0.4, 1000);
+// cascade::moveTo(0, 1000);
+
+// claw::open();
+// intake_motor.spin(fwd, 12, volt);
+
+// // driveTo(57, 3500, true, 12);
+// // swing(270, right, -1, 1000);
+// // driveTo(-6, 1000, true, 12);
+// //   claw::close();
+// //  wait(500, msec);
+// //  claw::up();
+// //  cascade::moveTo(12, 1000);
+// //  moveToPoint(52, -26, -1, 1000, true, 12);
+// //  cascade::dropToPin();
+
+
+//   telemetry::motionMark("end of run");
+//  swing(210, right, -1, 1000);
+
+
+// //  cascade::dropToPin();
+//   //driveTo(-10, 750);
+//   claw::down();
+//   claw::open();
+
+//   swing(270, right, -1, 750);
+//   turnToAngle(320, 1000);
+//   swing(230, right, 1, 1000);
+//   driveTo(-4, 750);
+//   swing(270, right, -1, 500);
+//   driveTo(-3, 500);
+//   claw::close();
+//   wing.set(false);
+
+//   // second goal
+//  // cascade::moveTo(9, 1000);
+//   turnToAngle(200, 1000);
+//   moveToPoint(50, 5, 1, 1000);
+//   moveToPoint(48, 17, -1, 1000);
+// //  cascade::dropToPin();
+//   claw::open();
+}
+/*
+ * topCup
+ * Top cup auton. Same start as awpAuto -- (60, 4) facing 270, backed against
+ * the wall -- through the first goal and the corner, then stops.
+ */
+void topCup() {
+  telemetry::startMotionRun("topCup");
+
+  setPos(60, -4, 90);
+
+  resetPositionBack();
+  correct_angle = 90;
+  telemetry::motionMark("seeded off the back wall");
+ cascade::moveTo(2, 5000);
+
+  telemetry::motionMark("wall slams");
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+ cascade::moveTo(-2, 5000);
+ //intake_motor.spin(fwd, 12, volt);
+
+  telemetry::motionMark("to the first goal");
+  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+  // its rear meets the goal about 12 inches out and it stops there -- and that
+  // is the point: driving into the goal is how the claw ends up on it. A target
+  // at the contact point instead leaves the robot parked a foot short, which
+  // arrives beautifully and scores nothing.
+  moveToPoint(46, 21, -1, 1500, false, 8);
+  driveTo(-1, 1500, true, 4);
+ claw::down();
+ wait(750, msec);
+  claw::open();
+  wait(500, msec);
+
+   telemetry::motionMark("turn and clear");
+   swing(180, right, 1, 1000, false);
+   driveTo(12, 1000);
+
+   //intake_motor.stop();
+  swing(210, right, -1, 1000);
+//   driveTo(-8, 1000, true, 8);
+ //claw::close();
+
+telemetry::motionMark("across to the corner");
+
+driveTo(-7, 1000, false, 6);
+  swing(270, right, -1, 1000, true, 6);
+
+ driveTo(-4, 1000, true, 6);
+ wait(500, msec);
+ claw::close();
+ driveTo(1, 1000);
+ wait(500, msec);
+ cascade::moveTo(12, 1000);
+
+  turnToAngle(210, 1000);
+ driveTo(14, 1000, false);
+ boomerang(47, 22, -1, 135, 0.4, 4000, true, 8);
+ driveTo(-1, 1000, true, 12);
+ cascade::moveTo(0, 1000);
+ wait(500, msec);
+ claw::open();
+ wait(500, msec);
+ driveTo(10, 1000, false, 12);
+ swing(110, left, -1, 1000);
+ moveToPoint(26, 20, -1, 2000, true);
+ swing(135, left, -1, 1000);
+ driveTo(-2, 1000, true, 4);
+ claw::close();
+ wait(500, msec);
+ cascade::moveTo(15, 1000);
+ boomerang(47, -20, -1, -45, 0.4, 2000);
+ cascade::moveTo(0, 1000);
+ claw::open();
+
+ 
+
+}
+
+/*
+ * bottomCup
+ * Bottom cup auton. Same start as awpAuto -- (60, 4) facing 270, backed against
+ * the wall -- through the first goal and the corner, then stops.
+ */
+void bottomCup() {
+  telemetry::startMotionRun("bottomCup");
 
   setPos(60, 4, 270);
 
@@ -206,64 +424,62 @@ driveTo(-7, 1000, false, 6);
  wait(500, msec);
  cascade::moveTo(12, 1000);
 
-//  telemetry::motionMark("last boomerang");
   turnToAngle(210, 1000);
- driveTo(12, 1000, false);
+ driveTo(14, 1000, false);
  boomerang(47, 22, -1, 135, 0.4, 4000, true, 8);
  driveTo(-1, 1000, true, 12);
  cascade::moveTo(0, 1000);
  wait(500, msec);
  claw::open();
  wait(500, msec);
- //driveTo(6, 1000, false, 12);
-//resetPositionBack();
-//resetPositionLeft();
-telemetry::printPos();
-turnToAngle(210, 1000);
-intake_motor.spin(fwd, 12, volt);
-moveToPoint(31, -20, 1, 1000);
-intake::loadUntilPiece();
-moveToPoint(64, -22, -1, 1000);
-swing(270, left, -1, 1000);
-driveTo(-4, 1000, true, 12);
-claw::close();
 
-// driveTo(57, 3500, true, 12);
-// swing(270, right, -1, 1000);
-// driveTo(-6, 1000, true, 12);
-//   claw::close();
-//  wait(500, msec);
-//  claw::up();
-//  cascade::moveTo(12, 1000);
-//  moveToPoint(52, -26, -1, 1000, true, 12);
-//  cascade::dropToPin();
+}
+/*
+ * oneEach
+ * One goal on each cup. Same start as awpAuto -- (60, 4) facing 270, backed
+ * against the wall -- through the wall slams and onto the first goal.
+ */
+void oneEach() {
+  telemetry::startMotionRun("oneEach");
 
+  setPos(60, 4, 270);
 
-  telemetry::motionMark("end of run");
-//  swing(210, right, -1, 1000);
+  resetPositionBack();
+  correct_angle = 270;
+  telemetry::motionMark("seeded off the back wall");
+ cascade::moveTo(2, 5000);
 
+  telemetry::motionMark("wall slams");
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+ cascade::moveTo(-2, 5000);
+ //intake_motor.spin(fwd, 12, volt);
 
-// //  cascade::dropToPin();
-//   //driveTo(-10, 750);
-//   claw::down();
-//   claw::open();
+  telemetry::motionMark("to the first goal");
+  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+  // its rear meets the goal about 12 inches out and it stops there -- and that
+  // is the point: driving into the goal is how the claw ends up on it. A target
+  // at the contact point instead leaves the robot parked a foot short, which
+  // arrives beautifully and scores nothing.
+  moveToPoint(46, 21, -1, 1500, false, 8);
+  driveTo(-1, 1500, true, 4);
+ claw::down();
+ wait(750, msec);
+  claw::open();
+  wait(500, msec);
+  driveTo(12, 1000, false, 12);
+  turnToAngle(110, 1000);
+  moveToPoint(31, 15, -1, 2000, true, 4);
+  swing(135, left, -1, 1000);
+  driveTo(-2, 1000, true, 4);
+  claw::close();
+  wait(500, msec);
+  cascade::moveTo(15, 1000);
+  boomerang(47, -20, -1, -45, 0.4, 2000);
+  cascade::moveTo(0, 1000);
 
-//   swing(270, right, -1, 750);
-//   turnToAngle(320, 1000);
-//   swing(230, right, 1, 1000);
-//   driveTo(-4, 750);
-//   swing(270, right, -1, 500);
-//   driveTo(-3, 500);
-//   claw::close();
-//   wing.set(false);
-
-//   // second goal
-//  // cascade::moveTo(9, 1000);
-//   turnToAngle(200, 1000);
-//   moveToPoint(50, 5, 1, 1000);
-//   moveToPoint(48, 17, -1, 1000);
-// //  cascade::dropToPin();
-//   claw::open();
 }
 
 /*
@@ -306,6 +522,134 @@ void skills1() {
   //     boomerang(-44, -44, 1, 90, .3, 3000);
   //     driveTo(-24, 1000);
   //     stopChassis(coast);
+    setPos(60, 4, 90);
+
+    resetPositionFront();
+    correct_angle = 90;
+    intake_motor.spin(fwd, 12, volt);
+    wait(500, msec);
+    telemetry::motionMark("seeded off the back wall");
+    telemetry::motionMark("wall slams");
+    driveTo(-2, 500, false);
+    driveTo(15, 400, true, 12);
+    driveTo(-2, 700, false);
+    driveTo(15, 400, true, 12);
+   // cascade::moveTo(3, 1000);
+  //intake_motor.spin(fwd, 12, volt);
+
+    telemetry::motionMark("to the first goal");
+    // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+    // its rear meets the goal about 12 inches out and it stops there -- and that
+    // is the point: driving into the goal is how the claw ends up on it. A target
+    // at the contact point instead leaves the robot parked a foot short, which
+    // arrives beautifully and scores nothing.
+    moveToPoint(50, 20, -1, 1500, false, 12);
+  claw::down();
+  cascade::moveTo(0, 1000);
+  driveTo(1, 1000);
+  wait(500, msec);
+      //swing(180, right, -1, 1000);
+      //driveTo(1, 1000);
+      wait(300, msec);
+    claw::open();
+    wait(750, msec);
+    intake_motor.stop();
+  driveTo(10, 1000, false);
+    cascade::moveTo(0, 1000);
+
+  swing(110, left, -1, 2000, false);
+  driveTo(-6, 2000, false);
+  swing(180, right, -1, 2000, false);
+  driveTo(-15, 1000, false);
+  boomerang(60, 58, -1, 270, 0.15, 3000, true, 6);
+
+
+  // matchloading
+  driveTo(-12, 1000);
+  claw::close();
+  driveTo(7, 1000);
+  turnToAngle(270, 1000, true, 8);
+  driveTo(-15, 1500, true, 12);
+  wait(500, msec);
+  driveTo(10, 1000);
+  cascade::moveTo(12, 1000);
+//  boomerang(50, 22, -1, 0, 0.4, 1500, true, 8);
+turnToAngle(0, 1000);
+moveToPoint(50, 22, -1, 2000, true, 7);
+  cascade::moveTo(0, 1000);
+  wait(500, msec);
+  claw::open();
+
+
+moveToPoint(50, 60, 1, 1000);
+cascade::moveTo(5, 1000);
+cascade::moveTo(0, 1000);
+turnToAngle(270, 1000);
+  driveTo(-10, 1000);
+  claw::close();
+
+  driveTo(7, 1000);
+    turnToAngle(270, 1000, true, 8);
+
+  driveTo(-15, 1500, true, 12);
+    cascade::moveTo(0, 1000);
+  driveTo(15, 1000);
+  resetPositionRight();
+      telemetry::printPos();
+
+
+  cascade::moveTo(25, 2000);
+  wait(1, sec);
+
+turnToAngle(0, 1000);
+resetPositionFront();
+moveToPoint(50, 22, -1, 2000, true, 7);
+
+  cascade::moveTo(8, 1000);
+    wait(3000, msec);
+
+  claw::open();
+
+
+
+  moveToPoint(50, 60, 1, 1000);
+      cascade::moveTo(0, 2000);
+      cascade::moveTo(5, 1000);
+cascade::moveTo(0, 1000);
+
+turnToAngle(270, 1000, true, 7);
+  driveTo(-12, 1000);
+  claw::close();
+  driveTo(7, 1000);
+    turnToAngle(270, 1000, true, 8);
+
+  driveTo(-15, 1500, true, 12);
+      telemetry::printPos();
+
+      telemetry::printPos();
+  driveTo(10, 1000);
+  cascade::moveTo(20, 1500);
+    wait(1, sec);
+turnToAngle(0, 1000);
+moveToPoint(50, 22, -1, 2000, true, 7);  
+
+cascade::moveTo(15, 1000);
+    wait(2000, msec);
+
+  claw::open();
+
+
+  //
+  driveTo(5, 1000);
+  turnToAngle(0, 1000);
+  driveTo(10, 1000);
+  turnToPoint(0, 0, 1, 1000);
+  driveTo(75, 1500);
+  cascade::moveTo(0,2000);
+  
+
+
+
 }
 
 // ============================================================================

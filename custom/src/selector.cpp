@@ -7,10 +7,12 @@
 /*                                                                            */
 /*  SCREEN GEOMETRY  the V5 brain screen is 480 x 240.                        */
 /*    Alliance screen: two 240 x 240 halves.                                  */
-/*    Routine screen:  a 40 px header, then a 2-column x 4-row grid of         */
-/*                     240 x 50 cells -- 8 cells, which is room for 8          */
-/*                     routines. Add a ninth and it will not be reachable, so  */
-/*                     grow the grid if that happens (see GRID_ROWS).          */
+/*    Routine screen:  a 40 px header, then a 2-column x 5-row grid of         */
+/*                     240 x 40 cells -- 10 cells, which is room for 10        */
+/*                     routines. Add an eleventh and it will not be reachable, */
+/*                     so grow the grid if that happens (see GRID_ROWS). The   */
+/*                     rows have to fit in the 200 px below the header, so     */
+/*                     past this point the cells get too short for mono20.     */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -36,9 +38,9 @@ static const int SCREEN_H = 240;
 
 static const int HEADER_H = 40;
 static const int GRID_COLS = 2;
-static const int GRID_ROWS = 4;
+static const int GRID_ROWS = 5;
 static const int CELL_W = SCREEN_W / GRID_COLS;                 // 240
-static const int CELL_H = (SCREEN_H - HEADER_H) / GRID_ROWS;    // 50
+static const int CELL_H = (SCREEN_H - HEADER_H) / GRID_ROWS;    // 40
 
 // ============================================================================
 // State

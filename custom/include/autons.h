@@ -49,6 +49,15 @@ void qualRight();
 // Autonomous win point. Starts at (12, -60) facing 180.
 void awpAuto();
 
+// Top cup auton. Starts at (60, 4) facing 270, backed against the wall.
+void topCup();
+
+// Bottom cup auton. Starts at (60, 4) facing 270, backed against the wall.
+void bottomCup();
+
+// One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
+void oneEach();
+
 // Programming skills run.
 void skills1();
 
