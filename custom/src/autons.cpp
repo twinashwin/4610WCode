@@ -18,6 +18,9 @@
 /*                                     -1 = backward                          */
 /*    boomerang(x, y, dir, angle, ...) arrive at a coordinate on a heading     */
 /*    swing(deg, side, dir, ms)        turn around one side of the drive       */
+/*    curveCircle(deg, radius, dir, ms) arc on a fixed radius to a heading;    */
+/*                                     +radius = center on the robot's right;  */
+/*                                     see docs/curve-circle.md                */
 /*    resetPosition*()                 snap the pose off a field wall          */
 /*  The trailing `exit` argument on several of them means "settle before       */
 /*  returning"; passing false chains straight into the next movement.          */
@@ -35,6 +38,12 @@
 #include "subsystems/chassis.h"
 #include "subsystems/claw.h"
 #include "subsystems/intake.h"
+#include "path/trajectory.h"
+#include "path/ramsete.h"
+#include "path/ltv.h"
+#include "tuner/sysid.h"
+#include "tuner/sweep.h"
+#include "tuner/autotune.h"
 #include <cmath>
 
 namespace autons {
@@ -48,6 +57,54 @@ namespace autons {
 static void tuneDrive() { calibratePID(1); }
 static void tuneTurn() { calibratePID(2); }
 static void tuneCascade() { calibratePID(3); }
+
+// ============================================================================
+// pathTest
+//
+// The demo for the trajectory generator and whichever follower `path_follower`
+// selects. Debug-only.
+//
+// Needs a clear area roughly 30 in either side of the centre line and from
+// y = -60 to y = +15. Set debug = true and default_routine = Routine::PathTest.
+// ============================================================================
+
+static void pathTest() {
+  setPos(0, -60, 0);
+  correct_angle = 0;
+
+  // An S-curve: both signs of curvature in one run, which is the only shape
+  // that catches a sign error in the steering feedforward. A single arc would
+  // look fine with the sign inverted.
+  //
+  // Headings are in the PROJECT's compass convention (0 = +Y, clockwise
+  // positive), the same as every setPos() and turnToAngle() above.
+  const path::Waypoint route[] = {
+    { 0,  -60, 0, 0 },
+    { 24, -24, 0, 0 },
+    { 0,   12, 0, 0 },
+  };
+
+  path::Limits lim = path::defaultLimits();
+  path::Trajectory& tr = path::build(route, 3, lim, 1);
+
+  // Print the whole trajectory before driving anything. Every generation bug is
+  // obvious in this CSV -- plot x vs y, v vs t, and k vs s -- and invisible on
+  // the field, where it just looks like the robot drove somewhere odd.
+  path::print(tr);
+
+  // And the gains it is about to be followed with. Same idea one layer up: a
+  // wrong gain table is obvious in this CSV -- k2 and k3 should rise smoothly
+  // with speed and nothing should be negative -- and invisible on the field.
+  if (path_follower == Follower::LTV) path::ltvPrintTable();
+
+  if (!tr.ok) return;
+
+  // exit_radius rather than running the path to its end: the last few inches
+  // are where the reference speed is lowest and the follower's authority with
+  // it, so the settle belongs to a move built for settling.
+  path::follow(tr, 6000, false, 12, 3);
+  moveToPoint(0, 12, 1, 1200);
+}
 
 // ============================================================================
 // The routine table
@@ -73,6 +130,17 @@ const Entry table[] = {
 const int count = sizeof(table) / sizeof(table[0]);
 
 void run(Routine id) {
+  // The debug-only routines are dispatched here rather than added to the table,
+  // so the table stays at exactly the 10 rows the selector grid can draw. See
+  // the comment on these values in config/types.h.
+  switch (id) {
+    case Routine::TuneSysId:   tuner::characterize(); return;
+    case Routine::TuneRamsete: tuner::sweepRamsete(); return;
+    case Routine::TuneLTV:     tuner::sweepLTV();     return;
+    case Routine::TuneAutoLTV: tuner::autotune();     return;
+    case Routine::PathTest:    pathTest();            return;
+    default: break;
+  }
   for (int i = 0; i < count; i++) {
     if (table[i].id == id) {
       table[i].run();
@@ -82,6 +150,16 @@ void run(Routine id) {
 }
 
 const char* name(Routine id) {
+  // Matching names for the off-table routines, so the controller readout says
+  // what is about to run instead of "?".
+  switch (id) {
+    case Routine::TuneSysId:   return "Tune: SysId";
+    case Routine::TuneRamsete: return "Tune: Ramsete";
+    case Routine::TuneLTV:     return "Tune: LTV";
+    case Routine::TuneAutoLTV: return "Tune: LTV Auto";
+    case Routine::PathTest:    return "Path Test";
+    default: break;
+  }
   for (int i = 0; i < count; i++) {
     if (table[i].id == id) return table[i].name;
   }

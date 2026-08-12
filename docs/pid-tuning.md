@@ -9,10 +9,20 @@ There are four loops:
 
 | Loop | Gains | Error is | Output is | Where it runs |
 | --- | --- | --- | --- | --- |
-| Drive straight | `distance_kp/ki/kd` | inches | volts | `driveTo`, `moveToPoint`, `boomerang` |
+| Drive straight | `distance_kp/ki/kd` | inches | volts | `driveTo`, `moveToPoint`, `boomerang`, `curveCircle` (arc length) |
 | Turn in place | `turn_kp/ki/kd` | degrees | volts | `turnToAngle`, `swing` |
-| Heading hold | `heading_correction_kp/ki/kd` | degrees | volts, added to one side and subtracted from the other | inside every straight move |
+| Heading hold | `heading_correction_kp/ki/kd` | degrees | volts, added to one side and subtracted from the other | inside every straight move, and inside `curveCircle` |
 | Cascade height | `cascade_kp/ki/kd`, `cascade_kf` | inches | volts | [subsystems/cascade.cpp](../custom/src/subsystems/cascade.cpp) |
+
+`curveCircle` has no gains of its own — it runs the drive-straight loop against
+arc length and the heading-hold loop against where along the arc it should be
+pointing. Its geometry and sign conventions are in
+[curve-circle.md](curve-circle.md).
+
+**Trajectory following is not on this list.** `path::follow()` uses none of
+these gains — it runs a feedforward plus a pose controller (LTV or Ramsete) and
+is tuned entirely separately. See [ltv-tuning.md](ltv-tuning.md), which also
+covers the automated tuner for it.
 
 ---
 

@@ -21,6 +21,8 @@
 #include "subsystems/chassis.h"
 #include "subsystems/cascade.h"
 #include "subsystems/claw.h"
+#include "path/ltv.h"
+#include <cstdio>
 
 void runPreAutonomous() {
   // Initializing Robot Configuration. DO NOT REMOVE!
@@ -36,6 +38,19 @@ void runPreAutonomous() {
   // the lift up and every cascade height is wrong for the rest of the match,
   // including the bottom stop that keeps the string from unspooling.
   cascade::zeroHeight();
+
+  // Solve the LTV follower's gain table now, while the robot is sitting still
+  // and nothing is timing us. It is a Riccati solve per speed and takes a few
+  // milliseconds, but it has no business happening inside a fifteen-second
+  // auton -- and doing it here means a failure prints to the console at
+  // power-on rather than being discovered mid-path. path::follow() re-checks
+  // and rebuilds if anything changed, so this is an optimization, not a
+  // requirement.
+  if (!path::ltvBuildTable()) {
+    printf("# pre-auton: LTV gain table FAILED (%s)\n", path::ltvError());
+    printf("# path::follow() will fall back to Ramsete. Check the ltv_* values\n");
+    printf("# in config/tuning.cpp -- one of them is zero, negative or absurd.\n");
+  }
 
   // The inertial must finish calibrating before anything reads a heading, and
   // the robot has to sit still while it does.

@@ -101,6 +101,85 @@ double back_sensor_offsetX = 5.25;
 double back_sensor_offsetY = -4.75;
 
 // ============================================================================
+// Wall-reset gates
+// ============================================================================
+
+// resetPositionFront()/Back()/Left()/Right() no longer assume the robot is
+// square to the wall -- they measure the beam's incidence angle and correct for
+// it. What they cannot do is tell a wall from a robot parked in front of one,
+// so everything below is a gate: a reading that fails any of them is discarded
+// and the pose is left on odometry, which is the safe answer. Turn `motion_log`
+// on and every rejection prints its reason and its numbers.
+
+// Half-angle of the distance sensor's field of view, in degrees.
+//
+// This is the whole reason an angled reset works. A ToF sensor does not measure
+// along its axis -- it lights a cone and reports the nearest strong return
+// inside it. So when the beam is off-normal by less than the cone half-angle,
+// the cone still contains the wall's nearest point and the reading IS the
+// perpendicular distance; only past that does the reading start to stretch, as
+// 1/cos(incidence - half_angle). The reset uses exactly that model.
+//
+// SET TO 0 to go back to the naive "reading lies along the axis" model
+// (perpendicular = reading * cos(incidence)), which over-corrects at small
+// angles and under-corrects at large ones.
+//
+// To measure yours: park square to a wall at a known distance, log the reading,
+// then rotate in place in 5 degree steps. The angle at which the reading first
+// starts climbing is your half-angle.
+double wall_reset_cone_half_angle_deg = 12.5;
+
+// Largest beam-to-wall-normal angle worth trusting, in degrees. Past roughly 40
+// degrees a ToF return off a smooth field wall goes specular -- most of the
+// light bounces away instead of back -- and what comes back is whatever the
+// cone clipped, not the wall. The 1/cos stretch is also steep enough by then
+// that a 2 degree inertial error is worth an inch of pose.
+double wall_reset_max_incidence_deg = 40.0;
+
+// Reject a reset that would move the pose more than this many inches, because
+// at that size the likely explanation is that the beam found a robot, a goal or
+// a stack of blocks rather than the wall. Raise it for a seeding reset at the
+// start of a routine where the pose really can be that wrong; 0 disables.
+double wall_reset_max_correction_in = 8.0;
+
+// Readings to take and median together, and how far apart they may spread
+// before the set is thrown out. The median kills a single dropout; the spread
+// check catches the robot still rocking on its wheels after a move.
+int    wall_reset_samples = 5;
+double wall_reset_max_spread_in = 1.0;
+
+// How far the beam has to land from the end of a wall, in inches. At an angle
+// the beam walks a long way sideways, and near a corner it can slip past the
+// wall entirely and range on the adjoining one -- which reads plausible and is
+// completely wrong. The reset ray-casts the beam and refuses the shot if it
+// lands inside this margin of a corner.
+double wall_reset_corner_margin_in = 4.0;
+
+// Motion gates. The reading, the heading and the pose are sampled over a few
+// milliseconds; while the robot is moving they describe three different
+// instants, and the reset silently inherits the difference. Set either to 0 to
+// disable that gate if you need to snap on the roll.
+double wall_reset_max_speed_in_s = 3.0;
+double wall_reset_max_omega_deg_s = 20.0;
+
+// How long to WAIT for those gates to come good before giving up, in ms. Resets
+// are almost always called the instant a move ends, and the velocity estimate
+// is filtered with a ~28 ms time constant (vel_filter_alpha), so it trails the
+// robot's real stop by a few ticks. Without this a perfectly good reset gets
+// thrown out for motion that already finished. Costs nothing when the robot is
+// already still. 0 disables the wait, and the gates then fire immediately.
+double wall_reset_settle_msec = 150;
+
+// Minimum objectRawSize() a reading must have to be believed, 0 to disable.
+// Signal strength falls off with both distance and angle, so this is the one
+// gate that catches "the wall is there but the return was too weak to trust".
+double wall_reset_min_signal = 0;
+
+// Longest range worth believing, in inches. A V5 distance sensor is specified
+// to about 78 in and reports ~9999 mm when it has lost its target.
+double wall_reset_max_range_in = 100.0;
+
+// ============================================================================
 // Advanced motion tuning
 // ============================================================================
 
@@ -152,6 +231,158 @@ double stall_timeout_msec = 350;
 // after the robot has actually stopped rolling rather than mid-coast. That is
 // 150 ms of auton time per move, and the printing itself costs loop time.
 bool motion_log = false;
+
+// ============================================================================
+// Path following: velocity, feedforward, profile, Ramsete
+// ============================================================================
+
+// Smoothing on the odometry-derived chassis velocity. This is a first-order
+// IIR run at ~100 Hz, so 0.30 is a time constant of about 28 ms. The thing it
+// is filtering is not encoder quantization (which is negligible here) but loop
+// jitter -- see the comment on updateVelocity() in motor-control.cpp. Above
+// ~0.5 there is no filtering left; below ~0.15 the lag starts showing up as a
+// kA fit that is too large.
+double vel_filter_alpha = 0.30;
+
+// ----- Drivetrain feedforward -----
+//
+// The model is  V = kS*sign(v) + kV*v + kA*a  : a constant to break static
+// friction, a term proportional to speed, and a term proportional to
+// acceleration. Together they predict the volts a motion needs instead of
+// waiting for error to build up and reacting to it, which is the whole reason
+// the path follower can hold a speed the PID-only movements cannot.
+//
+// THESE ARE PLACEHOLDERS, computed from the gearing rather than measured. Run
+// tuner::characterize() (Routine::TuneSysId with debug = true) and paste its
+// output over them.
+//
+// Where they come from: the blue motors free-run at 600 rpm, which is
+// 600/60 * 6.4795 = 64.8 in/s, but the geared-up green middle motors cap the
+// drivetrain nearer 48 in/s, so kV ~= (12 - kS)/48 ~= 0.23. For kA, roughly
+// 15 lb accelerating at 60 in/s^2 needs about 0.26 V across the drive, so
+// 0.26/60 ~= 0.004.
+double drive_kS = 1.0, drive_kV = 0.220, drive_kA = 0.0045;
+
+// The same model for rotation. A tank drive SCRUBS its wheels when it turns,
+// and that costs voltage the linear terms above do not predict -- which is why
+// the turning feedforward is measured separately rather than derived from the
+// linear one and the track width.
+double drive_kS_ang = 1.5, drive_kV_ang = 1.35, drive_kA_ang = 0.070;
+
+// Proportional gain on per-side wheel velocity error, in volts per (in/s).
+// This is the follower's inner loop: it is what absorbs battery sag and the
+// green motors' speed knee, both of which make the feedforward optimistic.
+// Raise it if the logged velocity sits consistently under the profile; lower
+// it if the drive buzzes at a steady speed.
+double drive_kP_vel = 0.15;
+
+// ----- Motion profile limits -----
+//
+// The speed and acceleration path::build() is allowed to plan for. These are
+// budget numbers, not capability numbers: leave headroom, because a profile the
+// robot cannot actually achieve makes the follower fall behind its reference
+// and every correction it then applies is chasing a phantom.
+double path_max_vel = 40;        // in/s -- deliberately below the greens' knee
+double path_max_accel = 55;      // in/s^2
+double path_max_decel = 65;      // in/s^2 magnitude; brakes beat accelerates
+
+// Lateral acceleration cap, in in/s^2. Limits speed through a curve so the
+// robot does not slide out of it -- the same job chase_power does for
+// boomerang. Lower it if paths drift wide on the tight corners.
+double path_max_lat_accel = 90;
+
+// Arc-length spacing of trajectory samples, in inches. Finer costs memory (the
+// buffer holds 512 samples, so this sets the longest path that fits) and build
+// time; coarser makes the acceleration passes step-shaped.
+double path_resolution_in = 1.0;
+
+// Speed the profile is allowed to still be carrying at the end of a path, in
+// in/s. NOT ZERO, and this is not a preference: Ramsete's gain is
+// k = 2*zeta*sqrt(w^2 + b*v^2), so at a dead stop the gain is zero and the
+// controller has no authority at all -- it stops commanding anything and the
+// robot parks wherever it happens to be. Finish paths with a little speed left
+// and hand the last inch to a settling moveToPoint()/boomerang(), which are
+// already good at it. See the note in path/ramsete.cpp.
+double path_v_end = 4.0;
+
+// ----- Ramsete -----
+//
+// NOTE THE UNITS ON b. In the control law b multiplies v^2 to produce something
+// with the units of w^2, which makes b a reciprocal LENGTH SQUARED -- and this
+// project is in INCHES while every published value is metric. The canonical
+// b = 2.0 m^-2 is 2.0 / 39.3701^2 = 0.00129 in^-2. Pasting 2.0 straight in from
+// a WPILib example makes the gain 1550 times too large.
+//
+// Bigger b converges onto the path harder (and rings if pushed); zeta is
+// dimensionless damping, 0 < zeta < 1, and 0.7 is the standard value. Both are
+// far less important than the feedforward above -- if paths are tracking badly,
+// look at kV/kA first. tuner::sweepRamsete() searches them.
+double ramsete_b = 0.0013;
+double ramsete_zeta = 0.70;
+
+// ----- Which follower -----
+//
+// LTV and Ramsete solve the same problem and plug into the same one line of
+// path::follow(). LTV is the default because its knobs are tolerances in real
+// units rather than a reciprocal length squared, which makes them both easier
+// to reason about and searchable by tuner::autotune().
+//
+// This is the rollback switch. If LTV ever misbehaves at a competition, put
+// Follower::Ramsete here and the b/zeta gains above are live again.
+Follower path_follower = Follower::LTV;
+
+// ----- LTV tolerances -----
+//
+// SAME UNITS TRAP AS ramsete_b, one layer up. These are Bryson's-rule
+// tolerances, so they carry the units of the thing they bound, and this project
+// is in INCHES while every WPILib example is in metres. The defaults below ARE
+// WPILib's defaults, converted: 0.0625 m -> 2.46 in, 0.125 m -> 4.92 in,
+// 1 m/s -> 39.4 in/s. Pasting 0.0625 in here asks for a sixteenth of an inch of
+// along-track accuracy and produces a gain about forty times too hot.
+//
+// How to read them: each q is "an error this big is just barely acceptable",
+// each r is "a correction this big is just barely acceptable to spend". The
+// ratio is what sets the gain, so halving a q and halving the matching r leaves
+// the robot driving exactly the same. SMALLER q = tighter tracking, hotter
+// gain, more ringing. SMALLER r = stingier corrections, softer gain.
+//
+// Which way to move them, by symptom -- and run tuner::autotune() instead of
+// guessing, it does this search on the field in about four minutes:
+//
+//   cuts corners / drifts wide on curves ..... lower ltv_q_y
+//   oscillates side to side on a straight ... raise ltv_q_y, or raise ltv_r_w
+//   ends the path pointing off-heading ...... lower ltv_q_theta
+//   snakes / over-rotates .................... raise ltv_q_theta or ltv_r_w
+//   runs behind schedule the whole path ..... fix kV/kA FIRST, then lower ltv_q_x
+//   surges and lurches along the path ....... raise ltv_q_x
+double ltv_q_x = 2.5;       // in
+double ltv_q_y = 5.0;       // in
+double ltv_q_theta = 2.0;   // rad
+double ltv_r_v = 40.0;      // in/s
+double ltv_r_w = 2.0;       // rad/s
+
+// Discretization step of the gain solve. Match the follower's loop period --
+// path::follow() waits 10 ms per tick. It is not sensitive: over 0.008 to 0.012
+// the gains move about 1.5%, which is far below what the tolerances above are
+// known to within, so there is no reason to chase the real loop jitter with it.
+double ltv_dt = 0.01;       // s
+
+// ----- Characterization test parameters -----
+//
+// Used only by tuner::characterize(). The ramp rates are deliberately slow: the
+// point of a quasistatic test is that acceleration is negligible, so that the
+// fit sees kS and kV cleanly with no kA contamination.
+double sysid_quasi_ramp_v_s = 0.25;      // V/s, linear
+double sysid_quasi_ramp_ang_v_s = 0.15;  // V/s, angular
+
+// Voltage of the dynamic step tests, which is where the kA data comes from.
+double sysid_step_volts = 6.0;
+
+// Hard abort limits. The linear tests need a clear lane about 110 inches long;
+// these stop the run before the robot reaches the far wall. sysid_min_wall_in
+// is checked against the leading-edge distance sensor.
+double sysid_max_travel_in = 90;
+double sysid_min_wall_in = 20;
 
 // ============================================================================
 // Cascade lift PID gains

@@ -8,6 +8,25 @@ extern double x_pos, y_pos;
 extern int odom_ticks; // TEMP DIAGNOSTIC
 extern double correct_angle;
 
+// Filtered chassis velocity, produced by whichever track* odom loop is running.
+//
+// robot_vel_in_s is SIGNED along the robot's forward axis -- backing up reads
+// negative -- not the unsigned speed the motion log's `vel` column shows.
+// robot_omega_deg_s follows the project's compass convention: CLOCKWISE
+// POSITIVE, matching getInertialHeading().
+//
+// Both are zeroed by setPos(), because a pose override makes the pre-override
+// deltas meaningless and a feedforward acting on a stale velocity commands the
+// wrong volts for a whole filter time constant.
+extern double robot_vel_in_s;
+extern double robot_omega_deg_s;
+
+// Last volts commanded to each side, carried ACROSS motion calls -- that
+// persistence is what lets an exit = false hand-off slew smoothly into the next
+// move instead of restarting from zero. Any new motion that wants to chain has
+// to read and write these the same way the built-in moves do.
+extern double prev_left_output, prev_right_output;
+
 // --- Function Declarations (lowerCamelCase) ---
 void driveChassis(double left_power, double right_power);
 
@@ -15,8 +34,16 @@ double getInertialHeading();
 double normalizeTarget(double angle);
 
 void turnToAngle(double turn_angle, double time_limit_msec, bool exit = true, double max_output = 12);
-void driveTo(double distance_in, double time_limit_msec, bool exit = true, double max_output = 12);
-void curveCircle(double result_angle_deg, double center_radius, double time_limit_msec, bool exit = true, double max_output = 12);
+// exit_radius on the moves below: stop this many inches short of the target
+// instead of settling on it, so the next move can pick up mid-motion. 0 (the
+// default) is exactly today's behaviour. On driveTo it is measured against the
+// commanded distance; on the point moves it is a plain radius around the target.
+void driveTo(double distance_in, double time_limit_msec, bool exit = true, double max_output = 12, double exit_radius = 0);
+// Constant-radius arc to a field heading. center_radius is signed by which SIDE
+// the circle's center is on (+ = the robot's right), not by which way the robot
+// turns; dir is 1 forward, -1 backing around the same circle. See
+// docs/curve-circle.md.
+void curveCircle(double result_angle_deg, double center_radius, int dir, double time_limit_msec, bool exit = true, double max_output = 12);
 void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit = true, double max_output = 12);
 
 void stopChassis(vex::brakeType type = vex::brake);
@@ -30,11 +57,42 @@ void trackXYOdomWheel();
 void trackXOdomWheel();
 void trackYOdomWheel();
 void turnToPoint(double x, double y, int dir, double time_limit_msec);
-void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false);
-void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double slow_dist = 0, double slow_output = 4);
+void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double exit_radius = 0);
+void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double slow_dist = 0, double slow_output = 4, double exit_radius = 0);
 
-void resetPositionWithSensor(vex::distance& sensor, double sensor_offset, double sensor_angle_deg, double field_half_size = 72);
-void resetPositionFront();
-void resetPositionBack();
-void resetPositionLeft();
-void resetPositionRight();
+// Output shaping, shared with anything that drives the chassis directly.
+// scaleToMin raises both sides until the larger reaches min_output; scaleToMax
+// scales both down until the larger fits max_output. Both preserve the
+// difference between the sides, which is the steering.
+void scaleToMin(double& left_output, double& right_output, double min_output);
+void scaleToMax(double& left_output, double& right_output, double max_output);
+
+// Stall watchdog. stallReset() arms it at the start of a movement; stallCheck()
+// is called once per tick with the volts just commanded and returns true once
+// the robot has been asked to move but has not for stall_timeout_msec.
+void stallReset();
+bool stallCheck(double left_v, double right_v);
+
+// Wall resets. Each snaps ONE axis of the pose off the field wall its sensor is
+// looking at -- X or Y, never both, and never the heading.
+//
+// The robot does NOT have to be square to the wall: the reset ray-casts the
+// beam to find the wall it actually reaches, corrects the range for the beam's
+// incidence angle using the sensor's cone half-angle, and refuses the reading
+// outright when the geometry cannot vouch for it (too steep, too near a corner,
+// too noisy, moving, or implying a jump big enough that the beam more likely
+// found a robot than a wall). The gates live in tuning.cpp; turn on motion_log
+// and every rejection prints its reason and its numbers.
+//
+// Each returns true only if the pose was actually corrected, so a routine that
+// depends on the snap can check rather than assume.
+//
+// s_x / s_y are the sensor's mounting position relative to robot center, in
+// inches: X + = right, Y + = toward the front. sensor_angle_offset is which way
+// it points relative to the robot's front (0 = front, 90 = right, 180 = back,
+// 270 = left).
+bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, double sensor_angle_offset, double field_half_size);
+bool resetPositionFront();
+bool resetPositionBack();
+bool resetPositionLeft();
+bool resetPositionRight();

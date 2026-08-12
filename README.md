@@ -5,7 +5,7 @@ Robot code for team 4610W. C++ on VEX V5, built with the VEXcode toolchain.
 The code is split in two halves that are maintained very differently:
 
 - **`custom/`** — everything about *this* robot: ports, tuning, subsystems, driver controls, autonomous routines. This is where you work.
-- **`src/` + `include/`** — a general-purpose motion library (odometry, PID, `driveTo`/`turnToAngle`/`moveToPoint`/`boomerang`, distance-sensor pose resets). Treat it as a dependency; it is not robot-specific and normally should not be edited.
+- **`src/` + `include/`** — a general-purpose motion library (odometry, PID, `driveTo`/`turnToAngle`/`moveToPoint`/`boomerang`/`curveCircle`, distance-sensor pose resets). Treat it as a dependency; it is not robot-specific and normally should not be edited.
 
 ---
 
@@ -133,6 +133,8 @@ driveTo(3, 500, false);     // false = don't settle, chain into the next move
 
 Field coordinates are inches from field center, +Y toward the far side, +X to the right. Headings are degrees, 0 = facing +Y, increasing clockwise.
 
+The `resetPosition*()` snaps do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
+
 To capture waypoints: drive the robot where you want it by hand, tap **X**, and copy the printed `(x, y, heading)` out of the terminal.
 
 ### Move a port
@@ -144,6 +146,8 @@ To capture waypoints: drive the robot where you want it by hand, tap **X**, and 
 `config/tuning.cpp`. Every constant has its units and which direction to move it. You should not have to open an implementation file to tune the robot.
 
 For PID specifically, the selector has three tuning routines — **Tune: Drive**, **Tune: Turn**, **Tune: Lift** — that run a fixed test move and report where the robot actually ended up. The step-by-step lift procedure is in the comment above `cascade_kp`.
+
+**Trajectory following is tuned separately** and uses none of the PID gains. `path::follow()` runs a feedforward plus a pose controller — LTV by default, Ramsete behind a one-line switch — and there is a **fully automated tuner** for it (`Routine::TuneAutoLTV`): place the robot, start it, walk away for four minutes, come back to a paste-ready block. It measures the robot's own run-to-run noise first and refuses to report an improvement smaller than it. See [docs/ltv-tuning.md](docs/ltv-tuning.md).
 
 ---
 
