@@ -2,24 +2,35 @@
 /*                                                                            */
 /*  subsystems/colorsort.cpp                                                  */
 /*                                                                            */
-/*  Watches the intake optical sensor and turns around any game piece that     */
-/*  arrives the wrong way round.                                              */
+/*  Watches the intake optical sensor and turns around any pin that arrives    */
+/*  the wrong way round.                                                      */
 /*                                                                            */
-/*  Pieces are two-tone -- yellow/blue, yellow/yellow, yellow/red, red/blue -- */
-/*  and come in either orientation. Only the end that reaches the sensor       */
-/*  FIRST matters: if it is not the color we are keeping, the piece gets       */
-/*  flipped. The far end is never consulted, so a yellow/blue piece is kept    */
-/*  as-is when blue leads and flipped when yellow leads, with "keep blue" set. */
+/*  Pins are two-tone and there are exactly four of them -- red/blue,          */
+/*  yellow/blue, yellow/red, yellow/yellow -- each of which can come in either */
+/*  orientation. BOTH ends are read as the pin crosses the sensor. The pair of */
+/*  colors identifies which TYPE of pin this is; the one that arrived first    */
+/*  says how it is oriented.                                                   */
 /*                                                                            */
-/*  Timing constants for the flip sequence are all together in the "Flip       */
-/*  sequence timing" section below -- that is where to tune if pieces are      */
+/*  The decision is then a table lookup, not a rule: colorsort_policy[] in     */
+/*  config/tuning.cpp holds, for each pin type and each sort mode, the end we  */
+/*  want LEADING -- or PieceColor::None for "leave this type alone". The pin   */
+/*  is flipped only when the end we want is the one at the back.               */
+/*                                                                            */
+/*  That table is what the old leading-end-only rule could not express. It     */
+/*  flipped every pin whose leading end was not our color, including pins with */
+/*  no end of our color at all: a yellow/red pin on blue alliance came out     */
+/*  non-blue whichever way round it went, so the whole ~1 s flip sequence was  */
+/*  spent to change nothing.                                                   */
+/*                                                                            */
+/*  Every timing constant for the flip sequence is in the "Color sort"         */
+/*  section of config/tuning.cpp -- that is where to tune if pieces are        */
 /*  jamming, flipping twice, or not seating before the swap.                   */
 /*                                                                            */
-/*  See subsystems/colorsort.h for how this cooperates with the cascade        */
-/*  subsystem over the intake motors instead of owning them.                   */
+/*  See subsystems/colorsort.h for how this cooperates with the intake         */
+/*  subsystem over the intake motor instead of owning it.                      */
 /*                                                                            */
-/*  There is a console trace in the "Console logging" section below, on by      */
-/*  default. Set LOG false to silence it. Read it when a piece does the wrong  */
+/*  There is a console trace, on by default. Set colorsort_log false in        */
+/*  config/tuning.cpp to silence it. Read it when a piece does the wrong       */
 /*  thing -- it separates "the sensor never saw it" from "the sensor saw it and */
 /*  called it the wrong color" from "the sorter ran the flip but the piston     */
 /*  did not move," which all look identical from across the field.             */
@@ -33,107 +44,53 @@
 namespace colorsort {
 
 // ============================================================================
-// Hue bands
+// Reading the pin
 // ============================================================================
-
-// Hue-band edges in degrees. Pins read roughly red 10, yellow 60, blue 220 on
-// the V5 optical. Verify with the live hue on the debug screen and tune here.
-// Worth re-checking now that a single sensor reads the piece rather than two
-// averaged ones -- an off-center piece no longer has a second reading pulling
-// it back toward the middle of its band.
-static const double RED_MAX_HUE = 40;     // <= this -> Red
-static const double YELLOW_MAX_HUE = 130; // between RED_MAX and this -> Yellow;
-                                          // above -> Blue
-
-// Optical sensor integration window, in ms. This is the floor on how briefly a
-// piece can cross the sensor and still give a hue worth classifying on: a piece
-// in view for less than this returns a reading smeared with whatever else was
-// in the window. Compare it against the dur= field in the console trace.
-static const int INTEGRATION_MS = 25;
-
-// ============================================================================
-// Reading the leading end
-// ============================================================================
-
-// Pieces are two-tone -- yellow/blue, yellow/yellow, yellow/red, red/blue --
-// and arrive in either orientation. Only the end that enters the sensor FIRST
-// decides anything: if it is not the color we are keeping, the piece gets
-// flipped so that end goes the other way round. The far end is irrelevant, so
-// nothing here tries to identify the piece as a whole.
 //
-// Reading that leading end takes a settle and a vote rather than one sample.
+// Pins are two-tone and arrive in either orientation, so identifying one means
+// reading BOTH ends. readPin() stays on the pin for the whole crossing and
+// records every color band it can confirm; the SET of those bands is the pin
+// type, and the first one confirmed is the leading end.
+//
+// Taking the type from the set rather than from an ordered pair is deliberate.
+// It does not care which end arrived first, and it is self-validating: no real
+// pin is one-tone red or one-tone blue, so a crossing that only ever confirms
+// red (or only blue) is proof that the far end was missed, and the pin is
+// passed through instead of acted on. Only yellow/yellow is legitimately
+// one-tone.
+//
+// Each band takes colorsort_confirm_ticks agreeing samples before it counts.
 // The first reading of a crossing is still averaging in the empty intake behind
-// the piece, and on a two-tone piece a single sample lands close to a coin
-// flip -- which is exactly what the console trace's MULTI-BAND lines showed.
-
-// How long to let the sensor fill with the piece before believing it. Must be
-// at least INTEGRATION_MS or the vote is counting smeared entry readings.
-static const int LEAD_SETTLE_MS = 30;
-
-// Ceiling on how long to keep sampling for two consecutive readings that agree.
-// Not a fixed window -- leadingColor() normally returns well before this. It
-// only matters when the sensor is sitting on the join between the two ends and
-// cannot make up its mind, in which case the piece is passed through unsorted.
-static const int LEAD_SAMPLE_MS = 50;
-
-// ============================================================================
-// Flip sequence timing
-// ============================================================================
-
-// Creep speeds (pct) while feeding a wrong-color piece up to the swapper.
-static const double SLOW_POWER = 70;
-static const double SLOWER_POWER = 50;
-
-// post_flip_sensor reading (mm) below which the piece has reached the swapper.
-static const double POSTFLIP_TRIGGER_MM = 150;
-
-// How long to hold SLOW_POWER after detection before easing to SLOWER_POWER.
-static const int WAIT_TOFLIP_MS = 300;
-static const int SLOW_TO_SLOWER_MS = 100;
-
-// Brief reverse to seat the piece once it reaches the swapper, before the flip.
-static const double REVERSE_POWER = -75;  // pct
-static const int REVERSE_MS = 125;
-
-// Dwell after firing the pin-swap piston, before resuming full speed.
-static const int SWAP_SETTLE_MS = 300;
-
-// Post-flip jog: nudge forward, then kick reverse, before resuming full speed.
-static const double POSTFLIP_FWD_POWER = 10;    // pct
-static const int POSTFLIP_FWD_MS = 50;
-static const double POSTFLIP_REV_POWER = -100;  // pct
-static const int POSTFLIP_REV_MS = 250;
-
-// How long a single sort attempt may take before we give up and resume full
-// speed. Also how long post_flip_sensor must see nothing before the watchdog
-// retracts the swap piston.
-static const int TIME_LIMIT_MS = 2000;
-
-// After a flip, how long a fresh detection is assumed to be the piece that was
-// just flipped coming back over the sensor rather than a new piece.
+// the pin, and a single sample taken over the join between the two ends lands
+// close to a coin flip -- which is exactly what the trace's MULTI-BAND lines
+// showed.
 //
-// This is a deadline and not a flag on purpose. It used to be a bare bool set
-// after every flip and cleared only by the next detection -- but a flipped
-// piece does not reliably come back past the sensor at all, so the flag would
-// sit armed indefinitely and wave through whatever arrived next, seconds later
-// and completely unrelated. A deadline expires on its own.
-static const int IGNORE_WINDOW_MS = 600;
-
-// Normal intake power (pct) when the sorter is not intervening.
-static const double DEFAULT_POWER = 100;
+// EVERY NUMBER this file works against -- the hue bands, the settle and confirm
+// windows, the flip policy table, and the whole flip sequence's speeds and
+// dwells -- is in the "Color sort" section of config/tuning.cpp, documented
+// there. That is where to tune if pins are jamming, flipping twice, or not
+// seating before the swap.
 
 // ============================================================================
 // State
 // ============================================================================
 
+// Which column of colorsort_policy[] the sorter reads. Named "expected" from
+// when it was compared against the leading end directly.
 static PieceColor expected_color = PieceColor::Blue;
 
 // Our alliance's color, remembered separately so the driver's R1 override can
-// return to it after L1 has switched to sorting for yellow.
+// return to it after Y has switched to sorting for yellow.
 static PieceColor alliance_color = PieceColor::Blue;
 
-static volatile double power = DEFAULT_POWER;  // published to cascade
-static volatile int current_time = 0;          // ticked by timerTask
+static volatile double power = colorsort_default_power_pct;  // published to intake
+static volatile double current_time = 0;       // ticked by timerTask
+
+// Last pin the sorter managed to identify, for the debug screen. Held until the
+// next readable pin so the screen shows the last one that crossed rather than
+// blanking between pins.
+static volatile PinType last_pin = PinType::Unknown;
+static volatile PieceColor last_lead = PieceColor::None;
 
 // Last value commanded to the pin-swap solenoid, so the trace can tell a stroke
 // that actually moved the piston from one that re-commanded the state it was
@@ -144,12 +101,8 @@ static volatile bool swap_state = true;
 // Console logging
 // ============================================================================
 
-// Set false to silence the console trace. Left on by default while the sorter
-// is being debugged: it costs one printf per piece plus a few per flip, which is
-// nothing next to a 10 ms loop. Turn it off for competition -- there is no
-// reason to spend serial bandwidth in a match.
-static const bool LOG = true;
-
+// Silenced by setting colorsort_log false in config/tuning.cpp.
+//
 // Every trace line carries the brain timer in ms, which is what lets you line up
 // a monitorTask line ("what the sensor saw") against the sortTask lines ("what
 // the sorter did about it") for the same piece.
@@ -161,7 +114,7 @@ static const bool LOG = true;
 // distance in mm have no use for decimals anyway.
 #define CSLOG(fmt, ...)                                                        \
   do {                                                                         \
-    if (LOG)                                                                   \
+    if (colorsort_log)                                                         \
       printf("[cs %7d] " fmt "\n", (int)Brain.timer(msec), ##__VA_ARGS__);     \
   } while (0)
 
@@ -172,7 +125,7 @@ static const bool LOG = true;
  *
  * This exists because the flip always commands `false` while watchdogTask is the
  * only thing that commands `true`, and only after post_flip_sensor has been
- * clear for TIME_LIMIT_MS. Two wrong-color pieces arriving inside that window
+ * clear for colorsort_time_limit_msec. Two wrong-color pieces arriving inside that window
  * means the second flip commands `false` on an already-`false` solenoid: the
  * sequence runs, the intake slows and reverses on schedule, and the piece comes
  * out unflipped. From the field that is indistinguishable from the sorter never
@@ -203,6 +156,57 @@ PieceColor expected() { return expected_color; }
 
 double intakePower() { return power; }
 
+PinType lastPin() { return last_pin; }
+
+PieceColor lastLead() { return last_lead; }
+
+// ============================================================================
+// The flip policy
+// ============================================================================
+
+/*
+ * desiredLead
+ * The end we want LEADING for this pin type, under this sort mode.
+ *
+ * A linear scan of four rows, run once per pin. Deliberately not cached: the
+ * brain's sort-policy screen writes straight into colorsort_policy[], and
+ * re-reading here is what makes those edits take effect on the next pin with no
+ * reboot. Same reasoning as cascade rebuilding its PID from the globals per
+ * move.
+ */
+PieceColor desiredLead(PieceColor mode, PinType type) {
+  for (int i = 0; i < COLORSORT_PIN_TYPES; i++) {
+    if (colorsort_policy[i].type != type) {
+      continue;
+    }
+    switch (mode) {
+      case PieceColor::Red:  return colorsort_policy[i].red_alliance;
+      case PieceColor::Blue: return colorsort_policy[i].blue_alliance;
+      // Yellow is the driver's neutral mode. None should not reach here, but
+      // the neutral column is the harmless answer if it does.
+      default:               return colorsort_policy[i].neutral;
+    }
+  }
+  // No row for this type -- PinType::Unknown, or a row deleted from the table.
+  // None means "leave it alone", which is the safe answer either way.
+  return PieceColor::None;
+}
+
+bool pinHasEnd(PinType type, PieceColor color) {
+  switch (type) {
+    case PinType::RedBlue:
+      return color == PieceColor::Red || color == PieceColor::Blue;
+    case PinType::YellowBlue:
+      return color == PieceColor::Yellow || color == PieceColor::Blue;
+    case PinType::YellowRed:
+      return color == PieceColor::Yellow || color == PieceColor::Red;
+    case PinType::YellowYellow:
+      return color == PieceColor::Yellow;
+    default:
+      return false;
+  }
+}
+
 // ============================================================================
 // Reading the sensors
 // ============================================================================
@@ -211,10 +215,23 @@ double hue() { return pin_color.hue(); }
 
 bool isNear() { return pin_color.isNearObject(); }
 
+/*
+ * classifyHue
+ * One hue sample to one band.
+ *
+ * RED IS TWO RANGES. Hue is an angle and red sits on the wrap, so the same red
+ * end reads 8 on one crossing and 353 on the next. Testing only
+ * `<= colorsort_red_max_hue` sent the high half into the Blue branch below --
+ * which did not look like a color bug from the field, it looked like the sorter
+ * flipping the wrong pins: a Yellow-Red pin whose red end read 353 identified as
+ * Yellow-Blue and took that row's policy instead of its own.
+ *
+ * Both edges are in config/tuning.cpp, with the sizing argument.
+ */
 PieceColor classifyHue(double hueDeg) {
-  if (hueDeg <= RED_MAX_HUE) {
+  if (hueDeg <= colorsort_red_max_hue || hueDeg >= colorsort_red_min_hue) {
     return PieceColor::Red;
-  } else if (hueDeg <= YELLOW_MAX_HUE) {
+  } else if (hueDeg <= colorsort_yellow_max_hue) {
     return PieceColor::Yellow;
   } else {
     return PieceColor::Blue;
@@ -229,7 +246,7 @@ PieceColor detectedColor() {
 }
 
 bool pieceAtFlip() {
-  return post_flip_sensor.objectDistance(mm) < POSTFLIP_TRIGGER_MM;
+  return post_flip_sensor.objectDistance(mm) < colorsort_flip_trigger_mm;
 }
 
 const char* name(PieceColor color) {
@@ -241,27 +258,67 @@ const char* name(PieceColor color) {
   }
 }
 
+const char* name(PinType type) {
+  switch (type) {
+    case PinType::RedBlue:      return "Red-Blue";
+    case PinType::YellowBlue:   return "Yellow-Blue";
+    case PinType::YellowRed:    return "Yellow-Red";
+    case PinType::YellowYellow: return "Yellow-Yellow";
+    default:                    return "Unknown";
+  }
+}
+
+/*
+ * pinTypeFor
+ * The pin type implied by a set of confirmed color bands.
+ *
+ * Only four sets are real pins. Everything else is a failed read and comes back
+ * Unknown, which the sorter passes through:
+ *
+ *   {R} or {B} only   Impossible -- no pin is one-tone red or one-tone blue, so
+ *                     the far end never got confirmed. Usually the pin crossed
+ *                     faster than the read window; lower colorsort_read_power_pct.
+ *   {R,Y,B}           All three bands in one crossing. The sensor sat over the
+ *                     join long enough to confirm a phantom middle band; raise
+ *                     colorsort_confirm_ticks.
+ *   {}                Nothing confirmed at all.
+ */
+static PinType pinTypeFor(bool saw_red, bool saw_yellow, bool saw_blue) {
+  if (saw_red && saw_blue && !saw_yellow) return PinType::RedBlue;
+  if (saw_yellow && saw_blue && !saw_red) return PinType::YellowBlue;
+  if (saw_yellow && saw_red && !saw_blue) return PinType::YellowRed;
+  if (saw_yellow && !saw_red && !saw_blue) return PinType::YellowYellow;
+  return PinType::Unknown;
+}
+
 // ============================================================================
 // Setup
 // ============================================================================
 
 void init() {
-  power = DEFAULT_POWER;
+  power = colorsort_default_power_pct;
 
   // LED on at full power so hue readings do not depend on ambient light.
   // A short integration time keeps the reading fresh enough for a piece moving
   // through the intake.
   pin_color.setLight(ledState::on);
   pin_color.setLightPower(100, pct);
-  pin_color.integrationTime(INTEGRATION_MS);
+  pin_color.integrationTime(colorsort_integration_msec);
 
   setSwap(true);  // retract the solenoid at start
   // The integration time is echoed because it sets the floor on how short a
   // crossing can be and still produce a trustworthy hue -- read it next to the
   // dur= field on the monitor lines below.
-  CSLOG("init: keep=%s bands R<=%d Y<=%d integration=%dms",
-        name(expected_color), (int)RED_MAX_HUE, (int)YELLOW_MAX_HUE,
-        (int)INTEGRATION_MS);
+  CSLOG("init: keep=%s bands R<=%d|R>=%d Y<=%d integration=%dms",
+        name(expected_color), (int)colorsort_red_max_hue, (int)colorsort_red_min_hue,
+        (int)colorsort_yellow_max_hue, (int)colorsort_integration_msec);
+  // Echo the policy column in force, so a pin that does not get flipped can be
+  // traced to the table without guessing what the table currently says.
+  for (int i = 0; i < COLORSORT_PIN_TYPES; i++) {
+    CSLOG("init: %-13s -> want %s leading",
+          name(colorsort_policy[i].type),
+          name(desiredLead(expected_color, colorsort_policy[i].type)));
+  }
 }
 
 // ============================================================================
@@ -281,26 +338,41 @@ void init() {
  *                        piece it never sees; the fault is proximity, not hue.
  *
  *   n= low, dur= short   The piece crossed in less time than the sensor needs.
- *                        dur= at or under INTEGRATION_MS means the hue is one
+ *                        dur= at or under colorsort_integration_msec means the hue is one
  *                        smeared reading of whatever was in that window, not a
  *                        measurement of the piece.
  *
- *   bands= more than     The piece classified into more than one band during a
- *   one letter           single crossing. On a two-tone piece this is expected
- *                        and it is the whole problem: sortTask classifies from
- *                        ONE instantaneous sample at whichever 10 ms tick first
- *                        saw the piece, so which tone happened to be under the
- *                        lens decides the piece's fate. Same piece, same speed,
- *                        opposite outcome run to run.
+ *   bands=RY, YB, RB     Exactly what a two-tone pin should look like. This is
+ *                        the normal line, not a fault -- the sorter needs both
+ *                        bands to know which pin it has.
  *
- *   hue span near 360    Hue wrapped through zero, which reds do. classifyHue()
- *   (e.g. 3..357)        has no wrap handling, so the high samples land in the
- *                        Blue branch.
+ *   bands=RYB            All three in one crossing. One of them is a phantom,
+ *                        read while the lens straddled the join between the two
+ *                        ends. raw= will say Unknown and the pin passes through.
+ *                        Raise colorsort_confirm_ticks so a band has to hold for
+ *                        longer before it counts.
+ *
+ *   bands=R or bands=B   Only one band, and not yellow. No pin is one-tone red
+ *                        or one-tone blue, so the far end was missed entirely.
+ *                        Usually the crossing was too short -- compare dur=
+ *                        against colorsort_integration_msec.
+ *
+ *   raw= disagrees with  raw= is inferred from unconfirmed samples, so it sees
+ *   the sorter's type    bands the sorter refused to believe. Where the two
+ *                        disagree, colorsort_confirm_ticks is the difference.
+ *
+ *   hue span near 360    Hue wrapped through zero, which reds do. Both sides of
+ *   (e.g. 3..357)        the wrap classify as Red -- see classifyHue() and
+ *                        colorsort_red_min_hue -- so this is a normal red end,
+ *                        not a fault. It IS worth checking that the low and high
+ *                        samples sit inside colorsort_red_max_hue and
+ *                        colorsort_red_min_hue respectively; anything landing in
+ *                        the gap between them reads as blue.
  */
 static void monitorTask() {
   while (true) {
     if (!isNear()) {
-      wait(5, msec);
+      wait(colorsort_monitor_tick_msec, msec);
       continue;
     }
 
@@ -323,7 +395,7 @@ static void monitorTask() {
         default:                 saw_blue = true; break;
       }
       n++;
-      wait(5, msec);
+      wait(colorsort_monitor_tick_msec, msec);
     }
 
     char bands[4];
@@ -334,63 +406,109 @@ static void monitorTask() {
     if (i == 0)     bands[i++] = '-';
     bands[i] = '\0';
 
-    CSLOG("saw   n=%3d dur=%4dms hue %3d..%-3d first=%3d bands=%-3s keep=%s%s",
+    // The type here is inferred from RAW samples, with no confirm requirement,
+    // so it is noisier than the one sortTask decides on. Where the two disagree
+    // for the same pin, colorsort_confirm_ticks is what separates them.
+    CSLOG("saw   n=%3d dur=%4dms hue %3d..%-3d first=%3d bands=%-3s raw=%-13s "
+          "keep=%s%s",
           n, (int)(Brain.timer(msec) - t0), (int)lo, (int)hi, (int)first, bands,
-          name(expected_color), (i > 1) ? "   <-- MULTI-BAND" : "");
+          name(pinTypeFor(saw_red, saw_yellow, saw_blue)), name(expected_color),
+          (i > 1) ? "   <-- MULTI-BAND" : "");
   }
 }
 
 // ============================================================================
-// The leading end
+// Identifying the pin
 // ============================================================================
 
+// What one crossing of the optical sensor told us about the pin.
+struct PinReading {
+  PieceColor lead;   // first band confirmed -- the end that arrived first
+  PieceColor trail;  // last band confirmed -- the end at the back
+  PinType type;      // from the SET of confirmed bands, so order-independent
+  double dur_ms;     // how long the read ran, excluding the settle
+  bool cut_short;    // stopped early: the pin reached the flip point
+};
+
 /*
- * leadingColor
- * Blocks for up to LEAD_SETTLE_MS + LEAD_SAMPLE_MS while the piece is in front
- * of the sensor, and returns the color of the end that entered first.
+ * readPin
+ * Blocks while the pin crosses the sensor and reports which type it is and
+ * which way round.
  *
  * Call it once, immediately after isNear() first goes true, with the intake
- * already slowed -- see sortTask.
+ * already slowed to colorsort_read_power_pct -- see sortTask.
  *
- * Returns PieceColor::None if the piece left before the window finished. The
- * caller passes those through: a partial reading of a two-tone piece is worse
- * than no reading, because acting on it flips correctly-oriented pieces.
+ * Returns type PinType::Unknown when the crossing did not confirm a legal pair
+ * of ends. The caller passes those through untouched: a partial reading is
+ * worse than no reading, because acting on one turns correctly-oriented pins
+ * around.
+ *
+ * Ends early, with whatever it has, when the pin reaches post_flip_sensor.
+ * Past that point there is no runway left to stage a flip, so continuing to
+ * read would only delay the decision until it could not be acted on.
+ *
+ * A pin left parked at post_flip_sensor by intake::loadUntilPiece() will cut
+ * every read short at the first tick, so the pin behind it comes back Unknown
+ * and passes through unsorted. That is the safe failure -- the alternative is
+ * staging a flip against a pin that is not the one we just read -- and the
+ * trace calls it out as CUT SHORT.
  */
-static PieceColor leadingColor() {
-  wait(LEAD_SETTLE_MS, msec);
+static PinReading readPin() {
+  PinReading r;
+  r.lead = PieceColor::None;
+  r.trail = PieceColor::None;
+  r.type = PinType::Unknown;
+  r.dur_ms = 0;
+  r.cut_short = false;
+
+  wait(colorsort_lead_settle_msec, msec);
   if (!isNear()) {
-    return PieceColor::None;
+    CSLOG("pin    gone before the settle finished   <-- TOO FAST");
+    return r;
   }
 
-  // Take the first band that two consecutive readings agree on, and stop.
-  //
-  // This replaced a majority vote over a fixed window, which the trace showed
-  // was too slow to be safe: on a 147 ms crossing the window ran from 30 ms to
-  // 80 ms, which is 20% to 54% of the way along the piece, so it straddled the
-  // join between the two ends and split 3-2. Confirming and exiting usually
-  // finishes around 20 ms in, which stays inside the leading end even when a
-  // piece crosses quickly.
-  PieceColor previous = PieceColor::None;
-  for (int elapsed = 0; elapsed < LEAD_SAMPLE_MS; elapsed += 10) {
-    if (!isNear()) break;
+  bool saw_red = false, saw_yellow = false, saw_blue = false;
+
+  // A band counts only once colorsort_confirm_ticks samples in a row agree on
+  // it. `run` is how many consecutive samples the current candidate has, and it
+  // is compared with == rather than >= so a long stretch of one color confirms
+  // once instead of every tick.
+  PieceColor candidate = PieceColor::None;
+  int run = 0;
+
+  while (isNear() && r.dur_ms < colorsort_read_max_msec) {
     PieceColor sample = classifyHue(hue());
-    if (sample == previous) {
-      CSLOG("lead   %s confirmed at +%dms", name(sample),
-            LEAD_SETTLE_MS + elapsed);
-      return sample;
+    run = (sample == candidate) ? run + 1 : 1;
+    candidate = sample;
+
+    if (run == colorsort_confirm_ticks) {
+      switch (sample) {
+        case PieceColor::Red:    saw_red = true; break;
+        case PieceColor::Yellow: saw_yellow = true; break;
+        default:                 saw_blue = true; break;
+      }
+      if (r.lead == PieceColor::None) {
+        r.lead = sample;
+      }
+      r.trail = sample;
     }
-    previous = sample;
-    wait(10, msec);
+
+    if (pieceAtFlip()) {
+      r.cut_short = true;
+      break;
+    }
+
+    wait(colorsort_tick_msec, msec);
+    r.dur_ms += colorsort_tick_msec;
   }
 
-  // No two consecutive readings agreed, so the sensor was looking at the join
-  // the whole time and any answer would be a guess. Say so and let the piece
-  // through: a wrong flip puts a correctly-oriented piece the wrong way round,
-  // which is worse than leaving one unsorted. A trace full of these means
-  // LEAD_SETTLE_MS is landing too far into the piece.
-  CSLOG("lead   no two readings agreed within %dms   <-- UNSTABLE",
-        LEAD_SAMPLE_MS);
-  return PieceColor::None;
+  r.type = pinTypeFor(saw_red, saw_yellow, saw_blue);
+
+  CSLOG("pin    lead=%-6s trail=%-6s type=%-13s dur=%4dms%s", name(r.lead),
+        name(r.trail), name(r.type), (int)r.dur_ms,
+        r.cut_short ? "   <-- CUT SHORT, pin reached the flip point" : "");
+
+  return r;
 }
 
 // ============================================================================
@@ -399,89 +517,115 @@ static PieceColor leadingColor() {
 
 /*
  * sortTask
- * THREAD. Reads the leading end of each incoming piece. If that end is the
- * color we are keeping, the piece is already the right way round and passes
- * through at full speed. Otherwise the intake creeps until the piece reaches
- * post_flip_sensor, stops, fires the pin-swap piston to turn it around, and
- * resumes full speed after a short settle. If the piece never reaches the
- * sensor within TIME_LIMIT_MS, full speed resumes anyway.
+ * THREAD. Identifies each incoming pin, looks up which end the policy wants
+ * leading, and flips the pin only if that end is currently at the back.
  *
- * Drives the shared `power`, which cascade::manualControl() applies while R1
+ * Everything that is NOT a flip -- an unreadable pin, a pin type the policy
+ * leaves alone, a pin already the right way round -- resumes full speed
+ * immediately. For a flip, the intake creeps until the pin reaches
+ * post_flip_sensor, stops, fires the pin-swap piston to turn it around, and
+ * resumes full speed after a short settle. If the pin never reaches the sensor
+ * within colorsort_time_limit_msec, full speed resumes anyway.
+ *
+ * Drives the shared `power`, which intake::manualControl() applies while R1
  * is held.
  */
 static void sortTask() {
   // Brain-timer deadline before which a detection is treated as the piece we
-  // just flipped, coming back around. See IGNORE_WINDOW_MS.
+  // just flipped, coming back around. See colorsort_ignore_window_msec.
   double ignore_until = 0;
 
   while (true) {
     if (!isNear()) {
-      wait(10, msec);
+      wait(colorsort_tick_msec, msec);
       continue;
     }
 
     if (Brain.timer(msec) < ignore_until) {
       CSLOG("pass   inside post-flip window, this is the piece we just flipped");
       ignore_until = 0;
-      power = DEFAULT_POWER;
+      power = colorsort_default_power_pct;
       while (isNear()) {
-        wait(10, msec);
+        wait(colorsort_tick_msec, msec);
       }
       continue;
     }
 
-    // Slow down before deciding, not after. The vote below takes about
-    // LEAD_SETTLE_MS + LEAD_SAMPLE_MS, and at DEFAULT_POWER the piece would be
-    // most of the way to the swapper before it finished. Pieces that turn out
-    // to be correctly oriented pay this brief crawl and then resume -- that is
-    // the price of reading the leading end properly rather than guessing from
-    // a single tick.
-    power = SLOW_POWER;
-    PieceColor leading = leadingColor();
+    // Slow down before deciding, not after. readPin() stays on the pin for the
+    // whole crossing so it can see both ends, and at colorsort_default_power_pct
+    // the pin would be past the swapper before it finished. Pins that turn out
+    // to need nothing pay this brief crawl and then resume -- that is the price
+    // of identifying the pin properly rather than guessing from a single tick.
+    power = colorsort_read_power_pct;
+    PinReading pin = readPin();
 
-    if (leading == PieceColor::None) {
-      CSLOG("pass   leading end unreadable, piece crossed too fast");
-      power = DEFAULT_POWER;
+    // ----- Decide -----
+    //
+    // Four ways to pass and one to flip. Every pass path is identical below the
+    // log line, so the reason is in the message rather than in the control flow.
+    PieceColor want = desiredLead(expected_color, pin.type);
+    const char* pass_reason = 0;
+
+    if (pin.type == PinType::Unknown) {
+      pass_reason = "pin type unreadable";
+    } else if (want == PieceColor::None) {
+      pass_reason = "policy leaves this type alone";
+    } else if (!pinHasEnd(pin.type, want)) {
+      // The policy asks for an end this pin does not have, so no flip could
+      // ever satisfy it. That is a bad cell in colorsort_policy[], not a bad
+      // pin -- fix the table rather than the tuning.
+      pass_reason = "policy wants an end this pin does not have"
+                    "   <-- POLICY IMPOSSIBLE";
+    } else if (want == pin.lead) {
+      pass_reason = "already the right way round";
+    }
+
+    // Only remember pins we actually identified, so the debug screen keeps
+    // showing the last real pin instead of blanking on a bad read.
+    if (pin.type != PinType::Unknown) {
+      last_pin = pin.type;
+      last_lead = pin.lead;
+    }
+
+    if (pass_reason != 0) {
+      CSLOG("pass   %s lead=%s want=%s: %s", name(pin.type), name(pin.lead),
+            name(want), pass_reason);
+      power = colorsort_default_power_pct;
       while (isNear()) {
-        wait(10, msec);
+        wait(colorsort_tick_msec, msec);
       }
       continue;
     }
 
-    if (leading == expected_color) {
-      CSLOG("pass   leading end %s, already correct", name(leading));
-      power = DEFAULT_POWER;
-      while (isNear()) {
-        wait(10, msec);
-      }
-      continue;
-    }
-
-    CSLOG("wrong  leading end %s, keeping %s -> flip", name(leading),
-          name(expected_color));
+    CSLOG("wrong  %s lead=%s, want %s leading -> flip", name(pin.type),
+          name(pin.lead), name(want));
     current_time = 0;
     bool arrived = false;
-    while (current_time < TIME_LIMIT_MS) {
-      // Ease from SLOW_POWER down to SLOWER_POWER after the initial window
-      if (current_time >= SLOW_TO_SLOWER_MS) {
-        power = SLOWER_POWER;
+    // The read left the intake at colorsort_read_power_pct, which is tuned for
+    // holding the pin under the lens rather than for covering the last of the
+    // run-up. Pick the approach speed back up now that the decision is made.
+    power = colorsort_slow_power_pct;
+    while (current_time < colorsort_time_limit_msec) {
+      // Ease from colorsort_slow_power_pct down to colorsort_slower_power_pct after the initial window
+      if (current_time >= colorsort_slow_to_slower_msec) {
+        power = colorsort_slower_power_pct;
       }
       if (pieceAtFlip()) {
         arrived = true;
         break;
       }
-      wait(10, msec);
+      wait(colorsort_tick_msec, msec);
     }
 
     if (arrived) {
-      CSLOG("arrive t=%dms dist=%dmm", current_time,
+      CSLOG("arrive t=%dms dist=%dmm", (int)current_time,
             (int)post_flip_sensor.objectDistance(mm));
 
       // Back the piece off briefly to seat it before the flip
-      power = REVERSE_POWER;
-      wait(REVERSE_MS, msec);
+      power = colorsort_reverse_power_pct;
+      wait(colorsort_reverse_msec, msec);
       power = 0;
-      wait(WAIT_TOFLIP_MS, msec);
+      wait(colorsort_wait_to_flip_msec, msec);
       // Either stroke of the solenoid performs a swap, so the flip TOGGLES it
       // rather than always driving it to `false`. Always driving `false` meant
       // that a second flip arriving inside the watchdog's idle window commanded
@@ -490,29 +634,29 @@ static void sortTask() {
       bool moved = setSwap(!swap_state);
       CSLOG("piston -> %s%s", swap_state ? "true" : "false",
             moved ? "" : "   <-- NO CHANGE, piece will not flip");
-      wait(SWAP_SETTLE_MS, msec);
+      wait(colorsort_swap_settle_msec, msec);
 
       // Post-flip jog: nudge forward, then kick reverse to settle the piece
-      power = POSTFLIP_FWD_POWER;
-      wait(POSTFLIP_FWD_MS, msec);
-      power = POSTFLIP_REV_POWER;
-      wait(POSTFLIP_REV_MS, msec);
+      power = colorsort_postflip_fwd_power_pct;
+      wait(colorsort_postflip_fwd_msec, msec);
+      power = colorsort_postflip_rev_power_pct;
+      wait(colorsort_postflip_rev_msec, msec);
 
       // The jog can drag the piece back over the sensor. Suppress re-detection
       // for a bounded window rather than until the next detection, whenever
       // that happens to be -- the piece does not always come back at all.
-      ignore_until = Brain.timer(msec) + IGNORE_WINDOW_MS;
+      ignore_until = Brain.timer(msec) + colorsort_ignore_window_msec;
     } else {
       CSLOG("TIMEOUT after %dms, last dist=%dmm (needed <%d) -- resuming full "
             "speed, piece passes unflipped",
-            current_time, (int)post_flip_sensor.objectDistance(mm),
-            (int)POSTFLIP_TRIGGER_MM);
+            (int)current_time, (int)post_flip_sensor.objectDistance(mm),
+            (int)colorsort_flip_trigger_mm);
     }
-    power = DEFAULT_POWER;
+    power = colorsort_default_power_pct;
 
     // Don't re-arm until this piece has cleared the color sensor
     while (isNear()) {
-      wait(10, msec);
+      wait(colorsort_tick_msec, msec);
     }
     CSLOG("done   sensor clear, re-armed");
   }
@@ -521,35 +665,35 @@ static void sortTask() {
 // Ticks the timer used to bound each sort attempt.
 static void timerTask() {
   while (true) {
-    current_time += 10;
-    wait(10, msec);
+    current_time += colorsort_tick_msec;
+    wait(colorsort_tick_msec, msec);
   }
 }
 
 /*
  * watchdogTask
  * THREAD. Retracts the pin-swap piston once post_flip_sensor has seen nothing
- * for TIME_LIMIT_MS. Any detection restarts the timer, so the piston stays
+ * for colorsort_time_limit_msec. Any detection restarts the timer, so the piston stays
  * extended as long as pieces keep passing through.
  */
 static void watchdogTask() {
-  int idle = 0;
+  double idle = 0;
   while (true) {
     if (pieceAtFlip()) {
       idle = 0;  // saw a piece -> restart the timer
     } else {
-      idle += 10;
-      if (idle >= TIME_LIMIT_MS) {
+      idle += colorsort_tick_msec;
+      if (idle >= colorsort_time_limit_msec) {
         // Commanded every tick once idle; setSwap only reports the edge, which
         // is the moment the next flip regains a piston stroke to work with.
         if (setSwap(true)) {
           CSLOG("piston true (watchdog retract after %dms idle) -- flips armed "
                 "again",
-                idle);
+                (int)idle);
         }
       }
     }
-    wait(10, msec);
+    wait(colorsort_tick_msec, msec);
   }
 }
 

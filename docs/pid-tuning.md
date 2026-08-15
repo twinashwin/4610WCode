@@ -10,6 +10,7 @@ There are four loops:
 | Loop | Gains | Error is | Output is | Where it runs |
 | --- | --- | --- | --- | --- |
 | Drive straight | `distance_kp/ki/kd` | inches | volts | `driveTo`, `moveToPoint`, `boomerang`, `curveCircle` (arc length) |
+| ↳ point-move D | `point_distance_kd` | inches | volts | `moveToPoint` and `boomerang` use this **instead of** `distance_kd` |
 | Turn in place | `turn_kp/ki/kd` | degrees | volts | `turnToAngle`, `swing` |
 | Heading hold | `heading_correction_kp/ki/kd` | degrees | volts, added to one side and subtracted from the other | inside every straight move, and inside `curveCircle` |
 | Cascade height | `cascade_kp/ki/kd`, `cascade_kf` | inches | volts | [subsystems/cascade.cpp](../custom/src/subsystems/cascade.cpp) |
@@ -137,6 +138,14 @@ Tune in this order:
 4. Leave `distance_ki` at 0 unless the robot parks 1–2" short every time.
 5. Re-test at 12" *and* 48". A `kp` tuned only on long moves is usually too weak
    for short ones.
+6. **`point_distance_kd` is separate and starts low.** `moveToPoint` and
+   `boomerang` substitute it for `distance_kd`. They spent a long time with no
+   derivative at all — they drove the loop with a constant `0` as the
+   measurement, and `pid.cpp` differentiates the measurement, so `distance_kd`
+   evaluated to zero volts in both. Now that it is wired up, tune it on its own
+   against a point move rather than inheriting the `driveTo` number: raise it
+   until the approach stops overshooting the point, stop before the last few
+   inches get buzzy.
 
 Two things that are not gains but look like them:
 

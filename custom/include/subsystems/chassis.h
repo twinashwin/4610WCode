@@ -25,17 +25,26 @@ namespace chassis {
 // safety net if pre-auton was skipped.
 void startTracking();
 
-// Split arcade drive for one 10 ms tick: Axis3 forward/back, Axis1 turn.
-// Call this from inside the driver loop.
-void arcadeTick();
-
-// THREAD. Curvature-style drive off the left stick, normalized so forward and
-// turn together never exceed the larger of the two inputs -- turning at speed
-// stays controllable instead of saturating one side.
+// Normalized drive for one 10 ms tick, off the left stick. THIS IS THE ONE
+// driver.cpp RUNS.
 //
-// An alternative to arcadeTick(); see the notes in driver.cpp about which one
-// is wired up.
+// Two things it does that arcadeTick() does not:
+//   - applies driver_stick_deadband, so stick drift commands nothing;
+//   - normalizes, so forward and turn together never exceed the larger of the
+//     two inputs. Straight arcade asks for full + full = 24 V on one side and
+//     0 V on the other, the motors clamp that to 12 and 0, and the ratio the
+//     driver asked for is gone -- the robot turns far harder than commanded at
+//     speed, and only at speed, which is exactly the hard thing to drive around.
+void normalizedTick();
+
+// THREAD. normalizedTick() on a loop, for running the drive as its own thread
+// instead of from the driver loop. Same behavior either way.
 void controlNormalized();
+
+// Split arcade drive for one 10 ms tick: Axis3 forward/back, Axis1 turn.
+// No deadband, no normalization -- the alternative to normalizedTick(), kept
+// for teams/drivers who prefer the rawer feel. See the notes in driver.cpp.
+void arcadeTick();
 
 }  // namespace chassis
 

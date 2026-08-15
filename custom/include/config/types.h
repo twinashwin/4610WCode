@@ -23,11 +23,24 @@ enum class Alliance {
 };
 
 // Which pose controller path::follow() uses to track a trajectory. Both are
-// built and both work; see docs/ltv-tuning.md for why LTV is the default and
-// how to switch back. Set by `path_follower` in config/tuning.cpp.
+// built and both work; see docs/path-followers.md for what separates them and
+// docs/ltv-tuning.md for tuning LTV in depth.
+//
+// The choice can be made at three levels -- one path, one routine, or the whole
+// project -- and path/follower.h owns the rule for which one wins.
 enum class Follower {
   Ramsete,
-  LTV
+  LTV,
+
+  // NOT a controller. It means "I have no opinion, ask the level above me",
+  // and it is what makes the three-level chain work: the routine table in
+  // autons.cpp and follow()'s override argument both say this when they do not
+  // care, which is the normal case for nearly everything.
+  //
+  // Never put this in `path_follower` (config/tuning.cpp) -- that is the top
+  // level, so there is nothing above it to ask. path::resolveFollower() treats
+  // it as LTV there and prints a one-off complaint.
+  Default
 };
 
 // Every autonomous routine that can be selected. The order here is the order
@@ -60,6 +73,10 @@ enum class Routine {
   TuneRamsete,    // coarse b/zeta sweep on a fixed S-curve
   TuneLTV,        // coarse LTV tolerance sweep, the 90-second version
   TuneAutoLTV,    // the FULL automated LTV tune -- ~4 min, unattended
+  TunePidTurn,    // automated turn_kp/ki/kd search -- ~90 s, needs no space
+  TunePidHeading, // automated heading_correction_* search -- ~4 min, needs a lane
+  TunePidDrive,   // automated distance_kp/ki/kd search -- ~4 min, needs a lane
+  TunePidCascade, // automated cascade_kp/kf/ki/kd search -- ~4 min, lift moves
   PathTest        // build and follow one demo trajectory
 };
 
@@ -70,6 +87,33 @@ enum class PieceColor {
   Red,
   Yellow,
   Blue
+};
+
+// The four two-tone pins in play. Derived from the SET of color bands the
+// optical sensor confirms during one crossing, so it does not depend on which
+// end arrived first. `Unknown` means the crossing did not produce a readable
+// pair -- the sorter passes those through untouched rather than guessing.
+enum class PinType {
+  Unknown,
+  RedBlue,
+  YellowBlue,
+  YellowRed,
+  YellowYellow
+};
+
+// One row of the flip policy: for this pin type, which end do we want to be
+// LEADING once the pin is through the intake.
+//
+// PieceColor::None means "leave this pin type alone, never flip it".
+// A color that is not one of this pin's two ends is a misconfiguration; the
+// sorter logs it and passes the pin through rather than flipping pointlessly.
+//
+// The table itself is colorsort_policy[] in config/tuning.cpp.
+struct PinPolicy {
+  PinType type;
+  PieceColor red_alliance;   // used when the sorter is keeping Red
+  PieceColor blue_alliance;  // ...Blue
+  PieceColor neutral;        // ...Yellow (the driver's Y-button mode)
 };
 
 #endif // __TYPES_H__

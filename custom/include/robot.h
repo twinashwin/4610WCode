@@ -9,7 +9,8 @@
 /*    config/devices.h         ports and devices                              */
 /*    config/tuning.h          every tunable number                           */
 /*    config/types.h           shared enums (Alliance, Routine, PieceColor)    */
-/*    subsystems/cascade.h     lift + intake                                   */
+/*    subsystems/cascade.h     lift                                            */
+/*    subsystems/intake.h      intake roller                                   */
 /*    subsystems/colorsort.h   game-piece color sorting                        */
 /*    subsystems/claw.h        claw grab + claw position                       */
 /*    subsystems/chassis.h     driver driving + odometry startup              */
@@ -17,6 +18,19 @@
 /*    autons.h                 autonomous routines                             */
 /*    selector.h               pre-match alliance + routine picker             */
 /*    telemetry.h              debug screens and logging                       */
+/*    path/                    trajectory generation and following             */
+/*    tuner/                   on-field characterization and gain search        */
+/*                                                                            */
+/*  AUTONOMOUS MOTION lives in custom/src/motion/, one file per concern:       */
+/*    chassis-io.cpp  motor commands, encoders, output scaling, slew           */
+/*    odometry.cpp    the four pose trackers, setPos, chassis velocity         */
+/*    drive.cpp       driveTo                                                  */
+/*    turn.cpp        turnToAngle, swing, turnToPoint, correctHeading          */
+/*    curve.cpp       curveCircle                                              */
+/*    point.cpp       moveToPoint, boomerang                                   */
+/*    stall.cpp       the stall watchdog                                       */
+/*    wall-reset.cpp  resetPosition* -- snapping the pose off a field wall     */
+/*  Its public API is include/motor-control.h; autons call that directly.      */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 

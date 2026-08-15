@@ -16,7 +16,7 @@
 /*  remove it without being ready to qualify several hundred call sites.      */
 /*                                                                            */
 /*  NAMING WARNING: the names in the "drivetrain / odometry" section below    */
-/*  are referenced by the template library in src/motor-control.cpp. Renaming */
+/*  are referenced by the motion library in custom/src/motion/. Renaming      */
 /*  any of them breaks the library. Everything else in this file is ours      */
 /*  alone and safe to rename.                                                 */
 /*                                                                            */
@@ -56,7 +56,7 @@ extern motor right_chassis2;
 extern motor right_chassis3;
 
 // The groups the library actually drives. driveChassis()/stopChassis() and
-// every motion function in src/motor-control.cpp command these two.
+// every motion function in custom/src/motion/ command these two.
 extern motor_group left_chassis;
 extern motor_group right_chassis;
 
@@ -162,7 +162,7 @@ extern limit cascade_bottom;  // E
 // ============================================================================
 
 extern digital_out claw_piston;    // F -- true = claw open, false = closed
-extern digital_out claw_position;  // H -- true = claw up, false = claw down
+extern digital_out claw_position;  // G -- true = claw up, false = claw down
 extern digital_out pin_swap;       // D -- flips a wrong-color pin around
 extern digital_out wing;           // A -- driver-toggled wing
 

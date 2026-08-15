@@ -12,9 +12,10 @@
 /*    2. PER-SIDE VELOCITY FEEDBACK -- absorbs battery sag and the mixed       */
 /*       cartridges' nonlinearity.                                            */
 /*    3. POSE FEEDBACK -- pulling the robot back onto the path. Either Ramsete */
-/*       (below) or LTV (path/ltv.cpp), chosen by `path_follower`. That is the */
-/*       ONLY difference between the two; layers 1 and 2 and everything after  */
-/*       them in this loop are shared.                                        */
+/*       (below) or LTV (path/ltv.cpp), picked per path, per routine or per    */
+/*       project by the rule in path/follower.h. That is the ONLY difference   */
+/*       between the two; layers 1 and 2 and everything after them in this     */
+/*       loop are shared.                                                     */
 /*                                                                            */
 /*  If the robot does not follow a straight-line trajectory correctly with     */
 /*  only layer 1 active, no amount of tuning at layer 3 will fix it -- in      */
@@ -31,6 +32,7 @@
 #include "path/trajectory.h"
 #include "path/ramsete.h"
 #include "path/ltv.h"
+#include "path/follower.h"
 #include <cmath>
 #include <cstdio>
 
@@ -132,7 +134,7 @@ static double softSgn(double x, double band) {
   return x / band;
 }
 
-static FollowStats last_stats = {0, 0, 0, 0, 0, "never run"};
+static FollowStats last_stats = {0, 0, 0, 0, 0, "never run", Follower::Default};
 
 const FollowStats& lastFollow() { return last_stats; }
 
@@ -141,23 +143,28 @@ const FollowStats& lastFollow() { return last_stats; }
 // ============================================================================
 
 void follow(const Trajectory& tr, double time_limit_msec, bool exit,
-            double max_output, double exit_radius) {
+            double max_output, double exit_radius, Follower use) {
   if (!tr.ok || tr.n < 2) {
     printf("# follow(): refusing to run, trajectory invalid (%s)\n",
            tr.err ? tr.err : "not built");
     return;
   }
 
+  // Which controller drives this path: what this call asked for, else what the
+  // routine asked for, else the project default. See path/follower.h.
+  Follower chosen = resolveFollower(use);
+
   // Solve the LTV gain table if it is not already cached. Normally this is a
   // no-op -- runPreAutonomous() built it at power-on -- but a PathTest run
   // straight off a fresh download would otherwise reach the first tick with no
   // gains. If it cannot be built, say so and fall back to Ramsete rather than
   // driving a trajectory with no pose feedback at all.
-  bool use_ltv = (path_follower == Follower::LTV);
+  bool use_ltv = (chosen == Follower::LTV);
   if (use_ltv && !ltvBuildTable()) {
     printf("# follow(): LTV table unavailable (%s) -- falling back to Ramsete\n",
            ltvError());
     use_ltv = false;
+    chosen = Follower::Ramsete;   // so the stats and the log say what really ran
   }
 
   stopChassis(vex::brakeType::coast);
@@ -170,8 +177,8 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
   double max_slew_rev = (tr.dir > 0) ? max_slew_decel_fwd : max_slew_accel_rev;
   bool min_speed = false;
   if (!exit) {
-    max_slew_fwd = 24;
-    max_slew_rev = 24;
+    max_slew_fwd = slew_unlimited;
+    max_slew_rev = slew_unlimited;
     min_speed = true;
   }
 
@@ -237,11 +244,11 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
       if (dt_ref > 1e-4) alpha_ref = (tr.s[cursor+1].w - tr.s[cursor].w) / dt_ref;
     }
 
-    // Bands: 1.0 in/s and 0.15 rad/s, the same thresholds the characterization
-    // routine uses to decide a sample's sign is meaningful -- below them it did
-    // not measure kS, so below them there is no kS to apply.
-    double V_lin = drive_kS * softSgn(cmd.v, 1.0) + drive_kV * cmd.v + drive_kA * ref.a;
-    double V_ang = drive_kS_ang * softSgn(cmd.w, 0.15) + drive_kV_ang * cmd.w + drive_kA_ang * alpha_ref;
+    // The kS bands are ff_kS_band_* in config/tuning.cpp -- the same thresholds
+    // the characterization routine uses to decide a sample's sign is meaningful.
+    // Below them it did not measure kS, so below them there is no kS to apply.
+    double V_lin = drive_kS * softSgn(cmd.v, ff_kS_band_in_s) + drive_kV * cmd.v + drive_kA * ref.a;
+    double V_ang = drive_kS_ang * softSgn(cmd.w, ff_kS_band_rad_s) + drive_kV_ang * cmd.w + drive_kA_ang * alpha_ref;
 
     double left_output  = V_lin - V_ang;
     double right_output = V_lin + V_ang;
@@ -260,8 +267,8 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
     // 12 V the motors are still commanded in volts and derating them would make
     // a freshly charged robot slower than a half-flat one.
     double comp = 12.0 / Brain.Battery.voltage(volt);
-    if (comp < 1.0)  comp = 1.0;
-    if (comp > 1.25) comp = 1.25;
+    if (comp < batt_comp_min) comp = batt_comp_min;
+    if (comp > batt_comp_max) comp = batt_comp_max;
     left_output  *= comp;
     right_output *= comp;
 
@@ -313,15 +320,13 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
                           left_output, right_output);
     driveChassis(left_output, right_output);
 
-    // Gated on the reference speed. A corner the profile deliberately slowed to
-    // 5 in/s looks exactly like a stall to a watchdog that only knows the robot
-    // is barely moving while volts are being commanded; the 1.5x margin keeps
-    // the check armed only where the path genuinely expects motion.
-    if (fabs(ref.v) > 1.5 && stallCheck(left_output, right_output)) {
+    // Gated on the reference speed, so the check is armed only where the path
+    // genuinely expects motion -- see follow_stall_min_ref_v in config/tuning.cpp.
+    if (fabs(ref.v) > follow_stall_min_ref_v && stallCheck(left_output, right_output)) {
       exit_reason = "stalled";
       break;
     }
-    wait(10, msec);
+    wait(motion_tick_msec, msec);
   }
   if (!exit_reason) exit_reason = "timeout";
 
@@ -341,10 +346,15 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
   last_stats.elapsed_s = (Brain.timer(msec) - start_time) / 1000.0;
   last_stats.ticks = cross_n;
   last_stats.reason = exit_reason;
+  last_stats.follower = chosen;
 
+  // The follower is named here because these numbers are the ones an A/B gets
+  // compared on, and a log that does not say which controller produced them is
+  // a log you cannot use a week later.
   if (motion_log && cross_n > 0) {
-    printf("# follow: rms_cross=%.2f in  max_cross=%.2f in  ticks=%d  reason=%s\n",
-           sqrt(cross_sum2 / cross_n), cross_max, cross_n, exit_reason);
+    printf("# follow: follower=%s  rms_cross=%.2f in  max_cross=%.2f in  ticks=%d  reason=%s\n",
+           followerName(chosen), sqrt(cross_sum2 / cross_n), cross_max, cross_n,
+           exit_reason);
   }
 
   // Same defensive rule as boomerang's tail: a follower that timed out or
@@ -355,7 +365,8 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
 }
 
 void followWaypoints(const Waypoint* wp, int count, int dir, double time_limit_msec,
-                     bool exit, double max_output, double exit_radius) {
+                     bool exit, double max_output, double exit_radius,
+                     Follower use) {
   Limits lim = defaultLimits();
   Trajectory& tr = build(wp, count, lim, dir);
   if (!tr.ok) {
@@ -363,7 +374,7 @@ void followWaypoints(const Waypoint* wp, int count, int dir, double time_limit_m
            tr.err ? tr.err : "unknown");
     return;
   }
-  follow(tr, time_limit_msec, exit, max_output, exit_radius);
+  follow(tr, time_limit_msec, exit, max_output, exit_radius, use);
 }
 
 }  // namespace path

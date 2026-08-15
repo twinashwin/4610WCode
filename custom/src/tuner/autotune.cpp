@@ -34,6 +34,7 @@
 #include "path/trajectory.h"
 #include "path/ramsete.h"
 #include "path/ltv.h"
+#include "path/follower.h"
 #include "tuner/autotune.h"
 #include <cmath>
 #include <cstdio>
@@ -248,6 +249,14 @@ void autotune() {
   // The per-tick CSV perturbs the very loop being scored, and over twenty-odd
   // trials its cost is not small.
   motion_log = false;
+
+  // Stand down any routine-level follower override for the duration, so that
+  // forcing path_follower below actually decides what drives. A routine
+  // override outranks path_follower (path/follower.h), so without this a stale
+  // one would quietly run Ramsete through an LTV tune -- which does not fail,
+  // it just returns nineteen identical scores and a recommendation built on
+  // them. Restored on every exit path, including the abort button.
+  path::FollowerScope follower(Follower::Default);
 
   // Tune LTV whatever the robot is currently set to follow with, and put the
   // setting back at the end. Tuning LTV tolerances while Ramsete is driving

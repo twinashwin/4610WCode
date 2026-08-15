@@ -16,7 +16,6 @@ namespace intake {
 
 // How hard Down runs the roller backwards. Full power on purpose -- this is the
 // unjam/eject button, and a crawl does not clear a stuck pin.
-static const double REVERSE_POWER_PCT = 100;
 
 // True while the driver is commanding the roller, in either direction.
 static volatile bool running = false;
@@ -35,7 +34,7 @@ void manualControl() {
       // sorter's idea of what the roller should be doing is exactly what we are
       // overriding -- deferring to intakePower() here would let it fight the
       // command mid-flip.
-      intake_motor.spin(reverse, REVERSE_POWER_PCT, pct);
+      intake_motor.spin(reverse, intake_reverse_power_pct, pct);
       running = true;
 
     } else if (alliance_button || neutral_button) {
@@ -68,16 +67,6 @@ void manualControl() {
 // asked for it. See subsystems/intake.h for the calling pattern.
 // ============================================================================
 
-// Poll interval for the load loop. Matches the 10 ms every other loop in this
-// project runs at; at 100 pct the piece moves far enough in 10 ms that a faster
-// poll would only cost CPU.
-static const int LOAD_TICK_MS = 10;
-
-// Consecutive ticks post_flip_sensor must see the piece before we believe it.
-// One reading is enough to stop the roller early on a glitch, and stopping
-// early leaves the piece short of where the next piece needs it to be.
-static const int LOAD_CONFIRM_TICKS = 2;
-
 // Set by loadUntilPiece(), cleared by the worker when the load ends. This is
 // the flag isLoading() reports, so it must stay true for the whole attempt.
 static volatile bool load_armed = false;
@@ -102,13 +91,13 @@ static volatile int load_timeout_ms = 0;
 static void loadTask() {
   while (true) {
     if (!load_armed) {
-      wait(LOAD_TICK_MS, msec);
+      wait(intake_load_tick_msec, msec);
       continue;
     }
 
     load_active = true;
     load_saw_piece = false;
-    int elapsed = 0;
+    double elapsed = 0;  // double, because the tick length is a tuning constant
     int confirm = 0;
 
     while (load_armed) {
@@ -123,7 +112,7 @@ static void loadTask() {
       intake_motor.spin(fwd, load_power, pct);
 
       if (colorsort::pieceAtFlip()) {
-        if (++confirm >= LOAD_CONFIRM_TICKS) {
+        if (++confirm >= intake_load_confirm_ticks) {
           load_saw_piece = true;
           break;
         }
@@ -131,8 +120,8 @@ static void loadTask() {
         confirm = 0;
       }
 
-      wait(LOAD_TICK_MS, msec);
-      elapsed += LOAD_TICK_MS;
+      wait(intake_load_tick_msec, msec);
+      elapsed += intake_load_tick_msec;
     }
 
     // Leave the motor alone if the driver is on it -- manualControl() is
@@ -151,7 +140,7 @@ void loadUntilPiece(double power_pct, int timeout_ms) {
   // fresh clock instead of inheriting the previous one's elapsed time.
   cancelLoad();
   while (load_active) {
-    wait(LOAD_TICK_MS, msec);
+    wait(intake_load_tick_msec, msec);
   }
 
   load_power = power_pct;
@@ -172,7 +161,7 @@ void cancelLoad() { load_armed = false; }
 
 bool waitForLoad() {
   while (load_armed) {
-    wait(LOAD_TICK_MS, msec);
+    wait(intake_load_tick_msec, msec);
   }
   return load_saw_piece;
 }

@@ -5,6 +5,11 @@ This is about **path following** — `path::follow()` and the trajectories in
 [pid-tuning.md](pid-tuning.md), and they are what `driveTo`, `turnToAngle`,
 `moveToPoint` and `boomerang` use. Nothing here changes any of those.
 
+> **Choosing between LTV and Ramsete** — what separates them, when to prefer
+> each, and how to set the follower per routine or per path — is
+> [path-followers.md](path-followers.md). This document is the deep version of
+> one of the two: what LTV is and how to tune it.
+
 Everything you edit lives in
 [custom/src/config/tuning.cpp](../custom/src/config/tuning.cpp).
 
@@ -33,6 +38,11 @@ it to `Follower::Ramsete`, rebuild, and the old `ramsete_b` / `ramsete_zeta`
 gains are live again exactly as they were. Both controllers are built, both
 work, and everything else in the loop is identical between them — which is what
 makes comparing them a fair test rather than a vibe.
+
+That line is the project-wide default. A single routine can name its own
+controller in the routine table in [autons.cpp](../custom/src/autons.cpp), and a
+single path can name one in its `follow()` call; both outrank it. See
+[path-followers.md](path-followers.md) §4.
 
 ### Why LTV is the default
 
@@ -296,7 +306,8 @@ zero or negative tolerance in `tuning.cpp`.
 
 | Want to | Do |
 | --- | --- |
-| Switch controllers | `path_follower` in `tuning.cpp` |
+| Switch controllers project-wide | `path_follower` in `tuning.cpp` |
+| Switch for one routine / one path | see [path-followers.md](path-followers.md) §4 |
 | Tune LTV properly | `Routine::TuneAutoLTV`, ~4 min, unattended |
 | Tune LTV quickly | `Routine::TuneLTV`, ~90 s, one human intervention |
 | Tune Ramsete | `Routine::TuneRamsete` |

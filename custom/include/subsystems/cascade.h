@@ -164,8 +164,8 @@ double measuredInPerRev();
 // A newer command supersedes an older one. Every move ends with stop(hold) so
 // the lift holds its height.
 
-// Move to an absolute height in inches. Clamped to [0, MAX_HEIGHT_IN] (see
-// cascade.cpp) -- the physical hard stop is a little above it, and stopping
+// Move to an absolute height in inches. Clamped to [0, cascade_max_height_in]
+// -- the physical hard stop is a little above it, and stopping
 // short keeps the PID from stalling the motors at full volts against the stop.
 //   timeLimitMsec: give up and hold after this long
 //   maxVolts:      output ceiling

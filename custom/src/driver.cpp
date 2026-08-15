@@ -28,13 +28,6 @@
 #include "subsystems/colorsort.h"
 #include "subsystems/intake.h"
 
-// Where the robot is assumed to be standing when driver control starts. Only
-// matters for the odom readout on the debug screen during a driver practice
-// run -- a real match seeds the pose in the auton instead.
-static const double DRIVER_START_X = 0;
-static const double DRIVER_START_Y = -48;
-static const double DRIVER_START_HEADING = 0;
-
 void runDriver() {
   claw::close();
   stopChassis(coast);
@@ -54,7 +47,7 @@ void runDriver() {
   // cannot race the already-running tracker. setPos uses setRotation
   // internally, which is what getInertialHeading() and odometry read --
   // setHeading() would not reset it.
-  setPos(DRIVER_START_X, DRIVER_START_Y, DRIVER_START_HEADING);
+  setPos(driver_start_x, driver_start_y, driver_start_heading);
 
   cascade::start();  // PID worker; idle until a macro commands a move
 
@@ -71,21 +64,31 @@ void runDriver() {
   thread wing_toggle = thread(macros::wingToggle);  // Left
   thread print_point = thread(macros::printPoint);  // X
 
-  // Color sorting is wired up but left off, as it was in the original code.
-  // Uncomment to run it; it drives the intake power that intake::manualControl
-  // applies while an intake button is held.
+  // Color sorting. Not a button behavior of its own -- it watches the optical
+  // sensor and drives the intake power that intake::manualControl() applies
+  // while an intake button is held, so it has to be running for R1 and Y to do
+  // anything more than spin the roller.
   //
-  // 
-  // colorsort::start();
+  // Turn colorsort_log off in config/tuning.cpp before a competition; it is on
+  // by default while the sorter is being tuned.
+  colorsort::start();
 
   // ===== Drive =====
   //
-  // Split arcade off the left stick. chassis::controlNormalized() is the
-  // alternative -- curvature-style, normalized so neither channel saturates --
-  // and would run as its own thread instead of this call:
-  //   thread drive = thread(chassis::controlNormalized);
+  // Normalized drive off the left stick: deadbanded, and scaled so forward and
+  // turn together never exceed the larger of the two sticks.
+  //
+  // This replaced chassis::arcadeTick(), which had neither. Without the
+  // deadband, stick drift commands the drive continuously; without the
+  // normalization, full forward plus full turn asks for 24 V and 0 V, the
+  // motors clamp that to 12 and 0, and the robot turns much harder than the
+  // driver asked -- but only at speed, which is the worst place to find out.
+  //
+  // arcadeTick() is still there if the driver prefers it; swap the call.
+  // chassis::controlNormalized() is the same thing as its own thread, if this
+  // loop ever needs to do something else as well.
   while (true) {
-    chassis::arcadeTick();
+    chassis::normalizedTick();
     wait(10, msec);
   }
 }

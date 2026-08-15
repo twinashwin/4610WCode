@@ -23,14 +23,11 @@
 
 namespace macros {
 
-// Poll interval for every button-watch loop.
-static const int TICK_MS = 10;
-
 // Block until `button` is released. Every macro fires on release rather than on
 // press so that holding a button does not retrigger the action.
 static void waitForRelease(const controller::button& button) {
   while (button.pressing()) {
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 
@@ -42,7 +39,7 @@ void wingToggle() {
       deployed = !deployed;
     }
     wing.set(deployed);
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 
@@ -55,7 +52,7 @@ void printPoint() {
       std::cout << "(" << x_pos << ", " << y_pos << ", " << getInertialHeading()
                 << ")\n";
     }
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 

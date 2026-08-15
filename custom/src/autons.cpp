@@ -41,9 +41,11 @@
 #include "path/trajectory.h"
 #include "path/ramsete.h"
 #include "path/ltv.h"
+#include "path/follower.h"
 #include "tuner/sysid.h"
 #include "tuner/sweep.h"
 #include "tuner/autotune.h"
+#include "tuner/pidtune.h"
 #include <cmath>
 
 namespace autons {
@@ -112,19 +114,26 @@ static void pathTest() {
 // This is the list the selector screen draws, in this order. The grid in
 // selector.cpp holds 10 cells and this table now fills all 10 -- an eleventh
 // entry will not be reachable on the screen without growing the grid there.
+//
+// The fourth column is which path follower the routine drives its trajectories
+// with. Follower::Default means "whatever `path_follower` in config/tuning.cpp
+// says", which is what every row says today and what nearly every row should
+// keep saying -- a routine that names a controller is making a claim about
+// itself, and an unexplained one is worse than none. When you do change one,
+// put the reason on the row. docs/path-followers.md is the how-to-decide.
 // ============================================================================
 
 const Entry table[] = {
-    {Routine::QualRight,    "Qual Right",   qualRight},
-    {Routine::AWP,          "AWP",          awpAuto},
-    {Routine::TopCup,       "Top Cup",      topCup},
-    {Routine::BottomCup,    "Bottom Cup",   bottomCup},
-    {Routine::OneEach,      "One Each",     oneEach},
-    {Routine::Skills,       "Skills",       skills1},
-    {Routine::TrackingTest, "Tracking",     trackingTest},
-    {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
-    {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
-    {Routine::TuneCascade,  "Tune: Lift",   tuneCascade},
+    {Routine::QualRight,    "Qual Right",   qualRight,    Follower::Default},
+    {Routine::AWP,          "AWP",          awpAuto,      Follower::Default},
+    {Routine::TopCup,       "Top Cup",      topCup,       Follower::Default},
+    {Routine::BottomCup,    "Bottom Cup",   bottomCup,    Follower::Default},
+    {Routine::OneEach,      "One Each",     oneEach,      Follower::Default},
+    {Routine::Skills,       "Skills",       skills1,      Follower::Default},
+    {Routine::TrackingTest, "Tracking",     trackingTest, Follower::Default},
+    {Routine::TuneDrive,    "Tune: Drive",  tuneDrive,    Follower::Default},
+    {Routine::TuneTurn,     "Tune: Turn",   tuneTurn,     Follower::Default},
+    {Routine::TuneCascade,  "Tune: Lift",   tuneCascade,  Follower::Default},
 };
 
 const int count = sizeof(table) / sizeof(table[0]);
@@ -133,16 +142,30 @@ void run(Routine id) {
   // The debug-only routines are dispatched here rather than added to the table,
   // so the table stays at exactly the 10 rows the selector grid can draw. See
   // the comment on these values in config/types.h.
+  //
+  // None of them gets a routine-level follower, deliberately. The tuners each
+  // force the controller they are measuring and restore it themselves, and
+  // pathTest() is the A/B harness -- it is supposed to show you whatever
+  // `path_follower` is currently set to.
   switch (id) {
-    case Routine::TuneSysId:   tuner::characterize(); return;
-    case Routine::TuneRamsete: tuner::sweepRamsete(); return;
-    case Routine::TuneLTV:     tuner::sweepLTV();     return;
-    case Routine::TuneAutoLTV: tuner::autotune();     return;
-    case Routine::PathTest:    pathTest();            return;
+    case Routine::TuneSysId:    tuner::characterize(); return;
+    case Routine::TuneRamsete:  tuner::sweepRamsete(); return;
+    case Routine::TuneLTV:      tuner::sweepLTV();     return;
+    case Routine::TuneAutoLTV:  tuner::autotune();     return;
+    case Routine::TunePidTurn:    tuner::tunePidTurn();    return;
+    case Routine::TunePidHeading: tuner::tunePidHeading(); return;
+    case Routine::TunePidDrive:   tuner::tunePidDrive();   return;
+    case Routine::TunePidCascade: tuner::tunePidCascade(); return;
+    case Routine::PathTest:     pathTest();            return;
     default: break;
   }
   for (int i = 0; i < count; i++) {
     if (table[i].id == id) {
+      // Installed for exactly as long as the routine runs. The scope object is
+      // what guarantees the next thing to drive a path does not inherit this
+      // routine's choice -- including when the routine returns early, or the
+      // field cuts the autonomous period off in the middle of it.
+      path::FollowerScope follower(table[i].follower);
       table[i].run();
       return;
     }
@@ -153,17 +176,75 @@ const char* name(Routine id) {
   // Matching names for the off-table routines, so the controller readout says
   // what is about to run instead of "?".
   switch (id) {
-    case Routine::TuneSysId:   return "Tune: SysId";
-    case Routine::TuneRamsete: return "Tune: Ramsete";
-    case Routine::TuneLTV:     return "Tune: LTV";
-    case Routine::TuneAutoLTV: return "Tune: LTV Auto";
-    case Routine::PathTest:    return "Path Test";
+    case Routine::TuneSysId:    return "Tune: SysId";
+    case Routine::TuneRamsete:  return "Tune: Ramsete";
+    case Routine::TuneLTV:      return "Tune: LTV";
+    case Routine::TuneAutoLTV:  return "Tune: LTV Auto";
+    case Routine::TunePidTurn:    return "Tune: Turn PID";
+    case Routine::TunePidHeading: return "Tune: Heading PID";
+    case Routine::TunePidDrive:   return "Tune: Drive PID";
+    case Routine::TunePidCascade: return "Tune: Lift PID";
+    case Routine::PathTest:     return "Path Test";
     default: break;
   }
   for (int i = 0; i < count; i++) {
     if (table[i].id == id) return table[i].name;
   }
   return "?";
+}
+
+// ============================================================================
+// Shared opening
+// ============================================================================
+
+/*
+ * startFromBackWall
+ * The opening topCup, bottomCup and oneEach all share, verbatim: seed the pose,
+ * snap it off the back wall, slam into the wall twice to square up, then drive
+ * onto the first goal and open the claw on it.
+ *
+ * The three differed only in their starting Y and heading, which are the
+ * arguments. awpAuto deliberately does NOT use this -- it seeds off the FRONT
+ * sensor, slams in the opposite direction, and runs the intake through the
+ * opening, so folding it in here would mean four flags and a helper that does
+ * nothing recognisable.
+ *
+ * - label: what the motion log calls this run
+ * - start_y, start_heading: the pose to seed, x is always 60
+ */
+static void startFromBackWall(const char* label, double start_y,
+                              double start_heading) {
+  telemetry::startMotionRun(label);
+
+  setPos(60, start_y, start_heading);
+
+  resetPositionBack();
+  correct_angle = start_heading;
+  telemetry::motionMark("seeded off the back wall");
+  cascade::moveTo(2, 5000);
+
+  // Square up on the wall. Two slams, not one: the first takes out most of the
+  // angle and the second confirms it, and a routine that starts crooked loses
+  // far more time later than the 1.8 s this costs.
+  telemetry::motionMark("wall slams");
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  driveTo(4, 500, false);
+  driveTo(-15, 400, true, 12);
+  cascade::moveTo(-2, 5000);
+
+  telemetry::motionMark("to the first goal");
+  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
+  // its rear meets the goal about 12 inches out and it stops there -- and that
+  // is the point: driving into the goal is how the claw ends up on it. A target
+  // at the contact point instead leaves the robot parked a foot short, which
+  // arrives beautifully and scores nothing.
+  moveToPoint(46, 21, -1, 1500, false, 8);
+  driveTo(-1, 1500, true, 4);
+  claw::down();
+  wait(750, msec);
+  claw::open();
+  wait(500, msec);
 }
 
 // ============================================================================
@@ -224,10 +305,11 @@ void qualRight() {
 
 /*
  * awpAuto
- * Autonomous win point. Starts at (12, 60) facing 270, backed up against the
- * wall so the pose can be snapped off it.
+ * Autonomous win point. Starts at (60, 4) facing 90, backed against the wall so
+ * the pose can be snapped off it.
  *
- * Short by design: raise the lift, nudge forward, then back off to touch.
+ * Deliberately does NOT use startFromBackWall(): it seeds off the FRONT sensor,
+ * slams the opposite way, and runs the intake through the opening.
  */
 void awpAuto() {
   // Motion log run banner. No-op unless motion_log is true in config/tuning.cpp
@@ -304,101 +386,17 @@ void awpAuto() {
 //resetPositionLeft();
 telemetry::printPos();
 
-// turnToAngle(210, 1000);
-// intake_motor.spin(fwd, 12, volt);
-// moveToPoint(31, -20, 1, 1000);
-// intake::loadUntilPiece();
-// // moveToPoint(43, -12, -1, 1000, false, 12);
-// // moveToPoint(64, -16, -1, 1250);
-// boomerang(64, -22, -1, 310, 0.6, 2000, false);
-// swing(270, left, -1, 1000);
-// driveTo(-1, 1000);
-// claw::close();
-// wait(500, msec);
-// claw::up();
-// intake_motor.spin(fwd, 12, volt);
-// cascade::moveTo(12, 1000);
-// swing(340, left, 1, 1000, false, 12);
-// driveTo(10, 1000, false, 12);
-// claw::down();
-// boomerang(48, -20, -1, 0, 0.4, 1000);
-// cascade::moveTo(0, 1000);
-
-// claw::open();
-// intake_motor.spin(fwd, 12, volt);
-
-// // driveTo(57, 3500, true, 12);
-// // swing(270, right, -1, 1000);
-// // driveTo(-6, 1000, true, 12);
-// //   claw::close();
-// //  wait(500, msec);
-// //  claw::up();
-// //  cascade::moveTo(12, 1000);
-// //  moveToPoint(52, -26, -1, 1000, true, 12);
-// //  cascade::dropToPin();
-
-
-//   telemetry::motionMark("end of run");
-//  swing(210, right, -1, 1000);
-
-
-// //  cascade::dropToPin();
-//   //driveTo(-10, 750);
-//   claw::down();
-//   claw::open();
-
-//   swing(270, right, -1, 750);
-//   turnToAngle(320, 1000);
-//   swing(230, right, 1, 1000);
-//   driveTo(-4, 750);
-//   swing(270, right, -1, 500);
-//   driveTo(-3, 500);
-//   claw::close();
-//   wing.set(false);
-
-//   // second goal
-//  // cascade::moveTo(9, 1000);
-//   turnToAngle(200, 1000);
-//   moveToPoint(50, 5, 1, 1000);
-//   moveToPoint(48, 17, -1, 1000);
-// //  cascade::dropToPin();
-//   claw::open();
+// (The rest of this routine -- a second-goal sequence and several earlier
+// attempts -- is in docs/auton-archive.md.)
 }
 /*
  * topCup
- * Top cup auton. Same start as awpAuto -- (60, 4) facing 270, backed against
- * the wall -- through the first goal and the corner, then stops.
+ * Top cup auton. Starts at (60, -4) facing 90, backed against the wall. Shares
+ * startFromBackWall()'s opening with bottomCup and oneEach, then works the goal
+ * into the corner and goes back out for a second one.
  */
 void topCup() {
-  telemetry::startMotionRun("topCup");
-
-  setPos(60, -4, 90);
-
-  resetPositionBack();
-  correct_angle = 90;
-  telemetry::motionMark("seeded off the back wall");
- cascade::moveTo(2, 5000);
-
-  telemetry::motionMark("wall slams");
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
- cascade::moveTo(-2, 5000);
- //intake_motor.spin(fwd, 12, volt);
-
-  telemetry::motionMark("to the first goal");
-  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
-  // its rear meets the goal about 12 inches out and it stops there -- and that
-  // is the point: driving into the goal is how the claw ends up on it. A target
-  // at the contact point instead leaves the robot parked a foot short, which
-  // arrives beautifully and scores nothing.
-  moveToPoint(46, 21, -1, 1500, false, 8);
-  driveTo(-1, 1500, true, 4);
- claw::down();
- wait(750, msec);
-  claw::open();
-  wait(500, msec);
+  startFromBackWall("topCup", -4, 90);
 
    telemetry::motionMark("turn and clear");
    swing(180, right, 1, 1000, false);
@@ -447,39 +445,12 @@ driveTo(-7, 1000, false, 6);
 
 /*
  * bottomCup
- * Bottom cup auton. Same start as awpAuto -- (60, 4) facing 270, backed against
- * the wall -- through the first goal and the corner, then stops.
+ * Bottom cup auton. Starts at (60, 4) facing 270, backed against the wall.
+ * Same opening as topCup (see startFromBackWall), through the first goal and
+ * the corner, then stops.
  */
 void bottomCup() {
-  telemetry::startMotionRun("bottomCup");
-
-  setPos(60, 4, 270);
-
-  resetPositionBack();
-  correct_angle = 270;
-  telemetry::motionMark("seeded off the back wall");
- cascade::moveTo(2, 5000);
-
-  telemetry::motionMark("wall slams");
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
- cascade::moveTo(-2, 5000);
- //intake_motor.spin(fwd, 12, volt);
-
-  telemetry::motionMark("to the first goal");
-  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
-  // its rear meets the goal about 12 inches out and it stops there -- and that
-  // is the point: driving into the goal is how the claw ends up on it. A target
-  // at the contact point instead leaves the robot parked a foot short, which
-  // arrives beautifully and scores nothing.
-  moveToPoint(46, 21, -1, 1500, false, 8);
-  driveTo(-1, 1500, true, 4);
- claw::down();
- wait(750, msec);
-  claw::open();
-  wait(500, msec);
+  startFromBackWall("bottomCup", 4, 270);
 
    telemetry::motionMark("turn and clear");
    swing(180, right, 1, 1000, false);
@@ -514,39 +485,11 @@ driveTo(-7, 1000, false, 6);
 }
 /*
  * oneEach
- * One goal on each cup. Same start as awpAuto -- (60, 4) facing 270, backed
- * against the wall -- through the wall slams and onto the first goal.
+ * One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
+ * Same opening as topCup (see startFromBackWall), then crosses for the second.
  */
 void oneEach() {
-  telemetry::startMotionRun("oneEach");
-
-  setPos(60, 4, 270);
-
-  resetPositionBack();
-  correct_angle = 270;
-  telemetry::motionMark("seeded off the back wall");
- cascade::moveTo(2, 5000);
-
-  telemetry::motionMark("wall slams");
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
-  driveTo(4, 500, false);
-  driveTo(-15, 400, true, 12);
- cascade::moveTo(-2, 5000);
- //intake_motor.spin(fwd, 12, volt);
-
-  telemetry::motionMark("to the first goal");
-  // Target the goal itself, deliberately. The robot cannot reach (46, 21) --
-  // its rear meets the goal about 12 inches out and it stops there -- and that
-  // is the point: driving into the goal is how the claw ends up on it. A target
-  // at the contact point instead leaves the robot parked a foot short, which
-  // arrives beautifully and scores nothing.
-  moveToPoint(46, 21, -1, 1500, false, 8);
-  driveTo(-1, 1500, true, 4);
- claw::down();
- wait(750, msec);
-  claw::open();
-  wait(500, msec);
+  startFromBackWall("oneEach", 4, 270);
   driveTo(12, 1000, false, 12);
   turnToAngle(110, 1000);
   moveToPoint(31, 15, -1, 2000, true, 4);
@@ -562,44 +505,11 @@ void oneEach() {
 
 /*
  * skills1
- * Programming skills run.
- *
- * The body below is commented out and was left that way in the original code.
- * It is kept here rather than deleted so the route is not lost. The device and
- * cascade calls inside it have been renamed along with everything else, so it
- * will still compile if you uncomment it.
+ * Programming skills run. Starts at (60, 4) facing 90, seeded off the front
+ * sensor -- the same opening as awpAuto -- then match-loads and cycles.
  */
 void skills1() {
-  //     setPos(-4, -60, 0);
-  //     telemetry::printPos();
-  //     cascade::moveTo(6.5, 1000);
-  //     driveTo(3.5, 500, true, 12);
-  //     wing.set(true);
-  //     wait(1000, msec);
-  //     swing(305, left, -1, 250, true, 12);
-  //     swing(0, left, 1, 500, true, 12);
-  //     swing(315, left, -1, 250, true, 12);
-  //     resetPositionBack();
-  //     telemetry::printPos();
-  //     boomerang(0, -48, 1, 45, .4, 2000, false);
-  //     moveToPoint(-21, -48, -1, 2000, true, 12);
-  //     // driveTo(-20, 1000, true, 10);
-  //     cascade::moveTo(3, 1000);
-  //     while (cascade::isPidActive()) wait(10, msec);
-  //     claw::open();
-  //     // 22, 38
-  //     //
-  //     boomerang(0, -48, 1, 65, .4, 2500, true);
-  //     telemetry::printPos();
-  //     cascade::moveTo(0, 1000);
-  //     driveTo(-30, 1000, true, 8);
-  //     swing(0, left, 1, 500, true, 12);
-  //     claw::close();
-  //     // swing(315, right, 1, 500, true, 12);
-  //     turnToAngle(315, 500);
-  //     boomerang(-44, -44, 1, 90, .3, 3000);
-  //     driveTo(-24, 1000);
-  //     stopChassis(coast);
+  // (An earlier route for this slot is in docs/auton-archive.md.)
     setPos(60, 4, 90);
 
     resetPositionFront();
@@ -735,9 +645,16 @@ cascade::moveTo(15, 1000);
 // ============================================================================
 
 void trackingTest() {
-  x_pos = 0;
-  y_pos = 48;
-  inertial_sensor.setHeading(0, deg);
+  // setPos(), not a direct write: the odom thread is already running, and
+  // assigning x_pos/y_pos underneath it races its own integration. setPos hands
+  // the request to the tracker, which applies it and re-seeds its prev_* state
+  // in one iteration.
+  //
+  // It also uses setRotation() internally. setHeading() -- which this used to
+  // call -- moves a DIFFERENT accumulator to the one getInertialHeading() and
+  // all of odometry read, so the heading here never actually zeroed. See the
+  // same note in calibratePID() below.
+  setPos(0, 48, 0);
   while (true) {
     telemetry::printPos();
     wait(3, sec);
@@ -750,10 +667,10 @@ void calibratePID(int mode) {
   //
   // Use setRotation, not setHeading: getInertialHeading() (and the odom / turn
   // code) read inertial_sensor.rotation(), a separate accumulator that
-  // setHeading() does not touch.
-  x_pos = 0;
-  y_pos = 0;
-  inertial_sensor.setRotation(0, degrees);
+  // setHeading() does not touch. setPos() does exactly that internally, and
+  // routes the pose change through the running odom thread rather than writing
+  // x_pos/y_pos out from under it.
+  setPos(0, 0, 0);
   resetChassis();  // zero drive encoders so the readouts reflect only this move
 
   if (mode == 1) {
@@ -826,6 +743,18 @@ void calibratePID(int mode) {
 void runAutonomous() {
   chassis::startTracking();  // no-op if pre-auton already started it
   cascade::start();             // no-op until a move is commanded
+
+  // Hold heading between movements. correctHeading() self-gates on is_turning,
+  // so it only ever commands the chassis while no motion function owns it, and
+  // it returns (ending the thread) as soon as heading_correction goes false --
+  // which runDriver() does.
+  //
+  // Started HERE rather than in pre-auton on purpose: the robot sits on the
+  // field long before a match, and a heading hold running through setup would
+  // fight whoever is placing it.
+  if (heading_correction) {
+    static thread heading_hold = thread(correctHeading);
+  }
 
   double auton_start = Brain.timer(msec);
   autons::run(selector::routine());

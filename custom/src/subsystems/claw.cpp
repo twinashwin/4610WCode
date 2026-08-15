@@ -13,9 +13,6 @@
 
 namespace claw {
 
-// Poll interval for both button-watch loops.
-static const int TICK_MS = 10;
-
 // claw_piston:   true = open, false = closed  (see config/devices.h).
 // claw_position: true = up,   false = down.
 //
@@ -41,21 +38,28 @@ void close() {
   claw_piston.set(false);
 }
 
+// NOTE ON POLARITY: these must agree with positionControl() below, which writes
+// claw_position.set(claw_raised) every tick. They used to be inverted relative
+// to it -- up() drove the piston false while the button thread drove it true for
+// the same state -- so a claw::up() call in an auton was silently undone the
+// moment the driver thread ran, and pre-auton's claw::down() left the piston in
+// the opposite state to the one claw_raised recorded. The convention here is the
+// one documented in config/devices.h: true = up, false = down.
 void up() {
   claw_raised = true;
-  claw_position.set(false);
+  claw_position.set(true);
 }
 
 void down() {
   claw_raised = false;
-  claw_position.set(true);
+  claw_position.set(false);
 }
 
 // Block until `button` is released. Both loops toggle on release rather than on
 // press, or a held button would flip its piston back and forth every 10 ms.
 static void waitForRelease(const controller::button& button) {
   while (button.pressing()) {
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 
@@ -67,7 +71,7 @@ void grabControl() {
     }
 
     claw_piston.set(claw_open);
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 
@@ -81,7 +85,7 @@ void positionControl() {
     }
 
     claw_position.set(claw_raised);
-    wait(TICK_MS, msec);
+    wait(button_poll_msec, msec);
   }
 }
 

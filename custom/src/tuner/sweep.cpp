@@ -26,6 +26,7 @@
 #include "path/trajectory.h"
 #include "path/ramsete.h"
 #include "path/ltv.h"
+#include "path/follower.h"
 #include "tuner/sweep.h"
 #include "tuner/autotune.h"
 #include <cmath>
@@ -77,7 +78,10 @@ void sweepRamsete() {
   motion_log = false;
 
   // Sweeping Ramsete's gains while LTV is doing the driving would score the
-  // same number seven times.
+  // same number seven times. A routine-level override outranks path_follower
+  // (path/follower.h), so stand one down for the duration before forcing it --
+  // the scope object puts it back on every exit path, abort included.
+  path::FollowerScope follower(Follower::Default);
   path_follower = Follower::Ramsete;
 
   printf("\n# ============ RAMSETE SWEEP ============\n");
@@ -173,6 +177,10 @@ void sweepLTV() {
   Follower saved_follower = path_follower;
   double saved_qy = ltv_q_y, saved_qth = ltv_q_theta;
   motion_log = false;
+
+  // Same reason as sweepRamsete(): the forced controller only takes effect if
+  // no routine-level override is sitting above it. See path/follower.h.
+  path::FollowerScope follower(Follower::Default);
   path_follower = Follower::LTV;
 
   printf("\n# ============== LTV SWEEP ==============\n");

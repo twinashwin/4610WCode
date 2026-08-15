@@ -1,3 +1,6 @@
+#ifndef __MOTOR_CONTROL_H__
+#define __MOTOR_CONTROL_H__
+
 #include <string>
 #include <cmath>
 
@@ -5,7 +8,6 @@
 extern bool is_turning;
 
 extern double x_pos, y_pos;
-extern int odom_ticks; // TEMP DIAGNOSTIC
 extern double correct_angle;
 
 // Filtered chassis velocity, produced by whichever track* odom loop is running.
@@ -56,7 +58,7 @@ void trackNoOdomWheel();
 void trackXYOdomWheel();
 void trackXOdomWheel();
 void trackYOdomWheel();
-void turnToPoint(double x, double y, int dir, double time_limit_msec);
+void turnToPoint(double x, double y, int dir, double time_limit_msec, double max_output = 12);
 void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double exit_radius = 0);
 void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double slow_dist = 0, double slow_output = 4, double exit_radius = 0);
 
@@ -91,8 +93,10 @@ bool stallCheck(double left_v, double right_v);
 // inches: X + = right, Y + = toward the front. sensor_angle_offset is which way
 // it points relative to the robot's front (0 = front, 90 = right, 180 = back,
 // 270 = left).
-bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, double sensor_angle_offset, double field_half_size);
+bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, double sensor_angle_offset, double half_field_in);
 bool resetPositionFront();
 bool resetPositionBack();
 bool resetPositionLeft();
 bool resetPositionRight();
+
+#endif // __MOTOR_CONTROL_H__

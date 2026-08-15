@@ -77,13 +77,24 @@ static void debugScreenTask() {
     // this settles on into config/tuning.cpp.
     Brain.Screen.printAt(250, 210, "in/rev:%.3f", cascade::measuredInPerRev());
 
-    // Color sort: what it is keeping, and what it sees right now.
+    // Color sort. Four lines on 25 px spacing rather than the 30 px the rest of
+    // the screen uses -- 30 px would put the fourth line off the bottom of the
+    // 240 px screen, and both columns above are full.
+    //
+    // "Pin" is the last pin the sorter managed to IDENTIFY, with the initial of
+    // the end that arrived first after it. It holds its value between pins on
+    // purpose. Holding a stale value while pins are visibly crossing means the
+    // reads are coming back Unknown -- go to the console trace and look for
+    // CUT SHORT or MULTI-BAND.
     Brain.Screen.printAt(20, 150, false, "Keep:  %s",
                          colorsort::name(colorsort::expected()));
-    Brain.Screen.printAt(20, 180, false, "Sees:  %-6s hue %.0f",
+    Brain.Screen.printAt(20, 175, false, "Sees:  %-6s hue %.0f",
                          colorsort::name(colorsort::detectedColor()),
                          colorsort::hue());
-    Brain.Screen.printAt(20, 210, "Intake: %.0f%%", colorsort::intakePower());
+    Brain.Screen.printAt(20, 200, false, "Pin:%-13s %c",
+                         colorsort::name(colorsort::lastPin()),
+                         colorsort::name(colorsort::lastLead())[0]);
+    Brain.Screen.printAt(20, 225, "Intake: %.0f%%", colorsort::intakePower());
 
     wait(50, msec);
   }
@@ -255,7 +266,7 @@ void watchCascadeMove(const char* label) {
 // did it stop there" -- a summary line measuring where the robot ended up
 // relative to where it was told to go.
 //
-// The motion functions in src/motor-control.cpp call motionBegin/Tick/End.
+// The motion functions in custom/src/motion/ call motionBegin/Tick/End.
 // Everything here is a no-op unless `motion_log` is true in config/tuning.cpp.
 //
 // READING THE SUMMARY. The miss is split into two numbers in the robot's own
@@ -307,6 +318,28 @@ static int motion_seq = 0;
 static double motion_prev_t = 0, motion_prev_x = 0, motion_prev_y = 0,
               motion_prev_h = 0;
 
+// ----- Scoring state -----
+//
+// Separate from `motion_active`, which gates the CSV. These run whenever a move
+// runs, so a tuner can score with the log off -- which it must, because the
+// per-tick printf is enough loop time to move the very derivative term being
+// scored.
+static MoveStats move_stats = {0, 0, 0, 0, -1, 0, 0, 0, 0, "never run", false};
+static bool stats_active = false;
+// Its own clock, because motion_start is only set when the CSV is on.
+static double stats_start = 0;
+static double stats_prev_t = 0;
+static double stats_settle_band = 0.5;
+static double stats_settle_since = -1;   // when |err| last entered the band
+static bool stats_in_band = false;
+// Sign of the error at the start of the move, so "past the target" is defined
+// relative to the direction it was actually going. 0 until the first tick.
+static int stats_err_sign = 0;
+
+const MoveStats& lastMove() { return move_stats; }
+
+void setSettleBand(double band) { stats_settle_band = band; }
+
 void startMotionRun(const char* name) {
   if (!motion_log) return;
   motion_seq = 0;  // move numbers restart per run, so two runs line up
@@ -344,6 +377,26 @@ void motionMark(const char* label) {
 void motionBegin(const char* kind, double tx, double ty, double ta,
                  bool point_target, int dir, double max_output,
                  double time_limit_msec) {
+  // Scoring first, and NOT gated on motion_log -- see the MoveStats note in
+  // telemetry.h. Everything below the guard is the CSV.
+  move_stats.itae = 0;
+  move_stats.iae = 0;
+  move_stats.itae_heading = 0;
+  move_stats.peak_overshoot = 0;
+  move_stats.settle_msec = -1;
+  move_stats.final_err = 0;
+  move_stats.final_err_heading = 0;
+  move_stats.elapsed_msec = 0;
+  move_stats.ticks = 0;
+  move_stats.reason = "running";
+  move_stats.valid = false;
+  stats_active = true;
+  stats_start = Brain.timer(msec);
+  stats_prev_t = stats_start;
+  stats_settle_since = -1;
+  stats_in_band = false;
+  stats_err_sign = 0;
+
   if (!motion_log) return;
   motion_active = true;
   motion_kind = kind;
@@ -378,6 +431,56 @@ void motionBegin(const char* kind, double tx, double ty, double ta,
 
 void motionTick(double err, double out, double head_target, double hout,
                 double left_v, double right_v) {
+  // ---- Scoring: every tick, log or no log --------------------------------
+  if (stats_active) {
+    double now_s = Brain.timer(msec);
+    double dt = (now_s - stats_prev_t) / 1000.0;
+    stats_prev_t = now_s;
+    // Guard the same way updateVelocity() does: a dt of zero means the brain
+    // clock has not ticked, and a huge one means this is the first sample.
+    if (dt > 0 && dt < 0.5) {
+      double t = (now_s - stats_start) / 1000.0;
+      double abs_err = fabs(err);
+      move_stats.itae += t * abs_err * dt;
+      move_stats.iae += abs_err * dt;
+      // The steering channel, scored separately. head_target is what the
+      // heading PID is aiming at; the live heading is what it got.
+      move_stats.itae_heading +=
+          t * fabs(head_target - getInertialHeading()) * dt;
+    }
+    // Overshoot is error that changed SIGN -- the robot went past the target.
+    //
+    // Which sign counts as "past" depends on which way the move was going, so
+    // it is taken from the FIRST tick's error rather than assumed positive. A
+    // turnToAngle() to a heading BELOW the current one reports a negative error
+    // that rises to zero; measuring overshoot as "err went negative" would then
+    // report the whole approach as overshoot and record the initial error as
+    // the peak.
+    if (stats_err_sign == 0 && fabs(err) > 1e-9) {
+      stats_err_sign = (err > 0) ? 1 : -1;
+    }
+    double past = -err * stats_err_sign;  // > 0 once the error has flipped
+    if (past > move_stats.peak_overshoot) move_stats.peak_overshoot = past;
+
+    // Settle time: the first moment |err| entered the band and never left it
+    // again. Tracked as "when the current unbroken stay began", so a config
+    // that dips into the band and bounces back out does not get credit for the
+    // dip.
+    if (fabs(err) <= stats_settle_band) {
+      if (!stats_in_band) {
+        stats_in_band = true;
+        stats_settle_since = Brain.timer(msec);
+      }
+    } else {
+      stats_in_band = false;
+      stats_settle_since = -1;
+    }
+    move_stats.final_err = fabs(err);
+    move_stats.final_err_heading = fabs(head_target - getInertialHeading());
+    move_stats.ticks++;
+  }
+
+  // ---- The CSV: throttled, and only when asked ---------------------------
   if (!motion_log || !motion_active) return;
   // Every fifth call, i.e. 20 lines a second out of a 100 Hz control loop.
   // Printing on every tick costs enough loop time to move the derivative term,
@@ -403,6 +506,22 @@ void motionTick(double err, double out, double head_target, double hout,
 }
 
 void motionEnd(const char* reason, bool exit) {
+  // Close the scoring record first, before the 150 ms settle wait below -- that
+  // wait belongs to the CSV's final-pose reading, and charging it to the move's
+  // elapsed time would make every logged move look slower than it was.
+  if (stats_active) {
+    stats_active = false;
+    move_stats.elapsed_msec = Brain.timer(msec) - stats_start;
+    move_stats.reason = reason;
+    // Settled only if the error was still inside the band when the move ended.
+    // stats_settle_since holds when the current unbroken stay began.
+    move_stats.settle_msec =
+        (stats_in_band && stats_settle_since >= 0)
+            ? stats_settle_since - stats_start
+            : -1;
+    move_stats.valid = (move_stats.ticks > 0);
+  }
+
   if (!motion_log || !motion_active) return;
   motion_active = false;
   double elapsed = Brain.timer(msec) - motion_start;

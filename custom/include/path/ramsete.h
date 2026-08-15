@@ -15,6 +15,7 @@
 #ifndef __PATH_RAMSETE_H__
 #define __PATH_RAMSETE_H__
 
+#include "config/types.h"
 #include "path/trajectory.h"
 
 namespace path {
@@ -36,8 +37,14 @@ Command ramsete(double px, double py, double ptheta,   // measured pose, math fr
 
 // Follows an already-built trajectory. BLOCKING, ~100 Hz.
 //
-// Which pose controller it uses is `path_follower` in config/tuning.cpp --
-// Ramsete or LTV. Everything else about the loop is shared between them.
+// `use` names the pose controller for THIS path only. The default is to name
+// nothing: Follower::Default means "whatever this routine asked for, and
+// failing that whatever `path_follower` in config/tuning.cpp says". Pass a real
+// controller when one path in a routine wants the other one -- path/follower.h
+// has the full rule, docs/path-followers.md has the reasons to.
+//
+// Everything else about the loop is shared between the two, which is what makes
+// A/B-ing them a fair comparison rather than a vibe.
 //
 // exit_radius is strongly recommended here rather than optional: a trajectory
 // necessarily ends at low speed, and BOTH controllers lose their authority as
@@ -45,7 +52,8 @@ Command ramsete(double px, double py, double ptheta,   // measured pose, math fr
 // track worst. Pair follow(tr, ..., 3) with a short moveToPoint()/boomerang()
 // for the final settle.
 void follow(const Trajectory& tr, double time_limit_msec, bool exit = true,
-            double max_output = 12, double exit_radius = 0);
+            double max_output = 12, double exit_radius = 0,
+            Follower use = Follower::Default);
 
 // How the last follow() went. Filled in on every call, including aborted ones.
 // The cross-track figures are GEOMETRIC distance from the path, not error
@@ -59,12 +67,16 @@ struct FollowStats {
   double elapsed_s;
   int ticks;
   const char* reason;    // which exit fired
+  Follower follower;     // which controller ACTUALLY drove it -- resolved from
+                         // the three levels, and already accounting for the
+                         // fallback to Ramsete when the LTV table will not build
 };
 const FollowStats& lastFollow();
 
 // Convenience: build from waypoints with defaultLimits() and follow the result.
 void followWaypoints(const Waypoint* wp, int count, int dir, double time_limit_msec,
-                     bool exit = true, double max_output = 12, double exit_radius = 0);
+                     bool exit = true, double max_output = 12, double exit_radius = 0,
+                     Follower use = Follower::Default);
 
 }  // namespace path
 

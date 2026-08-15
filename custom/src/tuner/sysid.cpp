@@ -196,8 +196,9 @@ static bool ringCentral(double& v_mid, double& a_mid) {
 // collapses to V = kS + kV*v, so a bin centroid means something. Both signs are
 // folded together via fabs, which is legitimate because the model is odd in v.
 
+// NOT in config/tuning.cpp: this dimensions the static arrays below, so it has
+// to be a compile-time constant. The bin WIDTH is sysid_band_width_in_s.
 static const int NBAND = 7;
-static const double BAND_W = 10.0;   // in/s per bin
 static double band_sv[NBAND], band_sV[NBAND];
 static int band_n[NBAND];
 
@@ -206,7 +207,7 @@ static void bandReset() {
 }
 
 static void bandAdd(double v, double volts) {
-  int i = (int)(fabs(v) / BAND_W);
+  int i = (int)(fabs(v) / sysid_band_width_in_s);
   if (i < 0) i = 0;
   if (i >= NBAND) i = NBAND - 1;
   band_sv[i] += fabs(v);

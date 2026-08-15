@@ -81,16 +81,18 @@ namespace path {
 // The table
 // ============================================================================
 //
-// Rows are evenly spaced in |v| from V_MIN to the top speed the profile can
+// Rows are evenly spaced in |v| from ltv_table_v_min to the top speed the profile can
 // ask for -- at the current path_max_vel that is about an inch per second
 // apart. k2 and k3 are smooth and nearly flat in v over that spacing, so
 // linear interpolation between rows is well below anything the robot can feel.
 
+// NOT in config/tuning.cpp, unlike every other number here: this dimensions a
+// static array, so it has to be a compile-time constant. The tunable that goes
+// with it -- the speed the table starts at -- is ltv_table_v_min.
 static const int ROWS = 41;
 
-// in/s. The floor of the table, and it cannot be zero -- see the degeneracy
-// note by gainsAt() below.
-static const double V_MIN = 2.0;
+// The floor of the table is ltv_table_v_min (config/tuning.cpp). It cannot be
+// zero -- see the degeneracy note by gainsAt() below.
 
 struct Row {
   double v, k2, k3;
@@ -113,7 +115,7 @@ static double built_rv = -1, built_rw = -1, built_dt = -1, built_vmax = -1;
 // the last row is a worse answer than having a row there.
 static double tableVMax() {
   double top = path_max_vel * 1.15;
-  if (top < V_MIN + 10.0) top = V_MIN + 10.0;
+  if (top < ltv_table_v_min + 10.0) top = ltv_table_v_min + 10.0;
   return top;
 }
 
@@ -152,7 +154,6 @@ static double solveBlock1(double q, double r, double dt) {
 // Returns false if it did not converge or went non-finite -- and the caller
 // MUST honour that, because the alternative is steering on a NaN.
 
-static const int MAX_ITER = 5000;
 
 static bool solveBlock2(double v, double qy, double qth, double rw, double dt,
                         double p_io[3], double* k2, double* k3) {
@@ -167,7 +168,7 @@ static bool solveBlock2(double v, double qy, double qth, double rw, double dt,
   double p0 = p_io[0], p1 = p_io[1], p2 = p_io[2];
 
   bool converged = false;
-  for (int i = 0; i < MAX_ITER && !converged; i++) {
+  for (int i = 0; i < ltv_solve_max_iter && !converged; i++) {
     // P*B (2x1), then the scalar B'PB and the row vector B'PA.
     double pb0 = p0 * b0 + p1 * b1;
     double pb1 = p1 * b0 + p2 * b1;
@@ -199,7 +200,7 @@ static bool solveBlock2(double v, double qy, double qth, double rw, double dt,
     }
     if (d <= 1e-13 * scale) converged = true;
   }
-  if (!converged) { table_err = "block 2: Riccati iteration hit MAX_ITER"; return false; }
+  if (!converged) { table_err = "block 2: Riccati iteration hit ltv_solve_max_iter"; return false; }
 
   double pb0 = p0 * b0 + p1 * b1;
   double pb1 = p1 * b0 + p2 * b1;
@@ -248,7 +249,7 @@ bool ltvBuildTable() {
   // Sweep upward so each row warm-starts from the one below it.
   double p[3] = { 1.0 / (ltv_q_y * ltv_q_y), 0.0, 1.0 / (ltv_q_theta * ltv_q_theta) };
   for (int i = 0; i < ROWS; i++) {
-    double v = V_MIN + (vmax - V_MIN) * ((double)i / (double)(ROWS - 1));
+    double v = ltv_table_v_min + (vmax - ltv_table_v_min) * ((double)i / (double)(ROWS - 1));
     double k2, k3;
     if (!solveBlock2(v, ltv_q_y, ltv_q_theta, ltv_r_w, ltv_dt, p, &k2, &k3)) {
       printf("# ltvBuildTable(): FAILED at v = %.2f in/s -- %s\n", v, table_err);
@@ -290,9 +291,9 @@ double ltvBuildMsec() { return build_msec; }
 // is not moving cannot drive sideways, which is a fact about differential
 // drives and not a shortcoming of the solver. Formally the DARE stops having a
 // stabilizing solution there, and value iteration diverges rather than
-// returning something wrong, which is why the table starts at V_MIN.
+// returning something wrong, which is why the table starts at ltv_table_v_min.
 //
-// Below V_MIN we hold the first row's k1/k3 and fade k2 out linearly with |v|.
+// Below ltv_table_v_min we hold the first row's k1/k3 and fade k2 out linearly with |v|.
 // The fade is the honest extrapolation -- the true k2 does go to zero with v --
 // and it also stops a stale lateral gain from sitting there commanding a turn
 // while the robot is stopped.
@@ -308,9 +309,9 @@ LtvGains ltvGainsAt(double v) {
   double av = fabs(v);
   double sign = (v < 0) ? -1.0 : 1.0;
 
-  if (av <= V_MIN) {
+  if (av <= ltv_table_v_min) {
     g.k1 = table_k1;
-    g.k2 = table_rows[0].k2 * (av / V_MIN) * sign;
+    g.k2 = table_rows[0].k2 * (av / ltv_table_v_min) * sign;
     g.k3 = table_rows[0].k3;
     return g;
   }
@@ -323,8 +324,8 @@ LtvGains ltvGainsAt(double v) {
     return g;
   }
 
-  double step = (vmax - V_MIN) / (double)(ROWS - 1);
-  int i = (int)((av - V_MIN) / step);
+  double step = (vmax - ltv_table_v_min) / (double)(ROWS - 1);
+  int i = (int)((av - ltv_table_v_min) / step);
   if (i < 0) i = 0;
   if (i > ROWS - 2) i = ROWS - 2;
   double f = (av - table_rows[i].v) / step;
