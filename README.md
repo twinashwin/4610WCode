@@ -139,7 +139,9 @@ custom/
       devices.h              every device — the port map
       tuning.h               every tunable number
       types.h                shared enums (Alliance, Routine, PieceColor)
-    motion/internal.h        motion library internals (not for outside use)
+    motion/
+      internal.h             motion library internals (not for outside use)
+      mcl.h                  Monte Carlo Localization — enable/seed API
     subsystems/
       cascade.h              the lift
       intake.h               the intake roller
@@ -163,7 +165,9 @@ custom/
       curve.cpp                curveCircle
       point.cpp                moveToPoint, boomerang
       stall.cpp                the stall watchdog
+      field-model.cpp          the four-wall ray-cast + sensor table, shared below
       wall-reset.cpp           resetPosition* — snapping the pose off a wall
+      mcl.cpp                  the particle filter — continuous pose correction
 ```
 
 Every file opens with a header block explaining what it owns and anything you need to know before editing it. **Read the header before changing a file** — several of them document non-obvious hardware behavior that will bite you otherwise.
@@ -192,6 +196,8 @@ driveTo(3, 500, false);     // false = don't settle, chain into the next move
 Field coordinates are inches from field center, +Y toward the far side, +X to the right. Headings are degrees, 0 = facing +Y, increasing clockwise.
 
 The `resetPosition*()` snaps do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
+
+**Skills runs additionally get MCL** — a particle filter that fuses all four wall sensors into the pose continuously instead of once per call, correcting both axes rather than one. `skills1()` turns it on; nothing else does, and match autons are unaffected. It has **not been run on the robot yet**: validate it in shadow mode (`mcl_gain = 0`, which reports without correcting) before trusting it. Everything about it is in `docs/overview.md` §14, and its knobs are in `config/tuning.cpp` under "Monte Carlo Localization".
 
 To capture waypoints: drive the robot where you want it by hand, tap **X**, and copy the printed `(x, y, heading)` out of the terminal.
 

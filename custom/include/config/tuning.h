@@ -96,6 +96,46 @@ extern double wall_reset_min_signal;           // objectRawSize floor, 0 disable
 extern double wall_reset_max_range_in;         // longest range worth believing
 
 // ============================================================================
+// Monte Carlo Localization  (ours -- safe to rename; see motion/mcl.cpp)
+// ============================================================================
+
+// Compile-time bound on the particle arrays mcl.cpp keeps in static storage.
+// NOT the tunable -- mcl_particles is, and it is clamped to this. Has to be a
+// macro rather than an extern because it sizes arrays.
+#define MCL_MAX_PARTICLES 300
+
+extern int    mcl_particles;      // live particle count, clamped to the macro
+extern double mcl_update_msec;    // filter period
+
+// Motion (prediction) noise: how much the particle cloud spreads as it moves.
+extern double mcl_noise_per_in;    // in of stddev per in traveled
+extern double mcl_noise_per_deg;   // in of stddev per deg turned
+extern double mcl_noise_floor_in;  // in of stddev every update regardless
+
+// Measurement model and beam gates.
+extern double mcl_sigma_in;          // base range stddev, in
+extern double mcl_sigma_slope;       // extra stddev per in of range
+extern double mcl_outlier_floor;     // uniform mixture weight, 0..1
+extern double mcl_max_range_in;      // ignore readings past this
+extern double mcl_max_incidence_deg; // skip a beam steeper than this
+extern double mcl_corner_margin_in;  // skip a beam landing near a corner
+extern double mcl_gate_short_in;     // reject a beam SHORTER than expected by more
+extern double mcl_gate_long_in;      // reject a beam LONGER than expected by more
+
+// Resampling and recovery.
+extern double mcl_resample_neff_frac; // resample when Neff < frac * count
+extern double mcl_inject_frac;        // particles re-scattered per resample
+extern double mcl_inject_spread_in;   // stddev of that scatter
+extern int    mcl_bad_updates_reseed; // consecutive lost updates before a wide re-seed
+
+// Correction into the live pose.
+extern double mcl_gain;           // fraction of error applied per update; 0 = shadow
+extern double mcl_max_step_in;    // per-update correction cap, in
+extern double mcl_seed_spread_in; // stddev when (re)seeding the cloud
+extern double mcl_reseed_jump_in; // pose jump per update that means "setPos ran"
+extern bool   mcl_log;            // CSV trace to the console
+
+// ============================================================================
 // Advanced motion tuning  -- LIBRARY-REFERENCED NAMES, DO NOT RENAME
 // ============================================================================
 

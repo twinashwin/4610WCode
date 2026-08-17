@@ -9,6 +9,7 @@
 
 #include "vex.h"
 #include "motor-control.h"
+#include "motion/mcl.h"
 #include "utils.h"
 #include "telemetry.h"
 #include "selector.h"
@@ -40,6 +41,17 @@ static void debugScreenTask() {
     Brain.Screen.printAt(20, 30, "X:     %.2f", x_pos);
     Brain.Screen.printAt(20, 60, "Y:     %.2f", y_pos);
     Brain.Screen.printAt(20, 90, "Theta: %.2f", getInertialHeading());
+
+    // MCL's view while it runs, in the strip between the two columns, right
+    // beside the pose it should be compared against: the cloud's estimate,
+    // then the effective sample size (near mcl_particles = healthy, near 1 =
+    // collapsed) and how many of the 4 wall sensors survived the gates last
+    // update. In shadow mode (mcl_gain = 0) X/Y drift while M holds truth.
+    if (mcl::isEnabled()) {
+      Brain.Screen.printAt(155, 30, "M%+.1f", mcl::estX());
+      Brain.Screen.printAt(155, 60, "M%+.1f", mcl::estY());
+      Brain.Screen.printAt(155, 90, "n%.0f b%d", mcl::neff(), mcl::beamsUsed());
+    }
 
     // The cascade's bottom stop. It lives in this column because the lift
     // column is full. "BOTTOM" means down commands are being refused so the

@@ -18,6 +18,8 @@
 #ifndef __MOTION_INTERNAL_H__
 #define __MOTION_INTERNAL_H__
 
+namespace vex { class distance; }
+
 namespace motion {
 
 // ============================================================================
@@ -38,6 +40,55 @@ namespace motion {
 // per iteration through applyPendingPoseFix().
 extern bool pose_fix_pending;
 extern double pose_fix_dx, pose_fix_dy;
+
+// The same handoff again for MCL (mcl.cpp). A SEPARATE channel on purpose: the
+// wall resets block on pose_fix_pending until the tracker consumes it, and MCL
+// posts every few ticks -- sharing one flag would let MCL overwrite a reset's
+// delta in the window before the odom loop picks it up. MCL also uses the flag
+// as its consumption receipt (it must not post again, and must not count its
+// own correction as robot motion, until the previous one has landed).
+extern bool mcl_fix_pending;
+extern double mcl_fix_dx, mcl_fix_dy;
+
+// ============================================================================
+// Shared field model  (field-model.cpp; used by wall-reset.cpp and mcl.cpp)
+// ============================================================================
+
+// Result of casting one sensor beam against the four field walls.
+struct WallHit {
+  int wall;         // 0=N(+Y) 1=E(+X) 2=S(-Y) 3=W(-X); -1 = beam finds no wall
+  double t;         // along-beam distance to that wall, inches
+  double approach;  // beam dir dot wall outward normal = cos(incidence)
+  double along;     // coordinate along the wall where the beam lands
+  double nx, ny;    // the hit wall's outward normal (0 if no hit)
+};
+
+// "N"/"E"/"S"/"W", indexed by WallHit::wall. For telemetry strings.
+extern const char* const wall_names[4];
+
+/*
+ * castRayToWall
+ * The beam hits the NEAREST wall it is pointed at; that one is the answer or
+ * there is no answer. Field frame: heading is CLOCKWISE from +Y, so dir for a
+ * beam at heading h is (sin h, cos h). Pure geometry -- no gates, no sensors.
+ */
+WallHit castRayToWall(double sensor_x, double sensor_y, double dir_x,
+                      double dir_y, double half_field_in);
+
+// One wall-facing distance sensor: the device, where it sits on the robot
+// (inches from center, X + = right, Y + = front) and which way it points
+// relative to the robot's front (degrees, clockwise).
+struct WallSensorConfig {
+  vex::distance* dev;
+  double off_x, off_y;
+  double angle_offset_deg;
+};
+
+enum { WS_FRONT = 0, WS_RIGHT = 1, WS_BACK = 2, WS_LEFT = 3, WS_COUNT = 4 };
+
+// Returns the sensor table entry for one of the WS_* indices above. Built from
+// the live tuning globals on every call, so tuning edits keep working.
+WallSensorConfig wallSensorConfig(int which);
 
 // ============================================================================
 // Slew and chaining  (drive / curve / point, and path/ramsete.cpp)

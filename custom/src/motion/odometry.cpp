@@ -53,6 +53,12 @@ namespace motion {
 // odom_set_pending.
 bool pose_fix_pending = false;
 double pose_fix_dx = 0, pose_fix_dy = 0;
+
+// The same again for MCL (mcl.cpp). A separate channel so MCL's steady drip of
+// small deltas can never overwrite a wall reset's pending one -- and because
+// MCL reads the cleared flag as the receipt that its correction has landed.
+bool mcl_fix_pending = false;
+double mcl_fix_dx = 0, mcl_fix_dy = 0;
 }  // namespace motion
 
 /*
@@ -62,12 +68,20 @@ double pose_fix_dx = 0, pose_fix_dy = 0;
  * not change any encoder or heading delta.
  */
 static void applyPendingPoseFix() {
-  if (!motion::pose_fix_pending) return;
-  x_pos += motion::pose_fix_dx;
-  y_pos += motion::pose_fix_dy;
-  motion::pose_fix_dx = 0;
-  motion::pose_fix_dy = 0;
-  motion::pose_fix_pending = false;
+  if (motion::pose_fix_pending) {
+    x_pos += motion::pose_fix_dx;
+    y_pos += motion::pose_fix_dy;
+    motion::pose_fix_dx = 0;
+    motion::pose_fix_dy = 0;
+    motion::pose_fix_pending = false;
+  }
+  if (motion::mcl_fix_pending) {
+    x_pos += motion::mcl_fix_dx;
+    y_pos += motion::mcl_fix_dy;
+    motion::mcl_fix_dx = 0;
+    motion::mcl_fix_dy = 0;
+    motion::mcl_fix_pending = false;
+  }
 }
 
 // ============================================================================

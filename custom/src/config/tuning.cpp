@@ -223,6 +223,113 @@ double wall_reset_min_signal = 0;
 double wall_reset_max_range_in = 100.0;
 
 // ============================================================================
+// Monte Carlo Localization  (motion/mcl.cpp -- skills runs only)
+// ============================================================================
+
+// A particle filter over (x, y) -- heading stays the IMU's problem. ~200
+// guesses of the robot's position ride along with odometry; every update each
+// wall sensor's reading is compared against what each guess predicts, good
+// guesses multiply, bad ones die, and the live pose is nudged toward the
+// survivors' average. Enabled only by mcl::setEnabled(true) in skills1().
+//
+// STACKS: the sensors sit below stack height, so a beam can find a stack of
+// blocks instead of the wall. Every defense here leans on one physical fact --
+// an obstruction can only ever SHORTEN a reading, never lengthen it -- plus
+// "short beams have no room for a stack in them". Mid-field the filter simply
+// coasts on odometry, which is the safe answer.
+
+// Live particle count, clamped to MCL_MAX_PARTICLES (tuning.h). More particles
+// = smoother estimate, more CPU. 200 costs about a millisecond per update.
+int mcl_particles = 200;
+
+// Filter period, ms. The distance sensors refresh at roughly 20-30 Hz, so
+// running faster than this just re-weights the same stale reading and
+// over-sharpens the cloud.
+double mcl_update_msec = 40;
+
+// ---- Motion (prediction) noise ----
+// How much the cloud spreads to represent odometry drift: stddev in inches
+// added per inch traveled, per degree turned, and per update regardless. Too
+// small and the cloud collapses and stops listening to the sensors; too big
+// and the estimate gets noisy.
+double mcl_noise_per_in = 0.05;
+double mcl_noise_per_deg = 0.02;
+double mcl_noise_floor_in = 0.02;
+
+// ---- Measurement model ----
+// Range noise: stddev = mcl_sigma_in + mcl_sigma_slope * reading. Bigger sigma
+// = the filter trusts a beam less.
+double mcl_sigma_in = 1.0;
+double mcl_sigma_slope = 0.02;
+
+// Mixture floor, 0..1: the fraction of belief reserved for "this beam is
+// garbage" so one corrupted reading cannot annihilate the truthful particles.
+double mcl_outlier_floor = 0.08;
+
+// Longest reading the filter will use, in inches. Deliberately far below the
+// sensor's ~78 in spec (and wall_reset_max_range_in): a long beam crosses a lot
+// of field, and a lot of field is stacks. Short beams near walls are where the
+// corrections are trustworthy AND where they matter.
+double mcl_max_range_in = 40.0;
+
+// Beam/wall-normal angle past which a beam is skipped, and how far from a
+// corner the beam must land -- same physics as the wall-reset gates above.
+double mcl_max_incidence_deg = 40.0;
+double mcl_corner_margin_in = 4.0;
+
+// The asymmetric obstruction gate, in inches of disagreement between the
+// measured and the expected perpendicular wall distance:
+//   SHORTER than expected by more than mcl_gate_short_in -> something is in
+//     the way (a stack, a goal, a robot). Reject hard. Must stay comfortably
+//     above the drift the filter is meant to fix (an inch or three), because
+//     an honest correction also reads "shorter or longer than expected".
+//   LONGER than expected by more than mcl_gate_long_in -> physically odd
+//     (nothing can ADD range) -- noise or a missed wall. Reject, loosely.
+double mcl_gate_short_in = 8.0;
+double mcl_gate_long_in = 15.0;
+
+// ---- Resampling and recovery ----
+// Resample when the effective sample size falls below this fraction of the
+// count, and on each resample re-scatter this fraction of particles around the
+// estimate with this stddev -- a cheap escape hatch if the cloud has collapsed
+// on the wrong answer.
+double mcl_resample_neff_frac = 0.5;
+double mcl_inject_frac = 0.02;
+double mcl_inject_spread_in = 8.0;
+
+// The lost-cloud detector. When the robot's true position is outside the
+// cloud entirely (it got shoved, or odometry glitched), every particle scores
+// at the outlier floor on every beam and the filter has NO gradient back to
+// the truth -- the weights are uniformly terrible, so nothing resamples and
+// nothing moves. Simulation shows exactly this: a 6 in displacement is never
+// recovered without help. The detector counts consecutive updates where the
+// whole cloud sits at the floor and, after this many, re-seeds the cloud
+// around the pose with mcl_inject_spread_in -- wide enough to cover the
+// truth, and the next few updates collapse onto it. 8 updates at 40 ms is a
+// third of a second: slow enough that one weird reading never triggers it.
+int mcl_bad_updates_reseed = 8;
+
+// ---- Correction into the live pose ----
+// Per update the pose moves gain * (estimate - pose), capped at
+// mcl_max_step_in. The defaults drag the pose at most 12.5 in/s and close a
+// real offset in about a second -- fast enough to matter, slow enough that one
+// bad update is invisible. SET mcl_gain TO 0 FOR SHADOW MODE: the filter runs
+// and reports but never touches the pose. Validate in shadow mode first.
+double mcl_gain = 0.2;
+double mcl_max_step_in = 0.5;
+
+// Cloud spread when (re)seeding, in inches of stddev.
+double mcl_seed_spread_in = 2.0;
+
+// A pose jump bigger than this in one update cannot be real motion (8 in in
+// 40 ms is 200 in/s), so it must be a setPos() -- the filter re-seeds around
+// the new pose instead of treating it as movement.
+double mcl_reseed_jump_in = 8.0;
+
+// CSV trace of every update to the console. Costs jitter; off for competition.
+bool mcl_log = false;
+
+// ============================================================================
 // Advanced motion tuning
 // ============================================================================
 

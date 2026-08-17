@@ -171,43 +171,24 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
   double dir_x = sin(beam_rad), dir_y = cos(beam_rad);
 
   // ---- Gate 3: ray-cast to find the wall the beam actually reaches --------
-  // Walls in order N(+Y), E(+X), S(-Y), W(-X), each by its OUTWARD normal.
-  const double wall_nx[4] = {0, 1, 0, -1};
-  const double wall_ny[4] = {1, 0, -1, 0};
-  const char* wall_name[4] = {"N", "E", "S", "W"};
   // The beam hits the NEAREST wall it is pointed at; that one is the answer or
   // there is no answer. A wall that fails the corner check must not hand the
   // reset off to the wall behind it -- the beam never gets that far.
-  int hit_wall = -1;
-  double hit_t = 0, hit_approach = 0;
+  // (The ray-cast itself lives in field-model.cpp, shared with MCL.)
+  motion::WallHit hit =
+      motion::castRayToWall(sensor_x, sensor_y, dir_x, dir_y, half_field_in);
 
-  for (int w = 0; w < 4; w++) {
-    double approach = dir_x * wall_nx[w] + dir_y * wall_ny[w];  // = cos(incidence)
-    if (approach <= 1e-6) continue;                             // pointing away
-    double gap = half_field_in - (sensor_x * wall_nx[w] + sensor_y * wall_ny[w]);
-    if (gap <= 0) continue;                                     // already past it
-    double t = gap / approach;
-    if (hit_wall >= 0 && t >= hit_t) continue;                  // a nearer wall wins
-    hit_wall = w;
-    hit_t = t;
-    hit_approach = approach;
-  }
+  if (hit.wall < 0) return rejectReset("beam finds no wall");
 
-  if (hit_wall < 0) return rejectReset("beam finds no wall");
-
-  // Where along the wall the beam lands. At an angle this walks a long way
-  // sideways, and near the end of the wall the beam slips into the corner and
-  // ranges on the adjoining one instead -- plausible-looking and completely
-  // wrong.
-  double along = (wall_nx[hit_wall] != 0) ? (sensor_y + hit_t * dir_y)
-                                          : (sensor_x + hit_t * dir_x);
-  if (fabs(along) > half_field_in - wall_reset_corner_margin_in) {
+  // Near the end of a wall the beam slips into the corner and ranges on the
+  // adjoining one instead -- plausible-looking and completely wrong.
+  if (fabs(hit.along) > half_field_in - wall_reset_corner_margin_in) {
     snprintf(buf, sizeof(buf), "beam lands %.1f in along the %s wall, too near a corner",
-             along, wall_name[hit_wall]);
+             hit.along, motion::wall_names[hit.wall]);
     return rejectReset(buf);
   }
 
-  double hit_incidence_deg = radToDeg(acos(hit_approach > 1.0 ? 1.0 : hit_approach));
+  double hit_incidence_deg = radToDeg(acos(hit.approach > 1.0 ? 1.0 : hit.approach));
 
   // ---- Gate 4: incidence ---------------------------------------------------
   // Past roughly 40 degrees the return off a smooth wall goes specular and the
@@ -230,8 +211,8 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
   // The sensor's coordinate along the wall's outward normal is half_field_in
   // minus its perpendicular distance; back the mounting offset out of that to
   // get robot center.
-  bool resetting_x = (wall_nx[hit_wall] != 0);
-  double wall_sign = resetting_x ? wall_nx[hit_wall] : wall_ny[hit_wall];
+  bool resetting_x = (hit.nx != 0);
+  double wall_sign = resetting_x ? hit.nx : hit.ny;
   double new_pos = wall_sign * (half_field_in - perpendicular)
                    - (resetting_x ? off_x : off_y);
 
@@ -246,7 +227,7 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
     // Most likely the beam found a robot, a goal or a stack rather than the
     // wall. Trusting it would be worse than keeping the odometry.
     snprintf(buf, sizeof(buf), "%c off by %.1f in, expected %.1f in of wall, read %.1f",
-             resetting_x ? 'X' : 'Y', correction, hit_t, reading);
+             resetting_x ? 'X' : 'Y', correction, hit.t, reading);
     return rejectReset(buf);
   }
 
@@ -269,7 +250,7 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
   }
 
   snprintf(buf, sizeof(buf), "pose reset applied (%c %+.2f in, %s wall, %.0f deg, read %.2f)",
-           resetting_x ? 'X' : 'Y', correction, wall_name[hit_wall],
+           resetting_x ? 'X' : 'Y', correction, motion::wall_names[hit.wall],
            hit_incidence_deg, reading);
   telemetry::motionMark(buf);
   return true;
@@ -279,41 +260,36 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
 // The four directions
 // ============================================================================
 //
-// Each picks its sensor, that sensor's mounting offsets, and which way it points
-// relative to the robot's front. Everything else is the function above.
+// Each looks up its sensor -- the device, its mounting offsets and which way it
+// points -- in the shared table in field-model.cpp. Everything else is the
+// function above.
+
+static bool resetWith(int which) {
+  motion::WallSensorConfig c = motion::wallSensorConfig(which);
+  return resetPositionWithSensor(*c.dev, c.off_x, c.off_y, c.angle_offset_deg,
+                                 field_half_size);
+}
 
 /*
  * resetPositionFront
  * Resets position using the front distance sensor.
  */
-bool resetPositionFront() {
-  return resetPositionWithSensor(front_sensor, front_sensor_offsetX,
-                                 front_sensor_offsetY, 0.0, field_half_size);
-}
+bool resetPositionFront() { return resetWith(motion::WS_FRONT); }
 
 /*
  * resetPositionBack
  * Resets position using the back distance sensor.
  */
-bool resetPositionBack() {
-  return resetPositionWithSensor(back_sensor, back_sensor_offsetX,
-                                 back_sensor_offsetY, 180.0, field_half_size);
-}
+bool resetPositionBack() { return resetWith(motion::WS_BACK); }
 
 /*
  * resetPositionLeft
  * Resets position using the left distance sensor.
  */
-bool resetPositionLeft() {
-  return resetPositionWithSensor(left_sensor, left_sensor_offsetX,
-                                 left_sensor_offsetY, 270.0, field_half_size);
-}
+bool resetPositionLeft() { return resetWith(motion::WS_LEFT); }
 
 /*
  * resetPositionRight
  * Resets position using the right distance sensor.
  */
-bool resetPositionRight() {
-  return resetPositionWithSensor(right_sensor, right_sensor_offsetX,
-                                 right_sensor_offsetY, 90.0, field_half_size);
-}
+bool resetPositionRight() { return resetWith(motion::WS_RIGHT); }

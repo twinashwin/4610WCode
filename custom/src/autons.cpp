@@ -29,6 +29,7 @@
 
 #include "vex.h"
 #include "motor-control.h"
+#include "motion/mcl.h"
 #include "pid.h"
 #include "utils.h"
 #include "autons.h"
@@ -514,6 +515,13 @@ void skills1() {
 
     resetPositionFront();
     correct_angle = 90;
+
+    // MCL rides along for the whole skills run: seed the cloud off the best
+    // pose we have (the wall snap above), then let it fuse the wall sensors
+    // continuously. The wall resets further down still run; MCL follows them.
+    mcl::initialize(x_pos, y_pos, mcl_seed_spread_in);
+    mcl::setEnabled(true);
+
     intake_motor.spin(fwd, 12, volt);
     wait(500, msec);
     telemetry::motionMark("seeded off the back wall");
@@ -634,9 +642,8 @@ cascade::moveTo(15, 1000);
   turnToPoint(0, 0, 1, 1000);
   driveTo(75, 1500);
   cascade::moveTo(0,2000);
-  
 
-
+  mcl::setEnabled(false);
 
 }
 

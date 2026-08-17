@@ -16,19 +16,19 @@ made because something previously failed, the failure is recorded with its measu
 that history is the most useful part of the document and is collected again in
 [Appendix B](#appendix-b--design-decision-and-failure-log).
 
-**Scale of the system being described:** 56 C++ source files, 14,255 lines, split into a
+**Scale of the system being described:** 61 C++ source files, 15,377 lines, split into a
 robot-specific layer (`custom/`) and a reusable motion library.
 
 | Category | Lines | Files |
 | --- | ---: | ---: |
-| Tuning configuration + device map + shared enums | 2,337 | 5 |
-| Motion library (odometry, PID moves, wall resets) | 2,320 | 9 |
-| Path following (trajectory, Ramsete, LTV) | 1,528 | 6 |
-| Subsystems (cascade, colorsort, intake, claw, chassis) | 2,680 | 10 |
-| Tuners (sysid, sweep, autotune, pidtune) | 2,348 | 8 |
-| Application layer (autons, selector, telemetry, driver, macros, pre-auton) | 2,317 | 11 |
-| PID class, utilities, public motion API, entry point | 725 | 7 |
-| **Total** | **14,255** | **56** |
+| Tuning configuration + device map + shared enums | 2,511 | 5 |
+| Motion library (odometry, PID moves, wall resets, MCL) | 2,981 | 12 |
+| Path following (trajectory, Ramsete, LTV) | 1,688 | 8 |
+| Subsystems (cascade, colorsort, intake, claw, chassis) | 2,710 | 10 |
+| Tuners (sysid, sweep, autotune, pidtune) | 2,365 | 8 |
+| Application layer (autons, selector, telemetry, driver, macros, pre-auton) | 2,382 | 11 |
+| PID class, utilities, public motion API, entry point | 740 | 7 |
+| **Total** | **15,377** | **61** |
 
 ### Conventions used in this document
 
@@ -56,21 +56,22 @@ robot-specific layer (`custom/`) and a reusable motion library.
 11. [`moveToPoint` and `boomerang` — odometry-driven moves](#11--movetopoint-and-boomerang--odometry-driven-moves)
 12. [The stall watchdog](#12--the-stall-watchdog)
 13. [Wall resets — snapping the pose off a field wall](#13--wall-resets--snapping-the-pose-off-a-field-wall)
-14. [Trajectory generation](#14--trajectory-generation)
-15. [The feedforward model and the follower loop](#15--the-feedforward-model-and-the-follower-loop)
-16. [Ramsete](#16--ramsete)
-17. [LTV — the LQR-based follower](#17--ltv--the-lqr-based-follower)
-18. [The cascade lift](#18--the-cascade-lift)
-19. [Color sorting](#19--color-sorting)
-20. [Intake, claw, and driver chassis control](#20--intake-claw-and-driver-chassis-control)
-21. [The selector](#21--the-selector)
-22. [Telemetry and scoring](#22--telemetry-and-scoring)
-23. [The tuners](#23--the-tuners)
-24. [Autonomous routines](#24--autonomous-routines)
-25. [Appendix A — complete constant reference](#appendix-a--complete-constant-reference)
-26. [Appendix B — design decision and failure log](#appendix-b--design-decision-and-failure-log)
-27. [Appendix C — known issues and documentation drift](#appendix-c--known-issues-and-documentation-drift)
-28. [Appendix D — glossary](#appendix-d--glossary)
+14. [Monte Carlo Localization — continuous pose correction from four walls](#14--monte-carlo-localization--continuous-pose-correction-from-four-walls)
+15. [Trajectory generation](#15--trajectory-generation)
+16. [The feedforward model and the follower loop](#16--the-feedforward-model-and-the-follower-loop)
+17. [Ramsete](#17--ramsete)
+18. [LTV — the LQR-based follower](#18--ltv--the-lqr-based-follower)
+19. [The cascade lift](#19--the-cascade-lift)
+20. [Color sorting](#20--color-sorting)
+21. [Intake, claw, and driver chassis control](#21--intake-claw-and-driver-chassis-control)
+22. [The selector](#22--the-selector)
+23. [Telemetry and scoring](#23--telemetry-and-scoring)
+24. [The tuners](#24--the-tuners)
+25. [Autonomous routines](#25--autonomous-routines)
+26. [Appendix A — complete constant reference](#appendix-a--complete-constant-reference)
+27. [Appendix B — design decision and failure log](#appendix-b--design-decision-and-failure-log)
+28. [Appendix C — known issues and documentation drift](#appendix-c--known-issues-and-documentation-drift)
+29. [Appendix D — glossary](#appendix-d--glossary)
 
 ---
 
@@ -142,7 +143,7 @@ prev_r_deg = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5
 **(d) There is a speed "knee".** The green motors free-run much slower than the blues, so above
 their own free speed they *back-drive as a brake*. This is a kink in the voltage–speed curve, not
 a friction term, and no single $k_V$ can describe it. The characterization routine explicitly
-detects it (§23.1).
+detects it (§24.1).
 
 The debug telemetry prints both scales side by side so the discrepancy can be observed directly:
 
@@ -215,6 +216,12 @@ is not wrong-by-a-bit, it is **wrong-by-half**.
 **The V5 distance sensors report ~9999 mm on target loss** generally, and are specified only to
 about 78 in. `wall_reset_max_range_in = 100.0` rejects anything beyond.
 
+**The four wall sensors sit below the height of a stack of blocks**, so a beam can range on a
+stack, a goal or another robot instead of the wall it is aimed at — and the field model both the
+wall resets and MCL use is four bare planes with nothing in between. The saving asymmetry is that
+an obstruction can only ever make a reading **shorter**, never longer, which is what every defence
+in §14.8 is built on.
+
 ---
 
 ## 2 · Repository layout and build
@@ -241,11 +248,13 @@ custom/
       tuning.h               every tunable number (declarations)
       types.h                shared enums: Alliance, Routine, PieceColor, PinType,
                              Follower, PinPolicy
-    motion/internal.h        motion library internals (not for outside use)
+    motion/
+      internal.h             motion library internals (not for outside use)
+      mcl.h                  Monte Carlo Localization -- the public enable/seed API
     subsystems/
       cascade.h  intake.h  claw.h  colorsort.h  chassis.h
     path/
-      trajectory.h  ramsete.h  ltv.h
+      trajectory.h  ramsete.h  ltv.h  follower.h
     tuner/
       sysid.h  sweep.h  autotune.h  pidtune.h
     macros.h  autons.h  selector.h  telemetry.h
@@ -260,8 +269,10 @@ custom/
       curve.cpp              curveCircle
       point.cpp              moveToPoint, boomerang
       stall.cpp              the stall watchdog
+      field-model.cpp        the four-wall ray-cast + sensor table, shared below
       wall-reset.cpp         resetPosition* -- snapping the pose off a wall
-    path/                    trajectory.cpp  ramsete.cpp  ltv.cpp
+      mcl.cpp                the particle filter -- continuous pose correction
+    path/                    trajectory.cpp  ramsete.cpp  ltv.cpp  follower.cpp
     subsystems/              cascade.cpp  intake.cpp  claw.cpp  colorsort.cpp  chassis.cpp
     tuner/                   sysid.cpp  sweep.cpp  autotune.cpp  pidtune.cpp
     autons.cpp  driver.cpp  pre-auton.cpp  macros.cpp  selector.cpp  telemetry.cpp
@@ -317,7 +328,7 @@ The project **allocates nothing dynamically anywhere**. Two static allocations d
 
 `Sample` uses `float`, not `double`, purely for that budget: 512 samples is 16 KB as floats and
 32 KB as doubles. Nothing there needs the precision — odometry underneath is good to maybe 0.1 in.
-This is contrasted explicitly with `tuner::Regression`, which **must** be `double` (§23.1).
+This is contrasted explicitly with `tuner::Regression`, which **must** be `double` (§24.1).
 
 ---
 
@@ -563,6 +574,7 @@ in case an earlier phase was skipped.
 | --- | --- | --- | --- |
 | `trackXYOdomWheel` (or the 3 alternates) | `chassis::startTracking()` | 10 ms | integrate the pose; **exactly one ever runs** |
 | `correctHeading` | `runAutonomous()` | 10 ms | hold `correct_angle` when nothing owns the chassis |
+| `mcl::mclTask` | `mcl::setEnabled(true)` | **40 ms** | the particle filter (§14); idles cheaply while disabled |
 | `cascade::pidTask` | `cascade::start()` | 10 ms | the lift's height PID worker |
 | `intake::loadTask` | first `loadUntilPiece()` | 10 ms | non-blocking auto-load |
 | `colorsort::sortTask` | `colorsort::start()` | 10 ms | identify and flip pins |
@@ -600,6 +612,11 @@ particular*. This is not a footnote; it drove two significant design decisions:
    actually took 12 ms would report a speed 20% low. The comment is explicit that the dominant
    error is *loop jitter*, not encoder quantisation — a 0.088° rotation-sensor count is 0.0016 in
    on a 2.059 in wheel, i.e. 0.16 in/s, which is nothing.
+
+3. **MCL runs at 40 ms, not 10** (§14.13). It is by far the heaviest thing on the core — 800
+   ray-casts and 800 `exp` calls per update — and it is deliberately kept off the 10 ms grid
+   everything else shares. Its log carries an `update_ms` column precisely so that budget can be
+   checked rather than assumed.
 
 Two throttles exist purely to reduce that jitter:
 
@@ -944,37 +961,58 @@ volts for a motion that is not happening.
 
 Note also that `setPos` uses **`setRotation`, not `setHeading`** — see §3.6.
 
-### 5.5 The pose-*correction* protocol (wall resets)
+### 5.5 The pose-*correction* protocol (wall resets, and MCL)
 
 A wall reset is **not** a `setPos()`. It nudges **one axis** and leaves the heading, the encoders
 and the velocity estimate alone, so it must not go through `odom_set_pending` — that path
 re-seeds the trackers and zeroes the velocity, which is exactly the wrong thing to do to a move
 that is still running.
 
+There are **two** such channels, structurally identical and deliberately separate:
+
 ```cpp
 // custom/include/motion/internal.h
-extern bool pose_fix_pending;
+extern bool pose_fix_pending;                 // posted by wall-reset.cpp (§13.11)
 extern double pose_fix_dx, pose_fix_dy;
+
+extern bool mcl_fix_pending;                  // posted by mcl.cpp (§14.11)
+extern double mcl_fix_dx, mcl_fix_dy;
 ```
 
 ```cpp
 // custom/src/motion/odometry.cpp -- called once per iteration by every tracker
 static void applyPendingPoseFix() {
-  if (!motion::pose_fix_pending) return;
-  x_pos += motion::pose_fix_dx;
-  y_pos += motion::pose_fix_dy;
-  motion::pose_fix_dx = 0;
-  motion::pose_fix_dy = 0;
-  motion::pose_fix_pending = false;
+  if (motion::pose_fix_pending) {
+    x_pos += motion::pose_fix_dx;
+    y_pos += motion::pose_fix_dy;
+    motion::pose_fix_dx = 0;
+    motion::pose_fix_dy = 0;
+    motion::pose_fix_pending = false;
+  }
+  if (motion::mcl_fix_pending) {
+    x_pos += motion::mcl_fix_dx;
+    y_pos += motion::mcl_fix_dy;
+    motion::mcl_fix_dx = 0;
+    motion::mcl_fix_dy = 0;
+    motion::mcl_fix_pending = false;
+  }
 }
 ```
 
-It is posted as a **delta rather than an absolute position** on purpose: the reset spends a few
-milliseconds sampling, and anything the odom loop integrates in that window is real motion that an
-absolute write would throw away.
+Either is posted as a **delta rather than an absolute position** on purpose: a wall reset spends a
+few milliseconds sampling, and MCL a few milliseconds computing, and anything the odom loop
+integrates in that window is real motion that an absolute write would throw away.
 
 Because the fix is pure translation, unlike `odom_set_pending` there is nothing to re-seed — a
 position offset does not change any encoder or heading delta.
+
+**Why two channels and not one flag.** A wall reset *blocks* on its flag until a tracker consumes
+it (§13.11), while MCL posts every 40 ms. Sharing one flag would let MCL overwrite a reset's
+`dx`/`dy` in the window before the odom loop picked it up — and `skills1()` genuinely calls both.
+The separation also gives MCL something the shared flag could not: a **consumption receipt**. MCL
+must subtract its own corrections back out of the odometry delta or it would mistake them for
+robot motion and chase itself, and the cleared flag is what tells it the correction has landed
+(§14.6).
 
 ### 5.6 The documented bug in `trackYOdomWheel`
 
@@ -2415,7 +2453,7 @@ So it is inactive on gentle curves and only engages on genuinely tight ones — 
 intended behaviour.
 
 The clean, dimensionally honest version of this idea is in the trajectory generator, which uses
-the real lateral-acceleration limit $v \le \sqrt{a_{\text{lat}}/|\kappa|}$ (§14.5).
+the real lateral-acceleration limit $v \le \sqrt{a_{\text{lat}}/|\kappa|}$ (§15.5).
 
 ### 11.7 Speed ramp and overturn
 
@@ -2606,16 +2644,21 @@ watchdog that only knows the robot is barely moving while volts are being comman
 
 ## 13 · Wall resets — snapping the pose off a field wall
 
-**File:** `custom/src/motion/wall-reset.cpp` (319 lines)
+**Files:** `custom/src/motion/wall-reset.cpp` (295 lines),
+`custom/src/motion/field-model.cpp` (87 lines)
 
 Four public entry points — `resetPositionFront/Back/Left/Right()` — all thin wrappers over one
-function:
+function, each looking its sensor up in the shared table of §14.4:
 
 ```cpp
-bool resetPositionFront() { return resetPositionWithSensor(front_sensor, front_sensor_offsetX, front_sensor_offsetY,   0.0, field_half_size); }
-bool resetPositionBack()  { return resetPositionWithSensor(back_sensor,  back_sensor_offsetX,  back_sensor_offsetY,  180.0, field_half_size); }
-bool resetPositionLeft()  { return resetPositionWithSensor(left_sensor,  left_sensor_offsetX,  left_sensor_offsetY,  270.0, field_half_size); }
-bool resetPositionRight() { return resetPositionWithSensor(right_sensor, right_sensor_offsetX, right_sensor_offsetY,  90.0, field_half_size); }
+static bool resetWith(int which) {
+  motion::WallSensorConfig c = motion::wallSensorConfig(which);
+  return resetPositionWithSensor(*c.dev, c.off_x, c.off_y, c.angle_offset_deg, field_half_size);
+}
+bool resetPositionFront() { return resetWith(motion::WS_FRONT); }
+bool resetPositionBack()  { return resetWith(motion::WS_BACK);  }
+bool resetPositionLeft()  { return resetWith(motion::WS_LEFT);  }
+bool resetPositionRight() { return resetWith(motion::WS_RIGHT); }
 ```
 
 **Each corrects ONE axis — X or Y, never both, and never the heading.** That is not a limitation
@@ -2625,6 +2668,11 @@ about heading.
 
 Each returns `true` **only if the pose was actually corrected**, so a routine that depends on the
 snap can check rather than assume.
+
+> **This section describes the whole story for a match auton.** Skills runs additionally enable
+> the particle filter of §14, which reuses this file's sensor table, ray-cast and cone model but
+> fuses all four sensors continuously and corrects both axes. The two coexist; §14.1 is the
+> comparison and §14.13 explains why they do not fight.
 
 ### 13.1 The three ideas that make an angled reset work
 
@@ -2767,10 +2815,12 @@ Current mounting offsets:
 
 ### 13.6 Gate 3 — the ray-cast
 
+This lives in `field-model.cpp` as `motion::castRayToWall()`, shared verbatim with MCL (§14.4):
+
 ```cpp
-const double wall_nx[4] = {0, 1, 0, -1};      // N(+Y), E(+X), S(-Y), W(-X)
-const double wall_ny[4] = {1, 0, -1, 0};      // each by its OUTWARD normal
-int hit_wall = -1;  double hit_t = 0, hit_approach = 0;
+// custom/src/motion/field-model.cpp
+static const double wall_nx[4] = {0, 1, 0, -1};   // N(+Y), E(+X), S(-Y), W(-X)
+static const double wall_ny[4] = {1, 0, -1, 0};   // each by its OUTWARD normal
 
 for (int w = 0; w < 4; w++) {
   double approach = dir_x * wall_nx[w] + dir_y * wall_ny[w];    // = cos(incidence)
@@ -2778,10 +2828,15 @@ for (int w = 0; w < 4; w++) {
   double gap = half_field_in - (sensor_x * wall_nx[w] + sensor_y * wall_ny[w]);
   if (gap <= 0) continue;                                       // already past it
   double t = gap / approach;
-  if (hit_wall >= 0 && t >= hit_t) continue;                    // a nearer wall wins
-  hit_wall = w;  hit_t = t;  hit_approach = approach;
+  if (hit.wall >= 0 && t >= hit.t) continue;                    // a nearer wall wins
+  hit.wall = w;  hit.t = t;  hit.approach = approach;
 }
-if (hit_wall < 0) return rejectReset("beam finds no wall");
+```
+
+```cpp
+// custom/src/motion/wall-reset.cpp
+motion::WallHit hit = motion::castRayToWall(sensor_x, sensor_y, dir_x, dir_y, half_field_in);
+if (hit.wall < 0) return rejectReset("beam finds no wall");
 ```
 
 Standard ray–plane intersection. For a wall with outward unit normal $\mathbf{n}$ at signed
@@ -2803,9 +2858,11 @@ the corner check must not hand the reset off to the wall behind it — the beam 
 ### 13.7 The corner check
 
 ```cpp
-double along = (wall_nx[hit_wall] != 0) ? (sensor_y + hit_t * dir_y)
-                                        : (sensor_x + hit_t * dir_x);
-if (fabs(along) > half_field_in - wall_reset_corner_margin_in) {     // 4.0 in
+// field-model.cpp computes `along`; wall-reset.cpp applies the margin
+hit.along = (wall_nx[hit.wall] != 0) ? (sensor_y + hit.t * dir_y)
+                                     : (sensor_x + hit.t * dir_x);
+...
+if (fabs(hit.along) > half_field_in - wall_reset_corner_margin_in) {     // 4.0 in
   return rejectReset("beam lands %.1f in along the %s wall, too near a corner");
 }
 ```
@@ -2821,6 +2878,11 @@ Note the self-reference this creates, acknowledged in the header:
 > corrected. That is fine for choosing a wall (an error big enough to change the answer is an
 > error big enough to fail `wall_reset_max_correction_in`) but it is why the corner margin wants
 > to be comfortably larger than the pose error you actually expect.
+
+This circularity is the structural limit a particle filter removes: MCL ray-casts from **each
+particle** rather than from the estimate under correction, so nothing about the answer is assumed
+before the sensors vote (§14.1). Its *gates* still read the pose, for the same reason and with the
+same justification as here — see §14.7.
 
 ### 13.8 Gate 4 — incidence
 
@@ -2845,10 +2907,13 @@ otherwise return NaN.
 ### 13.9 The correction
 
 ```cpp
-bool resetting_x = (wall_nx[hit_wall] != 0);
-double wall_sign = resetting_x ? wall_nx[hit_wall] : wall_ny[hit_wall];
+bool resetting_x = (hit.nx != 0);
+double wall_sign = resetting_x ? hit.nx : hit.ny;
 double new_pos = wall_sign * (half_field_in - perpendicular) - (resetting_x ? off_x : off_y);
 ```
+
+(`WallHit` carries the hit wall's outward normal so the caller does not re-derive it from a table
+it no longer owns.)
 
 The sensor's coordinate along the wall's outward normal is $H - p$, signed by which wall:
 
@@ -2936,7 +3001,750 @@ pose reset applied (Y +1.24 in, S wall, 7 deg, read 12.50)
 | 6b | correction size | `wall_reset_max_correction_in` | 8.0 in | beam found a robot/goal/stack |
 ---
 
-## 14 · Trajectory generation
+## 14 · Monte Carlo Localization — continuous pose correction from four walls
+
+**Files:** `custom/include/motion/mcl.h` (55 lines), `custom/src/motion/mcl.cpp` (424 lines),
+`custom/src/motion/field-model.cpp` (87 lines)
+
+A particle filter over $(x, y)$ that fuses all four wall distance sensors into the odometry pose
+**continuously**, instead of once per explicit call. Enabled only by `skills1()`; match autons are
+untouched and keep using the wall resets alone.
+
+### 14.1 Why the wall resets were not enough
+
+§13 is a good measurement pipeline attached to a deliberately narrow estimator. Its limits are
+structural, not tuning:
+
+| Wall reset | MCL |
+| --- | --- |
+| Corrects **one axis** — the information in one range to one flat wall | Fuses up to **four** ranges simultaneously; two non-parallel walls constrain both axes |
+| Runs **only when called**, at a point the routine author chose | Runs **every 40 ms**, so drift is corrected as it accumulates rather than after it has cost a move |
+| Requires the robot to be **stopped** (gates 1a/1b) | Runs while driving; no motion gate at all |
+| **Discards** a reading that fails any gate — one bad beam, no correction | A rejected beam removes one term from the likelihood; the other three still carry |
+| Ray-casts from **the pose it is correcting** (Appendix C.1) | Ray-casts from **each particle**, which is what removes the circularity |
+
+That last row is the conceptual heart of it. A wall reset asks *"given where I think I am, what
+should this sensor read, and how far off is it?"* — and the answer is only as good as the guess it
+started from. A particle filter inverts the question: it asks *"which of these 200 candidate
+positions would have produced the reading I actually got?"* Nothing is assumed about the answer
+before the sensors vote.
+
+### 14.2 The Bayes filter, and what a particle *is*
+
+MCL is the sampled form of the recursive Bayesian estimator. Writing $\mathbf{x}_t$ for the pose,
+$\mathbf{u}_t$ for the odometry increment and $\mathbf{z}_t$ for the sensor readings, the exact
+recursion is
+
+$$
+\underbrace{p(\mathbf{x}_t \mid \mathbf{z}_{1:t})}_{\text{posterior}}
+\;\propto\;
+\underbrace{p(\mathbf{z}_t \mid \mathbf{x}_t)}_{\text{measurement}}
+\int
+\underbrace{p(\mathbf{x}_t \mid \mathbf{x}_{t-1}, \mathbf{u}_t)}_{\text{motion}}\,
+p(\mathbf{x}_{t-1} \mid \mathbf{z}_{1:t-1})\;\mathrm{d}\mathbf{x}_{t-1}
+$$
+
+That integral has no closed form here — the measurement model contains a ray-cast against four
+walls, which is piecewise and non-differentiable at every corner and at every wall changeover. A
+Kalman filter would have to linearize it and would be wrong exactly where it matters.
+
+The particle filter sidesteps it by representing the whole distribution as a **weighted sample
+set**:
+
+$$
+p(\mathbf{x}_t \mid \mathbf{z}_{1:t}) \;\approx\; \sum_{i=1}^{N} w_t^{[i]}\,\delta\!\left(\mathbf{x}_t - \mathbf{x}_t^{[i]}\right),
+\qquad \sum_i w_t^{[i]} = 1
+$$
+
+A **particle** is therefore nothing more exotic than one guess at where the robot is, carrying a
+number saying how plausible that guess currently looks. 200 of them approximate the posterior; the
+integral above becomes "move every particle", and the multiplication by the measurement likelihood
+becomes "reweight every particle".
+
+```cpp
+// custom/src/motion/mcl.cpp -- fixed static storage, no heap anywhere
+static double px[MCL_MAX_PARTICLES], py[MCL_MAX_PARTICLES];   // the guesses
+static double pw[MCL_MAX_PARTICLES];                          // their weights
+static double px2[MCL_MAX_PARTICLES], py2[MCL_MAX_PARTICLES]; // resample scratch
+```
+
+`MCL_MAX_PARTICLES` (300) is a `#define` for the same reason `WALL_RESET_MAX_SAMPLES` is — it
+sizes arrays — and `mcl_particles` (200) is the tunable, clamped to it by `particleCount()`.
+Five arrays × 300 doubles = **12 KB of `.bss`**, which sits alongside the trajectory buffer's 16 KB
+in the budget of §2.4. Nothing is allocated at run time.
+
+### 14.3 What is estimated, and what is not
+
+**Particles carry $x$ and $y$ only. Heading is the IMU's, and MCL never touches it.** Every
+particle shares one heading, read once per update from `getInertialHeading()`.
+
+This is a deliberate scope cut with three payoffs:
+
+1. **Dimensionality.** Particle count for a given resolution grows roughly exponentially in state
+   dimension. A 2-D filter that is well-populated at 200 particles would want something in the
+   high hundreds to low thousands at 3-D — on a core already running eleven 10 ms loops (§4.3).
+2. **No write-back path is needed.** There is no heading variable to correct: `getInertialHeading()`
+   returns `inertial_sensor.rotation()` live (§3.6), so estimating heading would mean either calling
+   `setRotation()` from a background thread — fighting whatever move is steering at the time — or
+   introducing a heading-offset global that all ~25 readers must respect.
+3. **The IMU is good enough over a skills run.** Heading drift is what MCL cannot fix and does not
+   pretend to; §14.13 quantifies what it costs.
+
+The cost is real and worth stating plainly: **a heading error feeds straight into every beam
+projection.** At 40 in of range, 1° of IMU error moves the predicted wall distance by
+$40\sin(1°) \approx 0.7$ in, which the filter has no way to attribute to heading rather than
+position. The incidence gate and the range-scaled $\sigma$ absorb small drift; a genuinely drifted
+IMU produces a confidently wrong estimate. Heading particles are the natural v2 and are explicitly
+out of scope.
+
+### 14.4 The shared field model
+
+The ray-cast that was inlined in `wall-reset.cpp` is now `motion::castRayToWall()` in
+`field-model.cpp`, used unchanged by both systems — a fix to the geometry is now a fix to both.
+
+```cpp
+// custom/include/motion/internal.h
+struct WallHit {
+  int wall;         // 0=N(+Y) 1=E(+X) 2=S(-Y) 3=W(-X); -1 = beam finds no wall
+  double t;         // along-beam distance to that wall, inches
+  double approach;  // beam dir dot wall outward normal = cos(incidence)
+  double along;     // coordinate along the wall where the beam lands
+  double nx, ny;    // the hit wall's outward normal (0 if no hit)
+};
+
+WallHit castRayToWall(double sensor_x, double sensor_y, double dir_x,
+                      double dir_y, double half_field_in);
+```
+
+The body is the loop derived in §13.6, verbatim, plus the `along` computation from §13.7 and the
+normal — `wall-reset.cpp` used to read `wall_nx[hit_wall]` directly to decide which axis it was
+correcting, so the struct carries the normal rather than making the caller re-derive it.
+
+The four sensors' hardcoded wrapper arguments became a table:
+
+```cpp
+// custom/include/motion/internal.h
+struct WallSensorConfig {
+  vex::distance* dev;
+  double off_x, off_y;      // mounting offset from robot centre, inches
+  double angle_offset_deg;  // 0 front, 90 right, 180 back, 270 left
+};
+enum { WS_FRONT = 0, WS_RIGHT = 1, WS_BACK = 2, WS_LEFT = 3, WS_COUNT = 4 };
+WallSensorConfig wallSensorConfig(int which);
+```
+
+It is built from the live tuning globals on every call rather than being a `static const`, so
+editing a mounting offset in `tuning.cpp` still takes effect without a special case. The wall-reset
+wrappers collapsed to one line each:
+
+```cpp
+// custom/src/motion/wall-reset.cpp
+static bool resetWith(int which) {
+  motion::WallSensorConfig c = motion::wallSensorConfig(which);
+  return resetPositionWithSensor(*c.dev, c.off_x, c.off_y, c.angle_offset_deg, field_half_size);
+}
+bool resetPositionFront() { return resetWith(motion::WS_FRONT); }
+bool resetPositionBack()  { return resetWith(motion::WS_BACK);  }
+bool resetPositionLeft()  { return resetWith(motion::WS_LEFT);  }
+bool resetPositionRight() { return resetWith(motion::WS_RIGHT); }
+```
+
+`resetPositionWithSensor()`'s signature is unchanged, so `include/motor-control.h` and every call
+site in `autons.cpp` are untouched. **The refactor is behaviour-preserving**: same gates, same
+order, same telemetry strings — which is what makes it verifiable by running an existing auton and
+diffing the log (§14.13, step 1).
+
+### 14.5 One update, in order
+
+```
+updateOnce(dt):
+  1. motion update      particles += odometry delta (less our own corrections) + noise
+  2. shared precompute  one heading -> 4 sensor offsets, 4 beam directions
+  3. per-sensor gates   read, validate, cone-correct, obstruction-gate   -> n_valid beams
+  4. weighting          per particle x per valid beam: ray-cast, score, multiply
+  5. lost-cloud check   is every particle at the outlier floor?
+  6. normalise, estimate, effective sample size
+  7. resample if degenerate, then inject a few scattered particles
+  8. correction         post a capped fraction of (estimate - pose) to the odom loop
+```
+
+Steps 2 and 3 happen **once per update**, not once per particle. That is the single most important
+performance property of the design and it follows directly from §14.3: since every particle shares
+the IMU heading, every beam direction and every sensor mounting rotation is identical across the
+cloud.
+
+```cpp
+// custom/src/motion/mcl.cpp -- computed ONCE, then reused by all 200 particles
+double h = getInertialHeading();
+double th = degToRad(h);
+double cos_th = cos(th), sin_th = sin(th);
+...
+double off_x = c.off_x * cos_th + c.off_y * sin_th;      // the §13.5 rotation
+double off_y = -c.off_x * sin_th + c.off_y * cos_th;
+double beam = degToRad(h + c.angle_offset_deg);
+double dir_x = sin(beam), dir_y = cos(beam);
+```
+
+Done per particle instead, this would be $200 \times 4 \times (2\sin + 2\cos + \arccos) = 4000$
+transcendental calls per update; done per tick it is **20**. What remains inside the particle loop
+is one `castRayToWall` (four dot products and a divide) and one `exp` per beam.
+
+### 14.6 The motion model, and the correction ledger
+
+The prediction step moves every particle by the odometry increment and spreads the cloud to
+represent the fact that the increment is not exactly right.
+
+The subtlety is extracting that increment. `x_pos` moves for **three** different reasons, and MCL
+must treat them differently:
+
+| Source of a change in `x_pos` | Should the cloud follow it? |
+| --- | --- |
+| Real robot motion integrated by the tracker | **Yes** — that is the motion model's input |
+| A wall reset's `pose_fix_*` delta (§5.5) | **Yes** — it is independent evidence; the cloud should move with it and then argue if it disagrees |
+| MCL's own `mcl_fix_*` correction | **No** — absorbing it would apply the correction twice |
+
+If the third case were mishandled the filter would chase itself: it posts a correction, sees the
+pose move, interprets that as the robot having driven, moves the whole cloud by the same amount,
+and finds the same disagreement again next tick. The estimate would slide indefinitely.
+
+The fix is a **ledger**, and the `mcl_fix_pending` flag doubles as its receipt:
+
+```cpp
+// custom/src/motion/mcl.cpp
+bool ledger_clear = !motion::mcl_fix_pending;
+double consumed_dx = 0, consumed_dy = 0;
+if (ledger_clear) {                 // the odom loop has applied it: it is now inside x_pos
+  consumed_dx = posted_dx;
+  consumed_dy = posted_dy;
+  posted_dx = 0;                    // ...and it is subtracted exactly once
+  posted_dy = 0;
+}
+double cur_x = x_pos, cur_y = y_pos;
+double motion_dx = cur_x - last_x - consumed_dx;
+double motion_dy = cur_y - last_y - consumed_dy;
+last_x = cur_x;  last_y = cur_y;
+```
+
+While the flag is still set the correction has *not* reached `x_pos` yet, so nothing is subtracted
+and nothing is forgotten — the ledger simply waits. MCL also refuses to post a new correction while
+one is outstanding, which keeps `posted_*` a scalar rather than a queue.
+
+A delta too large to be real motion is a `setPos()`:
+
+```cpp
+double dist = sqrt(motion_dx*motion_dx + motion_dy*motion_dy);
+if (dist > mcl_reseed_jump_in) {                    // 8 in in 40 ms = 200 in/s
+  initialize(cur_x, cur_y, mcl_seed_spread_in);     // re-seed, do not chase
+  return;
+}
+```
+
+This is why **no hook into `setPos()` was needed** and `odometry.cpp`'s override protocol (§5.4) is
+untouched: a pose override is simply detected by its own impossibility.
+
+The cloud then spreads by a noise term proportional to how far it moved and how hard it turned:
+
+$$
+\sigma_{\text{motion}} = \underbrace{\texttt{mcl\_noise\_floor\_in}}_{0.02}
++ \underbrace{\texttt{mcl\_noise\_per\_in}}_{0.05}\cdot d
++ \underbrace{\texttt{mcl\_noise\_per\_deg}}_{0.02}\cdot |\omega|\,\Delta t
+$$
+
+```cpp
+double rot = fabs(robot_omega_deg_s) * dt_s;
+double noise = mcl_noise_floor_in + mcl_noise_per_in * dist + mcl_noise_per_deg * rot;
+for (int i = 0; i < n; i++) {
+  px[i] += motion_dx + noise * grand();
+  py[i] += motion_dy + noise * grand();
+}
+```
+
+The floor term matters more than it looks: without it a stationary robot's cloud would stop
+spreading entirely, and repeated measurement updates would collapse it to a point that the filter
+could then never leave. The three terms encode "odometry drifts with distance, drifts worse through
+turns, and is never perfectly trusted."
+
+### 14.7 The measurement model
+
+For each of the four sensors, in one pass before the particle loop:
+
+```cpp
+if (!c.dev->isObjectDetected()) continue;
+double r = c.dev->objectDistance(vex::inches);       // inches, matching wall-reset.cpp
+if (r <= 0 || r > mcl_max_range_in) continue;        // 40 in
+```
+
+The reading is taken in **inches**, deliberately the same call the wall resets use — the ~9999 mm
+"lost target" value (§1.4) is ~394 in and fails the range gate regardless.
+
+The gating ray-cast is then taken **from the fused pose**, because its job is to answer questions
+about the beam that do not depend on which particle is right — which wall is roughly in front of
+it, at roughly what angle, landing roughly where:
+
+```cpp
+motion::WallHit ref = motion::castRayToWall(cur_x + off_x, cur_y + off_y, dir_x, dir_y, field_half_size);
+if (ref.wall < 0) continue;
+double incidence_deg = radToDeg(acos(min(ref.approach, 1.0)));
+if (incidence_deg > mcl_max_incidence_deg) continue;                       // 40 deg, as §13.8
+if (fabs(ref.along) > field_half_size - mcl_corner_margin_in) continue;    // 4 in, as §13.7
+```
+
+**This retains the circularity of Appendix C.1 — for the gates only.** The distinction is worth
+being precise about: the gates decide *whether to use a beam at all*, where a pose error large
+enough to change the answer is already pathological; the **likelihood**, which is what actually
+moves the estimate, is evaluated per particle in §14.8 and has no such dependence.
+
+The cone model of §13.2 then converts the reading to a perpendicular distance, unchanged and
+sharing the wall resets' constant:
+
+$$
+z \;=\; r\cos\bigl(\max(0,\ i - \gamma)\bigr), \qquad \gamma = \texttt{wall\_reset\_cone\_half\_angle\_deg} = 12.5°
+$$
+
+and the per-beam noise scale is set from the measurement, growing with range:
+
+$$
+\sigma \;=\; \underbrace{\texttt{mcl\_sigma\_in}}_{1.0\ \text{in}} + \underbrace{\texttt{mcl\_sigma\_slope}}_{0.02}\cdot z
+$$
+
+`inv_2sig2` $= 1/(2\sigma^2)$ is precomputed here rather than in the particle loop. Note that
+$\sigma$ depends on the **measurement**, not on the particle — which is what makes the omitted
+Gaussian normalising constant $1/\sqrt{2\pi}\sigma$ harmless: it is one common factor per beam per
+tick, and step 6 divides it out.
+
+### 14.8 The obstruction gate — stacks below sensor height
+
+**The wall sensors sit below the height of a stack of blocks.** A beam can therefore range on a
+stack, a goal, or another robot instead of the wall, and the four-plane field model has no
+representation for any of them.
+
+Every defence rests on one asymmetry:
+
+> **An obstruction can only ever make a reading SHORTER than the wall behind it. Nothing can make
+> it longer.**
+
+That turns an unmodelled-obstacle problem into a one-sided test. Two constants implement it:
+
+```cpp
+double expected_perp = ref.t * ref.approach;    // what the pose says the wall is
+double d = meas_perp - expected_perp;
+if (d < -mcl_gate_short_in || d > mcl_gate_long_in) continue;   // -8 in, +15 in
+```
+
+- **Short side, tight (8 in).** A beam reading much shorter than the pose predicts found something.
+  This is the obstruction signature and it is rejected hard.
+- **Long side, loose (15 in).** Nothing physical *adds* range, so a long reading is noise, a grazed
+  edge, or a wall the geometry did not expect — worth rejecting, but not evidence of anything, so
+  the threshold is not doing careful work.
+
+The asymmetry is the entire point: a symmetric gate wide enough to admit honest corrections would
+also admit half the stack readings, and one tight enough to exclude stacks would exclude honest
+corrections.
+
+The **third** defence is `mcl_max_range_in = 40`, deliberately far below both the sensor's ~78 in
+specification and `wall_reset_max_range_in = 100`. A long beam crosses a lot of field, and a lot of
+field is stacks; a short beam has very little room for anything to get into. The practical effect
+is that MCL is strong exactly where it is most useful — near walls, matchloading, after a wall
+slam — and quietly abstains mid-field, where odometry has not yet had time to drift.
+
+Abstention is a first-class outcome, not a failure:
+
+```cpp
+if (n_valid == 0) {     // surrounded by stacks, or mid-field: coast on odometry
+  est_x = cur_x;
+  est_y = cur_y;
+  return;
+}
+```
+
+### 14.9 Weighting
+
+For each particle, for each surviving beam: ray-cast from **that particle's** sensor position, and
+score the disagreement.
+
+```cpp
+for (int i = 0; i < n; i++) {
+  double w = 1.0;
+  for (int k = 0; k < n_valid; k++) {
+    motion::WallHit hit = motion::castRayToWall(px[i] + s_off_x[k], py[i] + s_off_y[k],
+                                                s_dir_x[k], s_dir_y[k], field_half_size);
+    if (hit.wall < 0) { w *= mcl_outlier_floor; continue; }
+    double e = s_meas_perp[k] - hit.t * hit.approach;
+    w *= (1.0 - mcl_outlier_floor) * exp(-e * e * s_inv_2sig2[k]) + mcl_outlier_floor;
+  }
+  pw[i] *= w;
+}
+```
+
+The per-beam likelihood is a **two-component mixture** — a Gaussian on the residual plus a flat
+floor:
+
+$$
+p(z \mid \mathbf{x}^{[i]}) \;=\; (1 - w_{\text{rand}})\,
+\exp\!\left(-\frac{\bigl(z - \hat z(\mathbf{x}^{[i]})\bigr)^2}{2\sigma^2}\right)
+\;+\; w_{\text{rand}},
+\qquad w_{\text{rand}} = \texttt{mcl\_outlier\_floor} = 0.08
+$$
+
+The floor is what keeps the filter robust to a beam that slipped through the gate. With a pure
+Gaussian, a reading 20 in off would score $e^{-200}$ for the *correct* particle as readily as for
+a wrong one — the likelihood underflows to zero and the beam annihilates the entire cloud,
+destroying information the other three beams were carrying. With the floor, a hopeless beam costs
+every particle the same $\approx w_{\text{rand}}$ factor, which normalisation removes: the beam
+becomes *uninformative* rather than *destructive*. The Gaussian only decides anything while some
+particle is within a few $\sigma$ of explaining the reading.
+
+Normalisation, the weighted mean, and the standard degeneracy measure:
+
+$$
+\bar{\mathbf{x}} = \sum_i w^{[i]}\mathbf{x}^{[i]},
+\qquad
+N_{\text{eff}} = \frac{1}{\sum_i \bigl(w^{[i]}\bigr)^2}
+$$
+
+$N_{\text{eff}}$ ranges from 1 (one particle holds all the weight — the cloud has collapsed) to
+$N$ (all weights equal). It is on the debug screen as `n` because it is the single most diagnostic
+number the filter produces.
+
+### 14.10 Resampling, and the lost-cloud detector
+
+Resampling replaces the weighted set with an unweighted one drawn from it, so that particles
+concentrate where the posterior has mass. It runs only when the cloud has actually degenerated —
+resampling a healthy cloud every tick throws away diversity for nothing:
+
+```cpp
+if (n_eff < mcl_resample_neff_frac * n) {      // 0.5 * 200 = 100
+  double step = 1.0 / n;
+  double u = frand() * step;
+  double c = pw[0];
+  int j = 0;
+  for (int i = 0; i < n; i++) {
+    while (u > c && j < n - 1) c += pw[++j];
+    px2[i] = px[j];  py2[i] = py[j];
+    u += step;
+  }
+  ...
+}
+```
+
+This is **low-variance (systematic) resampling**: one uniform draw, then $N$ equally spaced
+pointers into the cumulative weight distribution. It is $O(N)$ rather than the $O(N\log N)$ of $N$
+independent binary searches, and — more importantly — it has strictly lower variance than
+independent sampling. A particle with weight $w^{[i]} \ge 1/N$ is guaranteed to survive, where
+independent draws could delete it by chance.
+
+Then a small fraction is scattered wide as a standing escape hatch:
+
+```cpp
+int inject = (int)(mcl_inject_frac * n + 0.5);    // 2% = 4 particles
+for (int i = 0; i < inject; i++) {
+  px[i] = est_x + mcl_inject_spread_in * grand();
+  py[i] = est_y + mcl_inject_spread_in * grand();
+}
+```
+
+#### The lost-cloud detector — found in simulation, not on the field
+
+The off-robot simulation (§14.13) exposed a failure the design as planned did not survive: **a 6 in
+displacement was never recovered.**
+
+The mechanism is specific and is worth understanding, because it is the classic particle-filter
+failure and nothing above prevents it. If the truth lies outside the cloud entirely — the robot was
+shoved, or lifted and set down — then *every* particle is far from explaining every beam, so every
+particle bottoms out at the mixture floor. The weights are then all **equal and all terrible**:
+
+- the weighted mean is the centre of the cloud, which is wrong;
+- $N_{\text{eff}} \approx N$, because equal weights are maximally healthy-looking, so **the
+  resampler never fires**;
+- injection is around the estimate, which is also wrong.
+
+The filter is perfectly stable, perfectly confident, and perfectly incorrect. There is no gradient
+pointing home because the likelihood is flat once everything is at the floor.
+
+The fix is the standard augmented-MCL move — detect the condition and re-seed — triggered on the
+mean unnormalised weight rather than on $N_{\text{eff}}$, which is blind to it:
+
+```cpp
+double floor_all = 1.0;
+for (int k = 0; k < n_valid; k++) floor_all *= mcl_outlier_floor;
+if (mean_w < 2.0 * floor_all) {          // nobody explains anything
+  bad_updates++;
+  if (bad_updates >= mcl_bad_updates_reseed) {          // 8 updates = 320 ms
+    telemetry::motionMark("MCL lost the cloud, re-seeding wide");
+    initialize(cur_x, cur_y, mcl_inject_spread_in);     // 8 in stddev, wide enough to cover truth
+    return;
+  }
+} else {
+  bad_updates = 0;
+}
+```
+
+The threshold is "twice what every particle would score if every beam were at the floor" — i.e.
+*nobody is doing meaningfully better than hopeless*. Requiring it to persist for 8 consecutive
+updates means a single strange tick cannot trigger a re-seed. After re-seeding at 8 in of spread
+the cloud covers the truth again and the next few updates collapse onto it; simulation recovers a
+6 in kidnap to under 0.7 in.
+
+A separate, cruder guard catches total numerical collapse (`sum < 1e-300`) and re-seeds the same
+way.
+
+### 14.11 The correction into the live pose
+
+```cpp
+double err_x = est_x - cur_x, err_y = est_y - cur_y;
+if (ledger_clear && !motion::mcl_fix_pending && mcl_gain > 0) {
+  double cx = clamp(mcl_gain * err_x, -mcl_max_step_in, mcl_max_step_in);   // 0.2, ±0.5 in
+  double cy = clamp(mcl_gain * err_y, -mcl_max_step_in, mcl_max_step_in);
+  if (fabs(cx) > 0.01 || fabs(cy) > 0.01) {
+    motion::mcl_fix_dx = cx;  motion::mcl_fix_dy = cy;
+    motion::mcl_fix_pending = true;
+    posted_dx = cx;  posted_dy = cy;        // the ledger, §14.6
+  }
+}
+```
+
+The pose is **never snapped to the estimate.** A jump in `x_pos` propagates directly into whatever
+is steering — `path::follow()` reads the pose every 10 ms and feeds it to the LTV feedback term
+(§16.4) — so the same reasoning that made a wall reset a smoothed delta applies with more force to
+something that fires 25 times a second.
+
+Two limits shape the response, and they dominate in different regimes. The cap binds while
+$|e| > c_{\max}/\gamma = 0.5/0.2 = 2.5$ in, giving a constant closing rate:
+
+$$
+\text{max drag} = \frac{c_{\max}}{\Delta t} = \frac{0.5\ \text{in}}{0.04\ \text{s}} = 12.5\ \text{in/s}
+$$
+
+Below 2.5 in the gain takes over and the error decays geometrically, $e_k = (1-\gamma)^k e_0$:
+
+$$
+k_{95\%} = \frac{\ln 0.05}{\ln 0.8} \approx 13.4\ \text{updates} \approx 0.54\ \text{s}
+$$
+
+So a 6 in error closes in roughly $7$ capped updates (280 ms) plus half a second of exponential —
+fast enough to matter inside a move, slow enough that **one bad update moves the robot half an
+inch** and the next one can undo it.
+
+`mcl_gain = 0` disables the correction entirely while leaving the filter and its telemetry running.
+That is **shadow mode**, and it is the primary validation tool (§14.13).
+
+Divergence is reported but not specially handled:
+
+```cpp
+if (err > 12.0) { /* motionMark, at most once per second */ }
+```
+
+There is deliberately no cutoff. A 12 in disagreement means either the filter or odometry is badly
+wrong, and there is no way to tell which from inside; the capped step is already a conservative
+response to both cases, and a hard cutoff would preferentially disable the filter exactly when a
+kidnap has made it the only thing that knows the truth.
+
+### 14.12 The RNG
+
+This is the project's first source of randomness. Two properties were wanted: cheap, and
+**reproducible**.
+
+```cpp
+static uint32_t rng_state = 0x4610C0DE;                 // FIXED seed, deliberately
+
+static uint32_t xorshift32() {
+  uint32_t x = rng_state;
+  x ^= x << 13;  x ^= x >> 17;  x ^= x << 5;
+  return rng_state = x;
+}
+static double frand() { return xorshift32() * (1.0 / 4294967296.0); }
+```
+
+The seed is fixed and must stay fixed: two identical runs then localize identically, which is the
+only way a filter this stochastic can be debugged against a log. Seeding from the clock would make
+every run unreproducible for no benefit — there is no adversary and no need for independence
+between runs.
+
+Gaussian samples come from the **Irwin–Hall** construction rather than Box–Muller:
+
+```cpp
+static double grand() {
+  double s = 0;
+  for (int i = 0; i < 12; i++) s += frand();
+  return s - 6.0;
+}
+```
+
+Twelve uniforms have mean 6 and variance $12 \times \frac{1}{12} = 1$, so the shifted sum is
+mean 0, variance 1 exactly — and 12 is chosen precisely because it makes the variance come out at
+1 with no scaling. It costs 12 multiply-adds against Box–Muller's `log`, `sqrt` and `cos`, and its
+support is bounded at $\pm 6\sigma$. **That truncation is a feature here**: an unbounded tail
+occasionally throws a particle across the field, where it contributes nothing but a wasted
+ray-cast.
+
+### 14.13 Threading, CPU, and the second pose-fix channel
+
+The filter runs in one background thread, spawned with the `static thread` idiom of §4.2:
+
+```cpp
+void start() { static thread t = thread(mclTask); (void)t; }
+```
+
+```cpp
+static void mclTask() {
+  while (true) {
+    if (!enabled) { wait(mcl_update_msec, msec); ... continue; }   // idle, cheap
+    double t0 = Brain.timer(msec);
+    updateOnce(dt_s);
+    double spent = Brain.timer(msec) - t0;
+    ...
+    double remain = mcl_update_msec - spent;
+    wait(remain > 5 ? remain : 5, msec);
+  }
+}
+```
+
+**The period is 40 ms, deliberately not 10.** Two independent reasons: the V5 distance sensor
+refreshes at roughly 20–30 Hz, so a faster loop would re-weight the same stale reading and
+artificially sharpen the cloud; and 40 ms keeps MCL off the 10 ms tick grid everything else in
+§4.3 shares. The loop subtracts its own compute time from the wait, so the period is the period
+rather than period-plus-work.
+
+Per-update cost at 200 particles and 4 valid beams: 800 `castRayToWall` calls (four dot products
+and a divide each) and 800 `exp` calls, plus the $O(N)$ resample. Measured through the `update_ms`
+column of the log this is expected under ~1.5 ms — **under 4% of one core** at a 40 ms cadence. If
+it ever creeps past ~5 ms, `mcl_particles` is the first thing to cut; nothing else in the filter is
+close.
+
+#### Why MCL does not share `pose_fix_*`
+
+MCL posts through its **own** channel, added alongside the wall resets':
+
+```cpp
+// custom/src/motion/odometry.cpp
+static void applyPendingPoseFix() {
+  if (motion::pose_fix_pending) { x_pos += motion::pose_fix_dx; ... }
+  if (motion::mcl_fix_pending)  { x_pos += motion::mcl_fix_dx;  ... }
+}
+```
+
+Sharing one flag would be a real bug, not a hypothetical one. A wall reset **blocks** on
+`pose_fix_pending` until the tracker consumes it (§13.11), and `skills1()` calls
+`resetPositionRight()` and `resetPositionFront()` mid-run — with MCL enabled and writing every
+40 ms, MCL would routinely overwrite a reset's `dx`/`dy` inside the window before the odom loop
+picked it up. A second channel also gives MCL its consumption receipt (§14.6), which the shared
+flag could not provide because the wall reset clears it too.
+
+Both systems stay enabled in skills and **reinforce** each other: a wall reset's delta arrives
+through the other channel, MCL counts it as motion, and the whole cloud shifts with it.
+
+### 14.14 Enabling it
+
+```cpp
+// custom/src/autons.cpp -- skills1()
+setPos(60, 4, 90);
+resetPositionFront();
+correct_angle = 90;
+
+mcl::initialize(x_pos, y_pos, mcl_seed_spread_in);   // seed AFTER the wall snap
+mcl::setEnabled(true);
+   ... the routine, wall resets and all, unchanged ...
+mcl::setEnabled(false);
+```
+
+The order matters: seeding happens after `setPos` **and** after the opening `resetPositionFront()`,
+so the cloud starts around the best pose available rather than around the routine's guess.
+
+`runDriver()` also calls `mcl::setEnabled(false)` near the top. Field control can cut an autonomous
+period off before its own disable line runs, and the filter would otherwise keep correcting the
+pose through driver control.
+
+Match autons never call `setEnabled(true)`, so they are unaffected by construction — there is no
+flag to forget.
+
+### 14.15 Validation
+
+Because the estimator is stochastic and the failure modes are subtle, it was validated in two
+places before the robot.
+
+**Off-robot simulation.** The algorithm was ported to Python with the constants copied verbatim
+from `tuning.cpp` — the same approach `docs/ltv-reference.py` takes for the LTV solver (§18.10).
+The simulated robot drives near walls with 2% odometry scale error, realistic sensor noise, and
+persistent per-sensor blockage episodes at fixed stack distances. This is what found the
+lost-cloud bug of §14.10. Results after the fix, across several RNG seeds:
+
+| Scenario | Final pose error |
+| --- | --- |
+| Drifting odometry (2% + noise; ~3 in unaided) | 0.1 – 0.4 in |
+| Kidnapped 6 in mid-run | recovers to < 0.7 in |
+| 30% of beams randomly blocked | 0.1 – 0.4 in |
+| Persistent stacks, ~60% beam coverage | 0.1 – 1.0 in, transients self-recovering |
+| Kidnap **and** persistent stacks | **not recovered** — see below |
+
+That last row is an honest limit, and it follows from §14.8: the 8 in short-gate rejects blocked
+beams, but it also rejects *honest* beams once the pose is more than 8 in wrong. Recovery from a
+large error therefore needs at least one unobstructed sensor. The wall resets, which remain in
+`skills1()`, are the backstop for exactly that case.
+
+**On-robot, in shadow mode.** With `mcl_gain = 0` the filter runs and reports without touching the
+pose. The debug screen (§23.1) carries the readout beside the odometry it should be compared
+against:
+
+```
+X:     55.20      M+55.4
+Y:    -48.75      M-48.6
+Theta: 90.15      n182 b3
+```
+
+`M` is the estimate, `n` is $N_{\text{eff}}$, `b` is how many of the four beams survived the gates.
+The prescribed sequence:
+
+1. **Refactor check.** Run an existing auton with wall resets and confirm the telemetry lines are
+   identical — this is what proves §14.4 changed no behaviour.
+2. **Static truth.** Park at three or four tape-measured spots, square and ~30° rotated. `M` should
+   land within ~1 in and `n` should stay high. `b` immediately shows a sensor being wrongly gated.
+3. **Stack test.** With a good estimate near a wall, put a stack between one sensor and the wall.
+   `b` should drop by one and `M` should **not** move.
+4. **Kidnap test.** Lift the robot and set it down 6 in away, which odometry cannot see. `M` should
+   diverge from `X`/`Y` by ~6 in within a second or two. Then set `mcl_gain = 0.2` and repeat: the
+   pose should converge back.
+5. **Shadow skills run** with `mcl_log = true`, then a live run at `mcl_gain = 0.2`.
+
+The log line is a CSV of `t, x_pos, y_pos, est_x, est_y, n_eff, beams, update_ms` — the last column
+being the live CPU budget check of §14.13.
+
+> **If shadow mode shows a constant offset along one axis, re-measure the sensor mounting offsets
+> before touching any sigma.** MCL is far more sensitive to them than the wall resets are: a reset
+> fires a handful of times a run, while MCL applies a mounting error 25 times a second, and it
+> converges the pose onto that error. Note that `front_sensor_offsetX = 6.5` and
+> `back_sensor_offsetX = 5.25` place both sensors well to the *right* of centre, which is worth
+> confirming against the actual robot.
+
+### 14.16 Complete gate and constant summary
+
+| Stage | Constant | Value | Purpose |
+| --- | --- | --- | ---: |
+| detection | — | — | `isObjectDetected()` false → skip |
+| range | `mcl_max_range_in` | 40 in | long beams are stack bait; also kills the ~9999 mm lost-target value |
+| beam finds a wall | — | — | pointing away / already past |
+| incidence | `mcl_max_incidence_deg` | 40° | specular return, error amplification (as §13.8) |
+| corner margin | `mcl_corner_margin_in` | 4 in | ranging on the adjoining wall (as §13.7) |
+| obstruction, short | `mcl_gate_short_in` | 8 in | **a stack, goal or robot in the beam** |
+| obstruction, long | `mcl_gate_long_in` | 15 in | physically implausible; noise or a missed wall |
+| all four rejected | — | — | **legal** — coast on odometry this update |
+
+| Behaviour | Constant | Value |
+| --- | --- | ---: |
+| particle count / ceiling | `mcl_particles` / `MCL_MAX_PARTICLES` | 200 / 300 |
+| update period | `mcl_update_msec` | 40 ms |
+| motion noise | `mcl_noise_floor_in` / `_per_in` / `_per_deg` | 0.02 in / 0.05 / 0.02 |
+| measurement noise | `mcl_sigma_in` + `mcl_sigma_slope`·z | 1.0 in + 0.02·z |
+| outlier mixture floor | `mcl_outlier_floor` | 0.08 |
+| resample trigger | `mcl_resample_neff_frac` | 0.5 |
+| injection | `mcl_inject_frac` / `mcl_inject_spread_in` | 2% / 8 in |
+| lost-cloud re-seed | `mcl_bad_updates_reseed` | 8 updates (320 ms) |
+| correction | `mcl_gain` / `mcl_max_step_in` | 0.2 / 0.5 in (**0 = shadow mode**) |
+| seeding / jump detection | `mcl_seed_spread_in` / `mcl_reseed_jump_in` | 2 in / 8 in |
+| console trace | `mcl_log` | `false` |
+
+---
+
+## 15 · Trajectory generation
 
 **Files:** `custom/include/path/trajectory.h` (166 lines), `custom/src/path/trajectory.cpp` (435 lines)
 
@@ -2950,7 +3758,7 @@ waypoints  →  cubic Hermite spline  →  even arc-length resampling
 
 Everything below the waypoint conversion runs in the **math frame** (§3.2).
 
-### 14.1 Data types
+### 15.1 Data types
 
 ```cpp
 struct Waypoint {
@@ -2996,7 +3804,7 @@ lim.v_start = fabs(robot_vel_in_s);
 > standstill it is not at and immediately ask for a deceleration. `fabs()` because the profile
 > works in unsigned speed; `dir` carries the sign.
 
-### 14.2 The cubic Hermite spline
+### 15.2 The cubic Hermite spline
 
 For each segment between waypoints $i$ and $i+1$, with $u \in [0,1]$:
 
@@ -3079,7 +3887,7 @@ $$
 
 The user can override per waypoint with a non-zero `tangent_len`.
 
-### 14.3 The cusp check
+### 15.3 The cusp check
 
 ```cpp
 for (int i = 0; i + 1 < count; i++) {
@@ -3097,7 +3905,7 @@ for (int i = 0; i + 1 < count; i++) {
 Note the check is on **consecutive waypoint headings**, not on the spline, and the 150° threshold
 leaves headroom below a true 180° reversal.
 
-### 14.4 Streaming arc-length resampling
+### 15.4 Streaming arc-length resampling
 
 The spline is naturally parameterized by $u$, which is **not** proportional to arc length — a
 segment can cover twice the distance in the second half of $u$ as in the first. Every downstream
@@ -3187,7 +3995,7 @@ to divide by. The profile below then works in **uniform** `resolution` steps and
 final sample's own $dt$ is biased by a couple of milliseconds — cheaper than carrying a per-sample
 $ds$.
 
-### 14.5 The curvature speed cap — two independent limits
+### 15.5 The curvature speed cap — two independent limits
 
 ```cpp
 double W = distance_between_wheels;
@@ -3228,7 +4036,7 @@ $$
 This is the dimensionally honest analogue of `boomerang`'s `chase_power` heuristic (§11.6).
 `path_max_lat_accel = 90` in/s². "Lower it if paths drift wide on the tight corners."
 
-### 14.6 The forward and backward acceleration passes
+### 15.6 The forward and backward acceleration passes
 
 Both passes apply the same kinematic relation. For constant acceleration $a$ over a distance
 $\Delta s$:
@@ -3265,7 +4073,7 @@ constraints and is feasible everywhere.
 
 `path_max_decel = 65` in/s² exceeds `path_max_accel = 55` in/s² — **brakes beat accelerates**.
 
-### 14.7 `path_v_end` must not be zero — and this is a control-theory fact
+### 15.7 `path_v_end` must not be zero — and this is a control-theory fact
 
 ```cpp
 double path_v_end = 4.0;
@@ -3275,7 +4083,7 @@ double path_v_end = 4.0;
 > so at a dead stop the gain is **zero** and the controller has no authority at all — it stops
 > commanding anything and the robot parks wherever it happens to be.
 
-LTV has the same degeneracy for a different reason (§17.8): at $v = 0$ lateral error is formally
+LTV has the same degeneracy for a different reason (§18.8): at $v = 0$ lateral error is formally
 **uncontrollable**, because a differential drive cannot drive sideways.
 
 The prescribed pattern is therefore:
@@ -3290,7 +4098,7 @@ path::follow(tr, 6000, false, 12, 3);   // exit_radius = 3 in
 moveToPoint(0, 12, 1, 1200);            // the settle
 ```
 
-### 14.8 Time, acceleration, and angular rate
+### 15.8 Time, acceleration, and angular rate
 
 ```cpp
 double t = 0;
@@ -3354,7 +4162,7 @@ The ordering in the loop is load-bearing: $\omega$ is computed **before** $v$ is
 For a reverse trajectory, `theta` becomes the direction the robot **faces** (tangent $+\pi$), while
 $\kappa$, $\omega$ and the geometry stay in terms of the path itself.
 
-### 14.9 Lookup and cross-track scoring
+### 15.9 Lookup and cross-track scoring
 
 ```cpp
 Sample at(const Trajectory& tr, double t, int& cursor) {
@@ -3400,9 +4208,9 @@ $$
 > would floor the reported error at up to half an inch on a robot that is perfectly on the line.
 
 This is the **geometric** path error, and the distinction from reference error is central to how
-the followers are scored — see §15.5.
+the followers are scored — see §16.5.
 
-### 14.10 Diagnostics
+### 15.10 Diagnostics
 
 ```cpp
 void print(const Trajectory& tr) {
@@ -3429,11 +4237,11 @@ if (build_ms > 20) printf("# WARNING: path build took %.1f ms -- resolution too 
 
 ---
 
-## 15 · The feedforward model and the follower loop
+## 16 · The feedforward model and the follower loop
 
 **File:** `custom/src/path/ramsete.cpp` (367 lines) — hosts `follow()` for **both** controllers.
 
-### 15.1 Three stacked layers
+### 16.1 Three stacked layers
 
 | Layer | What it does | Tuned by |
 | --- | --- | --- |
@@ -3445,7 +4253,7 @@ if (build_ms > 20) printf("# WARNING: path build took %.1f ms -- resolution too 
 > correction. **If the robot does not follow a straight-line trajectory correctly with only layer 1
 > active, no amount of tuning at layer 3 will fix it — in either controller. Tune in that order.**
 
-### 15.2 The voltage model
+### 16.2 The voltage model
 
 $$
 V = k_S\operatorname{sgn}(v) + k_V v + k_A a
@@ -3479,7 +4287,7 @@ The derivation of the placeholders, from the tuning file:
 > $k_V \approx (12 - k_S)/48 \approx 0.23$. For $k_A$, roughly 15 lb accelerating at 60 in/s²
 > needs about 0.26 V across the drive, so $0.26/60 \approx 0.004$.
 
-### 15.3 `softSgn` — why a bare sign function is wrong
+### 16.3 `softSgn` — why a bare sign function is wrong
 
 ```cpp
 static double softSgn(double x, double band) {
@@ -3513,7 +4321,7 @@ double ff_kS_band_in_s  = 1.0;    // in/s,  linear
 double ff_kS_band_rad_s = 0.15;   // rad/s, angular
 ```
 
-### 15.4 The follower loop, tick by tick
+### 16.4 The follower loop, tick by tick
 
 ```cpp
 while (Brain.timer(msec) - start_time <= time_limit_msec) {
@@ -3625,7 +4433,7 @@ static void wheelVelUpdate() {
 **The A/B fairness property.** Everything except one line is shared between the two controllers,
 "which is exactly what makes an A/B between them a fair comparison."
 
-### 15.5 `FollowStats` — geometric error, not reference error
+### 16.5 `FollowStats` — geometric error, not reference error
 
 ```cpp
 struct FollowStats {
@@ -3650,7 +4458,7 @@ $$
 rolling when `exit` is true — so it is the settled miss, not the miss at the instant the loop
 broke.
 
-### 15.6 Fallback behaviour
+### 16.6 Fallback behaviour
 
 ```cpp
 bool use_ltv = (path_follower == Follower::LTV);
@@ -3673,11 +4481,11 @@ rather than zero:
 
 ---
 
-## 16 · Ramsete
+## 17 · Ramsete
 
 **Files:** `custom/include/path/ramsete.h`, control law in `custom/src/path/ramsete.cpp`
 
-### 16.1 The error state
+### 17.1 The error state
 
 All three controllers in this project (Ramsete, LTV, and conceptually the point moves) work with
 the **reference pose expressed in the robot's frame**:
@@ -3705,7 +4513,7 @@ double e_th = wrapPi(rtheta - ptheta);
 **This block is byte-identical in `ramsete()` and `ltv()`.** The controllers differ only in what
 they do with it.
 
-### 16.2 The control law
+### 17.2 The control law
 
 ```cpp
 double k = 2.0 * zeta * sqrt(rw * rw + b * rv * rv);
@@ -3742,7 +4550,7 @@ That last term is the heart of it. A differential drive cannot correct lateral e
 has to *steer* into it, and it can only steer effectively while moving. The $v_r$ factor encodes
 exactly that.
 
-### 16.3 The two numerical guards
+### 17.3 The two numerical guards
 
 **`sinc` has a removable singularity that must be handled:**
 
@@ -3764,7 +4572,7 @@ $$
 > **flips sign** with $v_r$ — which is right: a reversing robot steers the opposite way to correct
 > the same lateral error.
 
-### 16.4 The units trap on `b`
+### 17.4 The units trap on `b`
 
 This is the single largest trap in the file, and it is called out in three places.
 
@@ -3794,7 +4602,7 @@ path harder (and rings if pushed).
 > Both are **far less important than the feedforward** above — if paths are tracking badly, look at
 > kV/kA first.
 
-### 16.5 Why LTV replaced it as the default
+### 17.5 Why LTV replaced it as the default
 
 The rollback switch is one line:
 
@@ -3821,14 +4629,14 @@ The argument for the switch, from `docs/ltv-tuning.md`:
 
 ---
 
-## 17 · LTV — the LQR-based follower
+## 18 · LTV — the LQR-based follower
 
 **Files:** `custom/include/path/ltv.h` (84 lines), `custom/src/path/ltv.cpp` (405 lines)
 
 > No Eigen, no heap, no matrix bigger than 2×2 — the whole thing is a few hundred microseconds of
 > arithmetic, solved once at startup.
 
-### 17.1 The linearized error dynamics
+### 18.1 The linearized error dynamics
 
 Take the same error state $\mathbf{e} = [e_x\ e_y\ e_\theta]^\top$ that Ramsete uses. Linearizing
 the unicycle error dynamics about a reference travelling at speed $v$ with zero turn rate, and
@@ -3844,7 +4652,7 @@ Reading $A$ physically: **the only coupling in the whole system is that heading 
 lateral error at a rate proportional to speed** ($\dot e_y = v\,e_\theta$). That is the entire
 content of "a differential drive steers into lateral error."
 
-### 17.2 $A$ is nilpotent, so the discretization is exact
+### 18.2 $A$ is nilpotent, so the discretization is exact
 
 $$
 A^2 = 0
@@ -3866,7 +4674,7 @@ B_d = \left(\int_0^{dt} e^{A\tau}\,\mathrm{d}\tau\right) B = \left(I\,dt + \tfra
 \begin{bmatrix} dt & 0\\ 0 & v\,dt^2/2\\ 0 & dt\end{bmatrix}
 $$
 
-### 17.3 The problem splits into two independent LQRs
+### 18.3 The problem splits into two independent LQRs
 
 Look at the sparsity of $B_d$: **$e_x$ is driven only by the first input and touches nothing else,
 while $e_y$ and $e_\theta$ are driven only by the second.** With a diagonal $Q$ and $R$ the problem
@@ -3888,7 +4696,7 @@ struct LtvGains {
 };
 ```
 
-### 17.4 The cost — Bryson's rule
+### 18.4 The cost — Bryson's rule
 
 $$
 Q = \operatorname{diag}\!\left(\frac{1}{q_x^2},\ \frac{1}{q_y^2},\ \frac{1}{q_\theta^2}\right),
@@ -3934,7 +4742,7 @@ The symptom table from `tuning.cpp`:
 `ltv_dt` is insensitive: "over 0.008 to 0.012 the gains move about 1.5%, which is far below what
 the tolerances are known to within, so there is no reason to chase the real loop jitter with it."
 
-### 17.5 Block 1 — along-track, scalar, closed form
+### 18.5 Block 1 — along-track, scalar, closed form
 
 With $a = 1$ and $b = dt$, the scalar discrete algebraic Riccati equation (DARE) is
 
@@ -3970,7 +4778,7 @@ Critically, **$v$ does not appear in block 1 at all**. That is why `k1` is a sin
 than a table column, and why *"the 'time varying' in the controller's name is entirely about $k_2$
 and $k_3$."*
 
-### 17.6 Block 2 — lateral + heading, 2×2 with one input
+### 18.6 Block 2 — lateral + heading, 2×2 with one input
 
 $$
 A = \begin{bmatrix} 1 & v\,dt\\ 0 & 1\end{bmatrix},\quad
@@ -4046,7 +4854,7 @@ Implementation details that matter:
 - The final gain extraction is $K = (R + B^\top P B)^{-1}B^\top P A$, i.e.
   $k_2 = g_0/s$ and $k_3 = g_1/s$.
 
-### 17.7 Building the table
+### 18.7 Building the table
 
 ```cpp
 static const int ROWS = 41;     // NOT in tuning.cpp -- it dimensions a static array
@@ -4093,7 +4901,7 @@ bool ltvBuildTable() {
 - **It fails closed on a nonsensical cost.** Bryson's rule divides by each tolerance, so a zero is
   an *infinite gain* and a negative one is an LQR problem with no solution at all.
 
-### 17.8 Gain scheduling — reverse and the near-zero degeneracy
+### 18.8 Gain scheduling — reverse and the near-zero degeneracy
 
 ```cpp
 LtvGains ltvGainsAt(double v) {
@@ -4145,9 +4953,9 @@ $|v|$**:
 > The fade is the honest extrapolation — the true $k_2$ does go to zero with $v$ — and it also
 > stops a stale lateral gain from sitting there commanding a turn while the robot is stopped.
 
-The practical consequence is the one `path_v_end` already exists for (§14.7).
+The practical consequence is the one `path_v_end` already exists for (§15.7).
 
-### 17.9 The control law
+### 18.9 The control law
 
 ```cpp
 Command ltv(double px, double py, double ptheta,
@@ -4178,7 +4986,7 @@ $$
 > harder than Ramsete would; **a follower that far off its path has already lost, and the stall
 > watchdog in `follow()` is the backstop.**
 
-### 17.10 Verification
+### 18.10 Verification
 
 The solver is **verified off-robot**, and re-verifiable in one command:
 
@@ -4206,7 +5014,7 @@ project: `path::print()` for the trajectory, `ltvPrintTable()` for the gains, `R
 for the characterization solver, and `printPosController()` for the two encoder scales.
 ---
 
-## 18 · The cascade lift
+## 19 · The cascade lift
 
 **Files:** `custom/include/subsystems/cascade.h` (226 lines), `custom/src/subsystems/cascade.cpp`
 (1,104 lines, of which ~280 are a commented ARCHIVE of the previous design)
@@ -4215,11 +5023,11 @@ The single most complex subsystem on the robot. It owns `left_cascade` and `righ
 nothing else — the intake used to be part of it, mechanically ratcheted to the lift, and that
 ratchet is gone.
 
-### 18.1 Conventions
+### 19.1 Conventions
 
 - **Height 0 is the lift resting on the floor**, growing as the lift rises.
 - Heights are in **LIDAR INCHES** — the scale every auton height was written against, which is
-  *not* the same as a tape measure (see §18.4).
+  *not* the same as a tape measure (see §19.4).
 - **Raising the lift is `spin(reverse, ...)` on both motors**, so the reported motor position
   *falls* as the lift rises. `revolutions()` negates to counter this:
 
@@ -4234,7 +5042,7 @@ double revolutions() {
 > backlash; averaging costs nothing and survives one flaky encoder better than trusting either
 > alone.
 
-### 18.2 Two sensors, one height
+### 19.2 Two sensors, one height
 
 Neither sensor is good everywhere, and **each is good where the other is not**:
 
@@ -4261,7 +5069,7 @@ $$
 > offset instead keeps the signal **continuous and monotonic** through the handoff in both
 > directions.
 
-### 18.3 `syncFromLidar` — four tests before a reading is believed
+### 19.3 `syncFromLidar` — four tests before a reading is believed
 
 Called once per tick from `driveLift()`, i.e. **whenever anything is commanding the motors** —
 which is the only time the reference can drift.
@@ -4388,7 +5196,7 @@ a move, corrections larger than `cascade_sync_snap_in = 0.3` in are fed in at
 `cascade_sync_rate_in_s = 2` in/s, i.e. 0.02 in per tick — *"a ~0.36 V kick through
 `cascade_kd`, small enough to disappear into the move."*
 
-### 18.4 `cascade_in_per_rev` — and the live self-measurement
+### 19.4 `cascade_in_per_rev` — and the live self-measurement
 
 ```cpp
 double cascade_in_per_rev = 1.47;
@@ -4444,7 +5252,7 @@ the good band matters: it corrects the accumulated error rather than letting it 
 direction is flipped relative to what `cascade.cpp` assumes; fix the reverse flags in
 `config/devices.cpp` rather than papering over it with a negative number.
 
-### 18.5 The bottom limit — the limit switch IS the bottom
+### 19.5 The bottom limit — the limit switch IS the bottom
 
 **The physical problem:** the lift hangs from a string on a winch. Drive down after it is already
 on the ground and **the string pays out its slack and re-wraps the other way around the spool,
@@ -4474,7 +5282,7 @@ was not:
 > What is lost with it: a stage binding partway down is no longer detected. The limit switch cannot
 > see that — the lift never reaches it.
 
-### 18.6 The landing sequence — debounce, latch, re-seat
+### 19.6 The landing sequence — debounce, latch, re-seat
 
 **`updateLimit()` is deliberately asymmetric:**
 
@@ -4569,7 +5377,7 @@ Any **up** command ends the landing. So does the lift sitting more than
 > that is somebody lifting it by hand, or the string having re-wrapped — **not an overshoot** — and
 > creeping further up would be the exact wrong response.
 
-### 18.7 `atBottom()` — the layered answer
+### 19.7 `atBottom()` — the layered answer
 
 ```cpp
 bool atBottom() {
@@ -4613,7 +5421,7 @@ The failure-mode asymmetry is worth stating explicitly (from `config/devices.h`)
 **The only latch is `landed`,** and `driveLift()` drops it on any up command, so nothing can get
 stuck on.
 
-### 18.8 `driveLift()` — the sole path to the motors
+### 19.8 `driveLift()` — the sole path to the motors
 
 **Nothing outside this function may spin `left_cascade` / `right_cascade`.** Three claimants — the
 PID worker, `dropToPin()`, and `manualControl()` — all go through it.
@@ -4647,7 +5455,7 @@ static void driveLift(double volts) {
 > `stop(hold)` every tick is **idempotent**, so a driver leaning on L1 does not strobe the motors,
 > and holding keeps the string **taut** instead of letting the lift settle and pay out slack.
 
-### 18.9 The ownership protocol
+### 19.9 The ownership protocol
 
 Only one thing may drive the cascade motors at a time. The handoff is:
 
@@ -4708,7 +5516,7 @@ cascade::moveTo(6);
 while (cascade::isPidActive()) wait(10, msec);
 ```
 
-### 18.10 The PID worker
+### 19.10 The PID worker
 
 ```cpp
 static void pidTask() {
@@ -4806,7 +5614,7 @@ if (!atBottom()) out += cascade_kf;
 **Fresh PID per move**, which also means the gains are re-read from the globals every time — so a
 tuner writing `cascade_kp` takes effect on the very next move.
 
-### 18.11 The cascade PID's envelope, and why the integral is large
+### 19.11 The cascade PID's envelope, and why the integral is large
 
 ```cpp
 double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
@@ -4834,7 +5642,7 @@ The documented tuning procedure:
 >    $k_i = 0.02$–$0.05$. The lift holds its height with `stop(hold)` after arrival, so a small
 >    steady-state error is not fatal.
 
-### 18.12 `dropToPin` and `manualControl`
+### 19.12 `dropToPin` and `manualControl`
 
 ```cpp
 void dropToPin(double heightIn, double timeLimitMsec, double maxVolts) {
@@ -4871,7 +5679,7 @@ the worker enforces the real limit itself.
 
 **Manual input always beats an active PID move.**
 
-### 18.13 Where zero comes from
+### 19.13 Where zero comes from
 
 ```cpp
 void zeroHeight() {
@@ -4896,7 +5704,7 @@ forgiven rather than permanent."*
 
 `runDriver()` deliberately does **not** reset the cascade encoders, for the same reason.
 
-### 18.14 Diagnostics exposed
+### 19.14 Diagnostics exposed
 
 | Accessor | Meaning |
 | --- | --- |
@@ -4921,7 +5729,7 @@ forgiven rather than permanent."*
 > `lidarRejects` climbing steadily whenever the cascade is up past ~11 in **is the gate doing its
 > job, not a fault.** It climbing while the height is visibly **wrong** is a fault.
 
-### 18.15 The ARCHIVE section
+### 19.15 The ARCHIVE section
 
 The last ~280 lines of `cascade.cpp` are a fully commented-out **ARCHIVE** of the pre-encoder,
 lidar-only design, collected from four places in the file so the live code reads in one pass.
@@ -4933,11 +5741,11 @@ lidar-only design, collected from four places in the file so the live code reads
 
 ---
 
-## 19 · Color sorting
+## 20 · Color sorting
 
 **Files:** `custom/include/subsystems/colorsort.h` (132 lines), `custom/src/subsystems/colorsort.cpp` (692 lines)
 
-### 19.1 The game problem
+### 20.1 The game problem
 
 Pins are **two-tone** and there are exactly four of them — **red/blue, yellow/blue, yellow/red,
 yellow/yellow** — and each can be intaked either end first. The sorter reads **both ends** as the
@@ -4946,7 +5754,7 @@ pin crosses `pin_color`, which tells it which type of pin it is *and* which way 
 
 **What "the wrong way" means is a TABLE, not a rule.**
 
-### 19.2 The policy table
+### 20.2 The policy table
 
 ```cpp
 // custom/src/config/tuning.cpp
@@ -4972,7 +5780,7 @@ whose leading end was not our colour, **including pins with no end of our colour
 > a yellow/red pin on blue alliance came out non-blue whichever way round it went, so **the whole
 > ~1 s flip sequence was spent to change nothing.**
 
-### 19.3 Reading a pin
+### 20.3 Reading a pin
 
 **Hue classification** — three bands, two edges:
 
@@ -5037,7 +5845,7 @@ Two details that are easy to miss:
 `colorsort_lead_settle_msec = 30` **must be at least `colorsort_integration_msec = 25`** or the
 read counts smeared entry samples.
 
-### 19.4 Pin type from the SET of bands — a self-validating design
+### 20.4 Pin type from the SET of bands — a self-validating design
 
 ```cpp
 static PinType pinTypeFor(bool saw_red, bool saw_yellow, bool saw_blue) {
@@ -5066,7 +5874,7 @@ those through untouched**:
 > a partial reading is worse than no reading, because acting on one **turns correctly-oriented pins
 > around**.
 
-### 19.5 The decision — four ways to pass, one to flip
+### 20.5 The decision — four ways to pass, one to flip
 
 ```cpp
 PieceColor want = desiredLead(expected_color, pin.type);
@@ -5095,7 +5903,7 @@ tuning."*
 > what makes those edits take effect on the next pin with no reboot. Same reasoning as cascade
 > rebuilding its PID from the globals per move.
 
-### 19.6 The flip sequence
+### 20.6 The flip sequence
 
 ```cpp
 power = colorsort_slow_power_pct;                       // 70 %
@@ -5170,7 +5978,7 @@ The sorter slows down **before** deciding, not after:
 > Pins that turn out to need nothing pay this brief crawl and then resume — **that is the price of
 > identifying the pin properly rather than guessing from a single tick.**
 
-### 19.7 The four threads
+### 20.7 The four threads
 
 ```cpp
 void start() {
@@ -5200,7 +6008,7 @@ flip sequence — so the monitor still reports pieces the sorter was too busy to
 `colorsort_time_limit_msec`, restarting its timer on any detection, so the piston stays extended as
 long as pieces keep passing.
 
-### 19.8 The console trace — a diagnostic contract
+### 20.8 The console trace — a diagnostic contract
 
 Logging is `colorsort_log`, on by default while the sorter is being debugged (**turn it off for
 competition**). Every line carries the brain timer in ms, which is what lets a `monitorTask` line
@@ -5238,7 +6046,7 @@ because it separates failures that look identical from across the field:
 | `raw=` disagrees with the sorter's type | `raw=` is inferred from *unconfirmed* samples; where the two disagree, `colorsort_confirm_ticks` is the difference |
 | hue span near 360 (e.g. 3..357) | hue wrapped through zero; `classifyHue()` has no wrap handling, so the high samples land in Blue |
 
-### 19.9 Cooperation with the intake
+### 20.9 Cooperation with the intake
 
 The sorter **does not own the intake motor**. It publishes a power:
 
@@ -5256,7 +6064,7 @@ slows, stops, and reverses the roller mid-flip **without fighting the driver for
 > is the safe failure** — the alternative is staging a flip against a pin that is not the one we
 > just read — and the trace calls it out as `CUT SHORT`.
 
-### 19.10 History note
+### 20.10 History note
 
 There used to be **two** optical sensors, mounted either side of the intake and hue-averaged so a
 piece sitting off-centre on one of them still classified. The second was removed in hardware, so
@@ -5266,9 +6074,9 @@ piece sitting off-centre on one of them still classified. The second was removed
 
 ---
 
-## 20 · Intake, claw, and driver chassis control
+## 21 · Intake, claw, and driver chassis control
 
-### 20.1 Intake
+### 21.1 Intake
 
 **Files:** `custom/include/subsystems/intake.h` (88), `custom/src/subsystems/intake.cpp` (169)
 
@@ -5362,7 +6170,7 @@ Design points:
 `pieceAtFlip()` is defined **once**, in `colorsort`, and both the sorter and the loader read it
 through there **so they cannot disagree about where "in the intake" is.**
 
-### 20.2 Claw
+### 21.2 Claw
 
 **Files:** `custom/include/subsystems/claw.h` (68), `custom/src/subsystems/claw.cpp` (92)
 
@@ -5412,7 +6220,7 @@ threshold. That was replaced with an explicit button:
 > the latch depended on `cascade::isIntaking()`, which no longer exists now that the intake is its
 > own subsystem.
 
-### 20.3 Driver chassis control
+### 21.3 Driver chassis control
 
 **Files:** `custom/include/subsystems/chassis.h` (42), `custom/src/subsystems/chassis.cpp` (67)
 
@@ -5478,13 +6286,13 @@ float deadband(float input, float width) {
 `controlNormalized()` does.
 ---
 
-## 21 · The selector
+## 22 · The selector
 
 **Files:** `custom/include/selector.h` (48), `custom/src/selector.cpp` (409)
 
 The pre-match brain touchscreen. The V5 brain screen is **480 × 240 px**.
 
-### 21.1 Screen geometry
+### 22.1 Screen geometry
 
 ```cpp
 static const int SCREEN_W = 480, SCREEN_H = 240;
@@ -5509,7 +6317,7 @@ be reachable without growing `GRID_ROWS` — and past that "the cells get too sh
 
 **This is why the SORT screen is reached from a header chip rather than a grid cell**, and why the
 debug-only tuning routines are dispatched by a `switch` in `autons::run()` instead of being added
-to the table (§24.2).
+to the table (§25.2).
 
 The SORT and BACK chips sit in the **same place**, so the tap that opens the screen and the tap
 that closes it are in the same spot.
@@ -5517,7 +6325,7 @@ that closes it are in the same spot.
 `SORT_ROWS` is taken from the policy table's own row count, "so a row added to `colorsort_policy[]`
 cannot end up off the bottom of the screen unnoticed."
 
-### 21.2 Nothing here blocks
+### 22.2 Nothing here blocks
 
 ```cpp
 void start() {
@@ -5529,7 +6337,7 @@ void start() {
 > `start()` spawns a thread and returns, so pre-auton finishes and **autonomous is never left
 > waiting on a tap that may not come.**
 
-### 21.3 Defaults — forgetting to select runs a real auton
+### 22.3 Defaults — forgetting to select runs a real auton
 
 ```cpp
 Routine  routine()  { return routine_selected  ? selected_routine  : default_routine; }
@@ -5555,7 +6363,7 @@ bool debug = false;
 > ⚠️ **`debug = true` in `config/tuning.cpp` skips the selector entirely.** The brain shows live
 > telemetry and the defaults are used. **Set it to `false` before a competition.**
 
-### 21.4 Touch handling
+### 22.4 Touch handling
 
 ```cpp
 static void waitForRelease() {
@@ -5582,7 +6390,7 @@ colorsort::setAlliance(selected_alliance);
 edit_mode = colorsort::expected();   // open the sort screen on the column that actually applies
 ```
 
-### 21.5 The sort-policy screen
+### 22.5 The sort-policy screen
 
 Tapping a row **cycles that pin's setting**; tapping the header cycles which **column** is being
 edited.
@@ -5641,28 +6449,38 @@ next pin with no reboot.**
 
 ---
 
-## 22 · Telemetry and scoring
+## 23 · Telemetry and scoring
 
 **Files:** `custom/include/telemetry.h` (158), `custom/src/telemetry.cpp` (557)
 
 > None of this affects how the robot behaves. **It is safe to comment any of it out** — with one
-> exception: `MoveStats` (§22.4), which the PID auto-tuner reads.
+> exception: `MoveStats` (§23.4), which the PID auto-tuner reads.
 
-### 22.1 The live debug screen
+### 23.1 The live debug screen
 
 Runs at 20 Hz when `debug` is true, for the whole session — *"so it is also live during
 autonomous — handy for watching an auton drift."*
 
 Layout (three columns of information on a 480 × 240 screen):
 
-| Left column | Right column |
-| --- | --- |
-| `X`, `Y`, `Theta` — the odom pose | `Lift` — the **fused** height |
-| `Btm` — `BOTTOM` / `RESEAT` / `-` | `Tgt`, `Out` — the active move |
-| `Keep` — which colour the sorter keeps | `Src` — `LIDAR` or `ENC` |
-| `Sees` — detected colour + live hue | `Lidr` — raw sensor (−1 = nothing) |
-| `Pin` — last identified pin + lead initial | `Rev` — raw encoder |
-| `Intake` — published power | `in/rev` — the live scale estimate |
+| Left column (x = 20) | Centre strip (x = 155) | Right column (x = 250) |
+| --- | --- | --- |
+| `X`, `Y`, `Theta` — the odom pose | `M…` — the MCL estimate | `Lift` — the **fused** height |
+| `Btm` — `BOTTOM` / `RESEAT` / `-` | `n`, `b` — $N_{\text{eff}}$, beams used | `Tgt`, `Out` — the active move |
+| `Keep` — which colour the sorter keeps | | `Src` — `LIDAR` or `ENC` |
+| `Sees` — detected colour + live hue | | `Lidr` — raw sensor (−1 = nothing) |
+| `Pin` — last identified pin + lead initial | | `Rev` — raw encoder |
+| `Intake` — published power | | `in/rev` — the live scale estimate |
+
+The centre strip appears **only while MCL is enabled** (§14.14), and it is placed there rather
+than in a column of its own so the estimate sits directly beside the `X`/`Y` it is meant to be
+compared against:
+
+```
+X:     55.20      M+55.4
+Y:    -48.75      M-48.6
+Theta: 90.15      n182 b3
+```
 
 The comments turn this into a diagnostic procedure:
 
@@ -5673,6 +6491,9 @@ The comments turn this into a diagnostic procedure:
 > - `Pin` **holds its value between pins on purpose.** Holding a stale value while pins are visibly
 >   crossing means the reads are coming back `Unknown` — go to the console trace and look for
 >   `CUT SHORT` or `MULTI-BAND`.
+> - In **shadow mode** (`mcl_gain = 0`) `M` should track the truth while `X`/`Y` drift away from
+>   it. `n` near `mcl_particles` is a healthy cloud, `n` near 1 a collapsed one; `b` dropping to 0
+>   means every beam was gated, which mid-field is normal (§14.8).
 
 The colour-sort block uses **25 px line spacing** rather than the 30 px the rest of the screen
 uses, because 30 px would put the fourth line off the bottom of a 240 px screen and both other
@@ -5688,7 +6509,7 @@ Brain.Screen.printAt(250, 120, false, "Src:   %s", ...);
 > It has to be spelled out whenever the first format argument is itself a string, or the call is
 > ambiguous between `printAt`'s two overloads.
 
-### 22.2 The full cascade sensor log
+### 23.2 The full cascade sensor log
 
 ```cpp
 printf("t,lift,tgt,out,lidar_in,raw_mm,det,valid,size,src,rev,off,inrev,btm,drops,rej,amps,floor,lim,rsl,swr\n");
@@ -5717,7 +6538,7 @@ short burst of `rsl=1` just before.**
 Both this and `startMotionRun` begin with a blank line, because "the terminal usually has boot
 chatter in it, and this makes the start of a capture unambiguous when it gets pasted somewhere."
 
-### 22.3 The drive motion log
+### 23.3 The drive motion log
 
 Gated on `motion_log`, called by the motion primitives (not by auton code).
 
@@ -5820,7 +6641,7 @@ if (exit) wait(150, msec);
 This is why the tuning file warns: **turn `motion_log` off at a competition** — it costs 150 ms of
 auton time per settling move, plus the printing itself.
 
-### 22.4 `MoveStats` — the machine-readable channel
+### 23.4 `MoveStats` — the machine-readable channel
 
 This is the one part of telemetry that is not optional. It is accumulated from the **same
 `motionBegin/Tick/End` hooks**, but **on every tick and whether or not `motion_log` is on**:
@@ -5929,7 +6750,7 @@ void motionEnd(const char* reason, bool exit) {
 `setSettleBand()` is set per trial by the tuner, "because it is the only caller that knows which
 [unit] is running."
 
-### 22.5 `watchCascadeMove`
+### 23.5 `watchCascadeMove`
 
 A blocking watcher for the manual lift tuning routine, streaming to both the brain screen and the
 console every 50 ms:
@@ -5948,7 +6769,7 @@ The 10 s ceiling is a safety net "if a move somehow never clears `isPidActive()`
 wait before the FINAL line lets the lift settle on the brake-hold before the final error is read.
 ---
 
-## 23 · The tuners
+## 24 · The tuners
 
 **Files:** `tuner/sysid.{h,cpp}` (626), `tuner/sweep.{h,cpp}` (323), `tuner/autotune.{h,cpp}` (552),
 `tuner/pidtune.{h,cpp}` (847) — 2,348 lines, or about 16% of the codebase.
@@ -5972,7 +6793,7 @@ All of them are reachable **only** by setting `debug = true` and `default_routin
 > because all of them drive the robot at speed across a large area, and **none of them belong one
 > mis-tap away on a competition screen.**
 
-### 23.1 `tuner::characterize()` — drivetrain system identification
+### 24.1 `tuner::characterize()` — drivetrain system identification
 
 **Model:**
 
@@ -6276,7 +7097,7 @@ if (fl.r2 < 0.95) {
 }
 ```
 
-### 23.2 The shared trial harness
+### 24.2 The shared trial harness
 
 **File:** `tuner/autotune.cpp`, used by `sweepRamsete()`, `sweepLTV()` and `autotune()`.
 
@@ -6350,7 +7171,7 @@ The final `setPos(x_pos, y_pos, trial_start_h)` re-seeds the heading **through t
 protocol** (§5.4) so the trackers pick up the corrected pose rather than continuing from their own
 accumulated one.
 
-### 23.3 `tuner::autotune()` — the automated LTV tune
+### 24.3 `tuner::autotune()` — the automated LTV tune
 
 **~4 minutes, unattended.** Structure: save → preflight → noise floor → coordinate descent →
 restore → report.
@@ -6526,7 +7347,7 @@ written as the success branch:
 # worth time is the feedforward (tuner::characterize) or odometry.
 ```
 
-### 23.4 `sweepRamsete()` and `sweepLTV()` — the 90-second manual option
+### 24.4 `sweepRamsete()` and `sweepLTV()` — the 90-second manual option
 
 > **THESE ARE THE NINETY-SECOND OPTION.** `tuner::autotune()` searches more of the space, runs
 > unattended, and — the part that actually matters — **measures the robot's own run-to-run spread
@@ -6567,7 +7388,7 @@ Both force their own controller for the duration and restore `path_follower`, th
 `motion_log` on the way out. Both prompt the human to re-place the robot once mid-run
 (`placeRobot(8)`), "since the robot has been driven back and forth several times by now."
 
-### 23.5 `tuner::tunePid*()` — the four automated PID tunes
+### 24.5 `tuner::tunePid*()` — the four automated PID tunes
 
 **File:** `tuner/pidtune.cpp` (734 lines). Four entry points, **one search**:
 
@@ -6790,11 +7611,11 @@ double med = (n_base > 2) ? (sum - lo - hi) / (n_base - 2) : sum / n_base;
 `pidtune_baseline_runs` is clamped into $[3, 7]$.
 ---
 
-## 24 · Autonomous routines
+## 25 · Autonomous routines
 
 **Files:** `custom/include/autons.h` (78), `custom/src/autons.cpp` (749)
 
-### 24.1 The routine table and how to add one
+### 25.1 The routine table and how to add one
 
 ```cpp
 struct Entry {
@@ -6825,9 +7646,9 @@ const int count = sizeof(table) / sizeof(table[0]);
 3. add one row to `table[]`
 
 The selector picks it up automatically. **The grid fits exactly 10 and the table fills all 10** —
-past that, grow `GRID_ROWS` in `selector.cpp` (§21.1).
+past that, grow `GRID_ROWS` in `selector.cpp` (§22.1).
 
-### 24.2 Debug-only routines, dispatched before the table
+### 25.2 Debug-only routines, dispatched before the table
 
 ```cpp
 void run(Routine id) {
@@ -6855,7 +7676,7 @@ void run(Routine id) {
 `name()` mirrors the same switch so the controller readout says what is about to run instead of
 `"?"`.
 
-### 24.3 `runAutonomous`
+### 25.3 `runAutonomous`
 
 ```cpp
 void runAutonomous() {
@@ -6879,7 +7700,7 @@ void runAutonomous() {
 The elapsed time on the controller screen is there so *"you can see at a glance whether the routine
 finished or ran out of match time."*
 
-### 24.4 The vocabulary a routine is written in
+### 25.4 The vocabulary a routine is written in
 
 ```cpp
 setPos(12, -60, 180);       // tell odometry where we're starting -- ALWAYS FIRST
@@ -6907,7 +7728,7 @@ driveTo(3, 500, false);     // false = don't settle, chain into the next move
 **To capture waypoints:** drive the robot where you want it by hand, tap **X**, and copy the
 printed `(x, y, heading)` out of the terminal.
 
-### 24.5 The shared opening
+### 25.5 The shared opening
 
 ```cpp
 static void startFromBackWall(const char* label, double start_y, double start_heading) {
@@ -6963,7 +7784,7 @@ burning its full time limit pushing on the goal.
 > the opening, so folding it in here would mean **four flags and a helper that does nothing
 > recognisable.**
 
-### 24.6 The routines
+### 25.6 The routines
 
 | Routine | Start pose | Shape |
 | --- | --- | --- |
@@ -6972,7 +7793,7 @@ burning its full time limit pushing on the goal.
 | `topCup` | (60, −4) h=90 | shared opening → corner work → back out for a second goal |
 | `bottomCup` | (60, 4) h=270 | shared opening → corner work → stop |
 | `oneEach` | (60, 4) h=270 | shared opening → cross for the second cup |
-| `skills1` | (60, 4) h=90 | programming skills: `awpAuto`'s opening, then match-load and cycle repeatedly |
+| `skills1` | (60, 4) h=90 | programming skills: `awpAuto`'s opening, then match-load and cycle repeatedly. **The only routine that enables MCL** (§14.14) |
 | `trackingTest` | (0, 48) h=0 | prints the pose every 3 s forever — push the robot by hand and watch it track |
 | `calibratePID(1..3)` | (0,0,0) | fixed test move + a pose readout |
 | `pathTest` | (0, −60) h=0 | build, print and follow one demo S-curve |
@@ -6985,7 +7806,7 @@ alternative approaches sit inline as `//`-disabled lines. Retired routes are col
 > points and wrote them down — and re-deriving a route is much more work than reading one.
 > **None of this is live code.** Treat every line as a starting point to re-test.
 
-### 24.7 `pathTest` — the demo, and the verification discipline
+### 25.7 `pathTest` — the demo, and the verification discipline
 
 ```cpp
 static void pathTest() {
@@ -7021,9 +7842,9 @@ static void pathTest() {
 > obvious in this CSV — **k2 and k3 should rise smoothly with speed and nothing should be
 > negative** — and invisible on the field.
 
-The `exit_radius` + settling move pattern is the prescribed way to end every path (§14.7).
+The `exit_radius` + settling move pattern is the prescribed way to end every path (§15.7).
 
-### 24.8 `calibratePID` and `trackingTest` — a recurring API trap
+### 25.8 `calibratePID` and `trackingTest` — a recurring API trap
 
 Both open with a comment about the same mistake:
 
@@ -7105,6 +7926,34 @@ referenced by the motion library and **must not be renamed**.
 | `wall_reset_settle_msec` | 150 | ms | wait for the two gates above |
 | `wall_reset_min_signal` | 0 | — | disabled |
 | `wall_reset_max_range_in` | 100.0 | in | |
+
+### Monte Carlo Localization (§14)
+
+| Constant | Value | Units | Purpose |
+| --- | ---: | --- | --- |
+| `MCL_MAX_PARTICLES` | 300 | — | `#define`; sizes the five static arrays (12 KB `.bss`) |
+| `mcl_particles` | 200 | — | live count, clamped to the above |
+| `mcl_update_msec` | 40 | ms | sensor refresh is 20–30 Hz; faster re-weights stale data |
+| `mcl_noise_floor_in` | 0.02 | in | prediction spread every update regardless |
+| `mcl_noise_per_in` | 0.05 | in/in | prediction spread per inch travelled |
+| `mcl_noise_per_deg` | 0.02 | in/° | prediction spread per degree turned |
+| `mcl_sigma_in` | 1.0 | in | base measurement stddev |
+| `mcl_sigma_slope` | 0.02 | in/in | added stddev per inch of range |
+| `mcl_outlier_floor` | 0.08 | — | uniform mixture weight; keeps a bad beam uninformative, not destructive |
+| `mcl_max_range_in` | 40.0 | in | **far below the 78 in spec on purpose** — long beams are stack bait |
+| `mcl_max_incidence_deg` | 40.0 | ° | as the wall resets |
+| `mcl_corner_margin_in` | 4.0 | in | as the wall resets |
+| `mcl_gate_short_in` | 8.0 | in | **the obstruction gate** — shorter than expected means something is in the beam |
+| `mcl_gate_long_in` | 15.0 | in | nothing can *add* range; loose by design |
+| `mcl_resample_neff_frac` | 0.5 | — | resample when $N_{\text{eff}}$ falls below this × count |
+| `mcl_inject_frac` | 0.02 | — | particles re-scattered per resample |
+| `mcl_inject_spread_in` | 8.0 | in | stddev of that scatter, and of a lost-cloud re-seed |
+| `mcl_bad_updates_reseed` | 8 | updates | consecutive all-at-the-floor updates before a wide re-seed |
+| `mcl_gain` | 0.2 | — | fraction of the disagreement applied per update; **0 = shadow mode** |
+| `mcl_max_step_in` | 0.5 | in | per-update correction cap → 12.5 in/s maximum drag |
+| `mcl_seed_spread_in` | 2.0 | in | cloud stddev when seeded at a known pose |
+| `mcl_reseed_jump_in` | 8.0 | in | a delta this big in one update is a `setPos()`, not motion |
+| `mcl_log` | `false` | — | CSV trace incl. the `update_ms` CPU check |
 
 ### Advanced motion tuning †
 
@@ -7230,7 +8079,7 @@ referenced by the motion library and **must not be renamed**.
 | `cascade_ki` | 0.05 | | |
 | `cascade_kd` | 18 | | |
 | `cascade_kf` | 1.0 | V | gravity feedforward |
-| `cascade_in_per_rev` | 1.47 | lidar-in/rev | measured, see §18.4 |
+| `cascade_in_per_rev` | 1.47 | lidar-in/rev | measured, see §19.4 |
 | `cascade_lidar_min_in` | 1.0 | in | |
 | `cascade_lidar_max_in` | 13 | in | **above this the beam sees the intermediate stage** |
 | `cascade_lidar_min_size` | 35 | — | real target 47–62, false 3–23 |
@@ -7250,7 +8099,7 @@ referenced by the motion library and **must not be renamed**.
 | `cascade_lidar_invalid_mm` | 9000 | mm | |
 | `cascade_sync_snap_in` | 0.3 | in | |
 | `cascade_sync_rate_in_s` | 2 | in/s | mid-move correction rate |
-| `cascade_lidar_jump_in` | 2.5 | in | see the sizing history, §18.3 |
+| `cascade_lidar_jump_in` | 2.5 | in | see the sizing history, §19.3 |
 | `cascade_lidar_resync_msec` | 3000 | ms | |
 | `cascade_lidar_stable_in` | 1.0 | in | |
 | `cascade_scale_window_in` | 3 | in | tuning only |
@@ -7384,78 +8233,92 @@ is a complete *problem → evidence → fix → why this fix* cycle.
 | 30 | Resets are called the instant a move ends, but the velocity estimate is filtered with a ~28 ms constant, so the motion gate rejected good resets. | **Wait** up to 150 ms for the gates rather than refusing. |
 | 31 | A rejected reset was silent, so nothing distinguished "reset ran and agreed" from "reset never happened" — *"how a start position ends up inches out with every move after it inheriting the error."* | Every gate exits through `rejectReset()`, which logs the reason and the numbers. |
 
-### B.5 Path following
+### B.5 Monte Carlo Localization
+
+Entries 32 and 37 are the ones worth reading: both are failures the design had *before it reached
+the robot*, caught by porting the algorithm off-board (§14.15) rather than by driving it.
 
 | # | Problem | Evidence | Fix |
 | --- | --- | --- | --- |
-| 32 | Re-deriving Ramsete in compass form risks a sign error that is stable one way and divergent the other. | *"passes a straight-line test and then leaves the field on the first curve"* | All of `path::` works in the math frame; conversion at the boundary via an involution. |
-| 33 | `b` is a reciprocal length **squared**, and this project is in inches. | pasting WPILib's 2.0 makes the gain **1550× too large** | Documented in three places; the sweep grid is inches-native. |
-| 34 | The same trap for LTV tolerances, one layer up. | pasting 0.0625 asks for 1/16 in of accuracy → **~40× too hot** | Defaults are WPILib's, **converted**. |
-| 35 | $\omega = \kappa v$ with the **signed** $v$ inverts the steering feedforward on every reverse path. | *"the robot steering confidently the wrong way off the field"* | $\omega = \kappa\dot s$ with the unsigned speed, computed **before** $v$ is negated. |
-| 36 | A profile ending at $v = 0$ leaves the controller with **zero gain** (Ramsete) or an **uncontrollable** lateral axis (LTV). | — | `path_v_end = 4.0` in/s + hand the last inch to a settling move. |
-| 37 | A bare `sgn()` on the commanded turn rate chatters on a straight path. | *"a shimmy … the log shows a square wave"* | `softSgn` with the same bands the characterization used. |
-| 38 | Differentiating the commanded $\omega$ for $\alpha$ feeds the controller's own noise back through $k_{A,\text{ang}}$. | — | Take $\alpha$ from the profile's own `w` column. |
-| 39 | Battery compensation that scales down makes a freshly charged robot **slower** than a half-flat one. | — | `batt_comp_min = 1.0`. |
-| 40 | The stall watchdog fires on corners the profile deliberately slowed. | — | Gated on `fabs(ref.v) > follow_stall_min_ref_v`. |
-| 41 | Stacking the project's heading PID on top of the pose controller would be two controllers fighting one axis. | — | No heading PID inside `follow()`; `V_ang` occupies the log's `hout` column. |
-| 42 | A 16 KB `Trajectory` on a VEX thread stack corrupts memory. | — | One file-static buffer + a `static_assert`; `float` fields halve it. |
-| 43 | Interpolating two headings straddling ±π gives the direction **exactly opposite** the right one. | — | Interpolate through `wrapPi(θ − θ_prev)`. |
-| 44 | A path ends up to one resolution short of its final waypoint, so `exit_radius` is measured from the wrong point. | — | Always emit a tail sample on the final waypoint (if > 0.25 resolution away). |
-| 45 | `sin(e)/e` returns **NaN** at $e = 0$ — where a well-tracking robot spends nearly all its time. | — | Guarded `sinc`. |
-| 46 | Value iteration diverges rather than returning something wrong at $v = 0$. | lateral error is formally uncontrollable at a standstill | Table starts at 2 in/s; below it $k_2$ **fades linearly to zero**. |
+| 32 | **The cloud cannot recover from a displacement it does not already cover.** If the truth lies outside the cloud every particle bottoms out at the mixture floor, so the weights come back *equal* — which means $N_{\text{eff}} \approx N$, the resampler never fires, injection happens around an estimate that is already wrong, and the likelihood is flat so there is no gradient home. The filter is stable, confident and wrong. | simulation: **a 6 in kidnap was never recovered**, while $N_{\text{eff}}$ sat at a healthy ~200 the whole time | Augmented-MCL re-seed keyed on the **mean unnormalised weight**, not $N_{\text{eff}}$, which is blind to this. 8 consecutive all-at-the-floor updates → re-seed at `mcl_inject_spread_in`. Recovers to < 0.7 in. |
+| 33 | Sharing `pose_fix_pending` with the wall resets. A reset **blocks** on that flag until a tracker consumes it, and `skills1()` calls `resetPositionRight()`/`Front()` mid-run — a 40 ms writer would overwrite a reset's `dx`/`dy` inside that window. | — | A second channel, `mcl_fix_*`. It also gives MCL a consumption receipt the shared flag could not (the reset clears it too). |
+| 34 | MCL's own corrections return to it inside the odometry delta. Absorbed as motion, the filter posts a correction, sees the pose move, moves the whole cloud to match, and finds the same disagreement again — **the estimate slides indefinitely**. | — | The ledger: subtract `posted_*` exactly once, on the update after `mcl_fix_pending` clears. Never post while one is outstanding. |
+| 35 | The sensors sit **below stack height**, so beams range on stacks and goals the four-plane field model has no representation for. A symmetric gate wide enough for honest corrections also admits stack readings; one tight enough to exclude stacks excludes honest corrections. | — | Exploit the asymmetry — *an obstruction can only shorten a reading* — with a tight short gate (8 in) and a loose long one (15 in), plus `mcl_max_range_in = 40` so beams cross little enough field to be blocked. |
+| 36 | A pure Gaussian likelihood lets one surviving bad beam annihilate the cloud: a 20 in residual scores $e^{-200}$ for the **correct** particle as readily as a wrong one, destroying what the other three beams knew. | — | Gaussian **+ uniform floor** mixture. A hopeless beam costs every particle the same factor, which normalisation removes — the beam becomes uninformative rather than destructive. |
+| 37 | Doing the sensor trig per particle. | 200 × 4 × (2 sin + 2 cos + acos) = **4000 transcendental calls per update** on a core already running eleven loops | Every particle shares the IMU heading (§14.3), so all of it hoists out of the loop: **20 calls per update**. What remains per particle is a ray-cast and an `exp`. |
 
-### B.6 The cascade lift
+### B.6 Path following
 
 | # | Problem | Evidence | Fix |
 | --- | --- | --- | --- |
-| 47 | The lidar reads ~9999 mm at the bottom, which looks like *very high*. | macros comparing raw mm `< 15` never ran their raise loop | Always read `cascade::height()`. |
-| 48 | Above ~13 in the beam ranges on the cascade's own intermediate stage. | lidar moved **4.97 in while the encoder moved 8.6 in** — ratio 0.58, exactly half speed | `cascade_lidar_max_in = 13`; above it the reading is **wrong-by-half**, not wrong-by-a-bit. |
-| 49 | A second object appears at a **fixed ~5.3 in**, and the sensor alternates between it and the lift, reporting **both as valid, det=1, no dropout**. | readings flipping **5.28 ↔ 25.08 every 50 ms while the lift sat still** | Four independent tests; the signal-strength one is the strongest because it does not depend on the height estimate. |
-| 50 | `cascade_lidar_jump_in = 3.0` was too loose. | one 3.1 in false reading **captured the estimate** — from then on the wrong target was inside the gate and the real one outside | — |
-| 51 | `cascade_lidar_jump_in = 1.5` was too tight. | good readings thrown away once the fused height was 2 in out; **a logged descent spent 11 s locked out** | Settled on 2.5, with the size filter as the real defence. |
-| 52 | Any such gate would reject the truth forever if the **encoder** were the wrong one. | — | Resync: a disagreement persisting 3 s with mutually consistent readings re-anchors the encoder. *"The false target cannot fake this, because it keeps getting interrupted by the real one."* |
-| 53 | A stale resync timer authorized a bad re-anchor. | put the fused height **3 in above the floor and let the string unspool** | Only the **jump** test advances the timer; every other rejection resets it. |
-| 54 | Switching height sources at the band boundary **steps** the signal, and a step through `kd = 18` is a large spurious kick. | — | Encoders carry, lidar corrects an **offset** — continuous and monotonic through the handoff. |
-| 55 | The fused height as a bottom stop. | read **0.43 in with the lift 4.96 in up**, stopping a descent four inches short | Limit switch. |
-| 56 | The encoder floor reference drifts. | **five revolutions in a single cycle**, lift stopping 8.8 in high | Every landing re-establishes `rev_floor` at the switch's actuation point. |
-| 57 | Motor-current slack detection. | **~0.45 A lowering the lift vs ~0.68 A holding station** — *less* current carrying the load | Removed; no threshold separates the two. Documented as a known coverage gap. |
-| 58 | Landing at speed pushes past the switch, which re-**opens**; the bottom is lost and the next tick drives further past. **The overshoot feeds itself.** | lift free-falls ~16 in/s; motors measured 654 rpm vs 600 free | Latched landing + creep back up at 4 V until it re-closes. |
-| 59 | A two-phase decelerating descent existed only because the stop was a guessed height. | — | Removed. Full volts to a **physical** switch — there is nothing to overshoot. |
-| 60 | Ending a descent on the first switch close hands the motors back **during the window the overshoot happens in**. | — | `bottomSettled()` requires 250 ms of continuous closure. |
-| 61 | `dropToPin` drove down and watched for the lidar height to stop changing. When the claw lands the lift stops but **the motors keep turning, paying string off the spool** — the one thing encoders cannot see. | — | Now an ordinary height move. |
-| 62 | Two loops commanding the motors 10 ms apart made the lift stutter. | — | `isPidActive()` / `cancelMove()` protocol; the idle branch of `manualControl` is guarded. |
-| 63 | The live `in/rev` estimator reported **4.368**. | it was dividing a 20 in false-target jump by a fraction of a revolution | Only trustworthy once false readings are rejected; now reports 1.441 up / 1.502 down → **1.47**. |
+| 38 | Re-deriving Ramsete in compass form risks a sign error that is stable one way and divergent the other. | *"passes a straight-line test and then leaves the field on the first curve"* | All of `path::` works in the math frame; conversion at the boundary via an involution. |
+| 39 | `b` is a reciprocal length **squared**, and this project is in inches. | pasting WPILib's 2.0 makes the gain **1550× too large** | Documented in three places; the sweep grid is inches-native. |
+| 40 | The same trap for LTV tolerances, one layer up. | pasting 0.0625 asks for 1/16 in of accuracy → **~40× too hot** | Defaults are WPILib's, **converted**. |
+| 41 | $\omega = \kappa v$ with the **signed** $v$ inverts the steering feedforward on every reverse path. | *"the robot steering confidently the wrong way off the field"* | $\omega = \kappa\dot s$ with the unsigned speed, computed **before** $v$ is negated. |
+| 42 | A profile ending at $v = 0$ leaves the controller with **zero gain** (Ramsete) or an **uncontrollable** lateral axis (LTV). | — | `path_v_end = 4.0` in/s + hand the last inch to a settling move. |
+| 43 | A bare `sgn()` on the commanded turn rate chatters on a straight path. | *"a shimmy … the log shows a square wave"* | `softSgn` with the same bands the characterization used. |
+| 44 | Differentiating the commanded $\omega$ for $\alpha$ feeds the controller's own noise back through $k_{A,\text{ang}}$. | — | Take $\alpha$ from the profile's own `w` column. |
+| 45 | Battery compensation that scales down makes a freshly charged robot **slower** than a half-flat one. | — | `batt_comp_min = 1.0`. |
+| 46 | The stall watchdog fires on corners the profile deliberately slowed. | — | Gated on `fabs(ref.v) > follow_stall_min_ref_v`. |
+| 47 | Stacking the project's heading PID on top of the pose controller would be two controllers fighting one axis. | — | No heading PID inside `follow()`; `V_ang` occupies the log's `hout` column. |
+| 48 | A 16 KB `Trajectory` on a VEX thread stack corrupts memory. | — | One file-static buffer + a `static_assert`; `float` fields halve it. |
+| 49 | Interpolating two headings straddling ±π gives the direction **exactly opposite** the right one. | — | Interpolate through `wrapPi(θ − θ_prev)`. |
+| 50 | A path ends up to one resolution short of its final waypoint, so `exit_radius` is measured from the wrong point. | — | Always emit a tail sample on the final waypoint (if > 0.25 resolution away). |
+| 51 | `sin(e)/e` returns **NaN** at $e = 0$ — where a well-tracking robot spends nearly all its time. | — | Guarded `sinc`. |
+| 52 | Value iteration diverges rather than returning something wrong at $v = 0$. | lateral error is formally uncontrollable at a standstill | Table starts at 2 in/s; below it $k_2$ **fades linearly to zero**. |
 
-### B.7 Color sorting
+### B.7 The cascade lift
 
 | # | Problem | Evidence | Fix |
 | --- | --- | --- | --- |
-| 64 | The leading-end-only rule flipped every pin whose lead was not our colour, **including pins with no end of our colour at all**. | a yellow/red pin on blue alliance comes out non-blue either way → **~1 s spent to change nothing** | A policy **table** of pin type × sort mode. |
-| 65 | A single hue sample at the join between two ends is close to a coin flip. | trace `MULTI-BAND` lines | `colorsort_confirm_ticks` consecutive agreeing samples per band. |
-| 66 | A partial read is worse than no read — acting on one **turns correctly-oriented pins around**. | — | Type from the **set** of confirmed bands; `{R}` or `{B}` alone is proof the far end was missed → `Unknown` → pass through. |
-| 67 | The flip always drove the piston to `false`. A second flip inside the watchdog window commanded a state it was **already in**: sequence ran, no stroke, piece unflipped. | **the trace caught exactly that, twice** | `setSwap(!swap_state)` — either stroke swaps — and `setSwap` reports whether the state changed (`NO CHANGE`). |
-| 68 | The post-flip ignore flag was a bare `bool` cleared by the next detection, but a flipped piece **does not reliably come back at all** — so it sat armed and waved through an unrelated piece seconds later. | — | A **deadline** that expires on its own. |
-| 69 | Three separate `10` literals for the sort loop, its timer, and the watchdog. | a loop that waited a different amount than it counted would make the time limit mean something other than ms | One `colorsort_tick_msec`. |
-| 70 | `%f` in `printf` silently prints nothing without the `-u_printf_float` link flag. | — | Every trace value is an integer. |
+| 53 | The lidar reads ~9999 mm at the bottom, which looks like *very high*. | macros comparing raw mm `< 15` never ran their raise loop | Always read `cascade::height()`. |
+| 54 | Above ~13 in the beam ranges on the cascade's own intermediate stage. | lidar moved **4.97 in while the encoder moved 8.6 in** — ratio 0.58, exactly half speed | `cascade_lidar_max_in = 13`; above it the reading is **wrong-by-half**, not wrong-by-a-bit. |
+| 55 | A second object appears at a **fixed ~5.3 in**, and the sensor alternates between it and the lift, reporting **both as valid, det=1, no dropout**. | readings flipping **5.28 ↔ 25.08 every 50 ms while the lift sat still** | Four independent tests; the signal-strength one is the strongest because it does not depend on the height estimate. |
+| 56 | `cascade_lidar_jump_in = 3.0` was too loose. | one 3.1 in false reading **captured the estimate** — from then on the wrong target was inside the gate and the real one outside | — |
+| 57 | `cascade_lidar_jump_in = 1.5` was too tight. | good readings thrown away once the fused height was 2 in out; **a logged descent spent 11 s locked out** | Settled on 2.5, with the size filter as the real defence. |
+| 58 | Any such gate would reject the truth forever if the **encoder** were the wrong one. | — | Resync: a disagreement persisting 3 s with mutually consistent readings re-anchors the encoder. *"The false target cannot fake this, because it keeps getting interrupted by the real one."* |
+| 59 | A stale resync timer authorized a bad re-anchor. | put the fused height **3 in above the floor and let the string unspool** | Only the **jump** test advances the timer; every other rejection resets it. |
+| 60 | Switching height sources at the band boundary **steps** the signal, and a step through `kd = 18` is a large spurious kick. | — | Encoders carry, lidar corrects an **offset** — continuous and monotonic through the handoff. |
+| 61 | The fused height as a bottom stop. | read **0.43 in with the lift 4.96 in up**, stopping a descent four inches short | Limit switch. |
+| 62 | The encoder floor reference drifts. | **five revolutions in a single cycle**, lift stopping 8.8 in high | Every landing re-establishes `rev_floor` at the switch's actuation point. |
+| 63 | Motor-current slack detection. | **~0.45 A lowering the lift vs ~0.68 A holding station** — *less* current carrying the load | Removed; no threshold separates the two. Documented as a known coverage gap. |
+| 64 | Landing at speed pushes past the switch, which re-**opens**; the bottom is lost and the next tick drives further past. **The overshoot feeds itself.** | lift free-falls ~16 in/s; motors measured 654 rpm vs 600 free | Latched landing + creep back up at 4 V until it re-closes. |
+| 65 | A two-phase decelerating descent existed only because the stop was a guessed height. | — | Removed. Full volts to a **physical** switch — there is nothing to overshoot. |
+| 66 | Ending a descent on the first switch close hands the motors back **during the window the overshoot happens in**. | — | `bottomSettled()` requires 250 ms of continuous closure. |
+| 67 | `dropToPin` drove down and watched for the lidar height to stop changing. When the claw lands the lift stops but **the motors keep turning, paying string off the spool** — the one thing encoders cannot see. | — | Now an ordinary height move. |
+| 68 | Two loops commanding the motors 10 ms apart made the lift stutter. | — | `isPidActive()` / `cancelMove()` protocol; the idle branch of `manualControl` is guarded. |
+| 69 | The live `in/rev` estimator reported **4.368**. | it was dividing a 20 in false-target jump by a fraction of a revolution | Only trustworthy once false readings are rejected; now reports 1.441 up / 1.502 down → **1.47**. |
 
-### B.8 Application layer
+### B.8 Color sorting
+
+| # | Problem | Evidence | Fix |
+| --- | --- | --- | --- |
+| 70 | The leading-end-only rule flipped every pin whose lead was not our colour, **including pins with no end of our colour at all**. | a yellow/red pin on blue alliance comes out non-blue either way → **~1 s spent to change nothing** | A policy **table** of pin type × sort mode. |
+| 71 | A single hue sample at the join between two ends is close to a coin flip. | trace `MULTI-BAND` lines | `colorsort_confirm_ticks` consecutive agreeing samples per band. |
+| 72 | A partial read is worse than no read — acting on one **turns correctly-oriented pins around**. | — | Type from the **set** of confirmed bands; `{R}` or `{B}` alone is proof the far end was missed → `Unknown` → pass through. |
+| 73 | The flip always drove the piston to `false`. A second flip inside the watchdog window commanded a state it was **already in**: sequence ran, no stroke, piece unflipped. | **the trace caught exactly that, twice** | `setSwap(!swap_state)` — either stroke swaps — and `setSwap` reports whether the state changed (`NO CHANGE`). |
+| 74 | The post-flip ignore flag was a bare `bool` cleared by the next detection, but a flipped piece **does not reliably come back at all** — so it sat armed and waved through an unrelated piece seconds later. | — | A **deadline** that expires on its own. |
+| 75 | Three separate `10` literals for the sort loop, its timer, and the watchdog. | a loop that waited a different amount than it counted would make the time limit mean something other than ms | One `colorsort_tick_msec`. |
+| 76 | `%f` in `printf` silently prints nothing without the `-u_printf_float` link flag. | — | Every trace value is an integer. |
+
+### B.9 Application layer
 
 | # | Problem | Fix |
 | --- | --- | --- |
-| 71 | `telemetry::startDebugScreen()` blocked forever, so pre-auton never returned and the competition tasks never started. | It spawns a thread and returns. |
-| 72 | `while(1)` with no `wait()` in `macros.cpp` pinned a task at 100% CPU and starved the other driver threads. | Every loop waits `button_poll_msec`. |
-| 73 | `claw::up()`/`down()` were **inverted** relative to `positionControl()`, so an auton's `claw::up()` was silently undone the moment the driver thread ran. | One polarity convention, documented in `devices.h`. |
-| 74 | The claw's auto-latching hood moved on its own mid-match and depended on a `cascade::isIntaking()` that no longer exists. | Explicit B button. |
-| 75 | `correctHeading()` was documented and flagged but **nothing ever spawned the thread** — it was dead code. | Started by `runAutonomous()`. *"If autons behave differently now than they used to, set `heading_correction` false to get the old behavior back."* |
-| 76 | A load left armed into driver control re-commands the roller against `manualControl()` every tick. | `if (running) break` in `loadTask`. |
-| 77 | The selector's sort screen could offer a colour a pin does not have, producing a cell the sorter must reject. | Choices derived from `colorsort::pinHasEnd()`. |
-| 78 | Scoring a move "until the PID says arrived" folds the arrival criteria into the measurement — a config that quits early through the big-tolerance path scores well **for exactly the wrong reason**. | Fixed ITAE window with a tail term charging the leftover error. |
-| 79 | A tuner that scores `rms_cross` rewards a robot that crawls. | Trials over 1.4× profiled time are rejected outright. |
-| 80 | A tuner that reports any improvement reports noise. | Measure the noise floor from identical runs first; accept only `score < best − noise`. |
-| 81 | Odometry drift makes late trials incomparable with early ones, and it cannot be corrected after the fact. | Drift check every 6 trials; **stop and report what was confirmed while the basis was good.** |
-| 82 | A heading tune on a drive that starts square gives the loop nothing to reject — every candidate scores the same near-zero number. | The trial deliberately starts 5° off-heading and restores `correct_angle`. |
-| 83 | Cascade moves are non-blocking and overlap drive moves, so a single global `MoveStats` would have them overwriting each other. | The cascade trial samples `cascade::height()` itself. |
-| 84 | The per-tick CSV costs enough loop time to move the derivative term — the very thing being searched. | Scoring runs independently of `motion_log`; tuners force it off. |
+| 77 | `telemetry::startDebugScreen()` blocked forever, so pre-auton never returned and the competition tasks never started. | It spawns a thread and returns. |
+| 78 | `while(1)` with no `wait()` in `macros.cpp` pinned a task at 100% CPU and starved the other driver threads. | Every loop waits `button_poll_msec`. |
+| 79 | `claw::up()`/`down()` were **inverted** relative to `positionControl()`, so an auton's `claw::up()` was silently undone the moment the driver thread ran. | One polarity convention, documented in `devices.h`. |
+| 80 | The claw's auto-latching hood moved on its own mid-match and depended on a `cascade::isIntaking()` that no longer exists. | Explicit B button. |
+| 81 | `correctHeading()` was documented and flagged but **nothing ever spawned the thread** — it was dead code. | Started by `runAutonomous()`. *"If autons behave differently now than they used to, set `heading_correction` false to get the old behavior back."* |
+| 82 | A load left armed into driver control re-commands the roller against `manualControl()` every tick. | `if (running) break` in `loadTask`. |
+| 83 | The selector's sort screen could offer a colour a pin does not have, producing a cell the sorter must reject. | Choices derived from `colorsort::pinHasEnd()`. |
+| 84 | Scoring a move "until the PID says arrived" folds the arrival criteria into the measurement — a config that quits early through the big-tolerance path scores well **for exactly the wrong reason**. | Fixed ITAE window with a tail term charging the leftover error. |
+| 85 | A tuner that scores `rms_cross` rewards a robot that crawls. | Trials over 1.4× profiled time are rejected outright. |
+| 86 | A tuner that reports any improvement reports noise. | Measure the noise floor from identical runs first; accept only `score < best − noise`. |
+| 87 | Odometry drift makes late trials incomparable with early ones, and it cannot be corrected after the fact. | Drift check every 6 trials; **stop and report what was confirmed while the basis was good.** |
+| 88 | A heading tune on a drive that starts square gives the loop nothing to reject — every candidate scores the same near-zero number. | The trial deliberately starts 5° off-heading and restores `correct_angle`. |
+| 89 | Cascade moves are non-blocking and overlap drive moves, so a single global `MoveStats` would have them overwriting each other. | The cascade trial samples `cascade::height()` itself. |
+| 90 | The per-tick CSV costs enough loop time to move the derivative term — the very thing being searched. | Scoring runs independently of `motion_log`; tuners force it off. |
 
 ---
 
@@ -7469,9 +8332,13 @@ is a complete *problem → evidence → fix → why this fix* cycle.
 | **`classifyHue()` has no wrap handling** — reds wrap through zero, so hue 357 lands in the Blue branch | `subsystems/colorsort.cpp:218` | Documented in `tuning.cpp` and in the monitor trace legend. Not fixed. |
 | **A binding cascade stage partway down is no longer detected** | `subsystems/cascade.cpp:62–77` | Known coverage gap left by removing slack detection. Only `cascade_bottom_backstop_rev` sits underneath, and it fires 0.75 rev after the string starts paying out. |
 | **`correctHeading()`'s thread does not come back** once `heading_correction` goes false | `motion/turn.cpp`, `tuner/pidtune.cpp:428` | Documented. Harmless for a debug routine that ends the autonomous period. |
-| **The wall reset's ray-cast reads the pose it is correcting** | `motion/wall-reset.cpp:80–86` | Documented; the corner margin is sized to accommodate it. |
+| **The wall reset's ray-cast reads the pose it is correcting** | `motion/wall-reset.cpp:80–86` | Documented; the corner margin is sized to accommodate it. **MCL removes this from the likelihood** (it ray-casts per particle) but its *gates* still read the pose — same justification, §14.7. |
+| **MCL cannot recover from a large error while its beams are blocked** | §14.15 | By construction, not a defect: the 8 in short gate rejects blocked beams, but it also rejects *honest* ones once the pose is more than 8 in wrong, so recovery needs at least one clear sensor. The wall resets, which stay in `skills1()`, are the backstop. |
+| **MCL does not estimate heading, and cannot tell heading error from position error** | `motion/mcl.h`, §14.3 | Deliberate scope cut. A drifted IMU produces a *confidently wrong* estimate: at 40 in, 1° is worth 0.7 in of predicted range. Heading particles are the stated v2. |
 | **`cascade_in_per_rev` is not perfectly linear** — wrap layers grow the effective spool diameter | `tuning.cpp:815–819` | By design; the constant is the average and the lidar re-anchors on every pass through the good band. |
 | **`drive_kS/kV/kA` are placeholders**, computed from gearing rather than measured | `tuning.cpp:621–636` | **`tuner::characterize()` has not been run and pasted in.** This is the single highest-value outstanding task — every follower doc says "fix the feedforward first". |
+| **MCL has never been run on the robot** | §14 | Written and verified against an off-board port of its own algorithm (§14.15); the shadow-mode sequence has **not** been executed on hardware. Treat the tuning defaults as starting points, and do not run it with `mcl_gain > 0` until step 4 of that sequence passes. |
+| **MCL's sensor mounting offsets are unverified, and it is far more sensitive to them than the wall resets** | `tuning.cpp:125–135` | `front_sensor_offsetX = 6.5` and `back_sensor_offsetX = 5.25` place *both* sensors well to the **right** of centre, which is worth confirming against the actual robot. A reset fires a handful of times a run; MCL applies the same error 25 times a second and converges the pose onto it. |
 
 ### C.2 Not acknowledged in the code
 
@@ -7520,6 +8387,7 @@ independent and would compound.)
 | `custom/include/autons.h` | *"`topCup` — starts at (60, 4) facing 270"* | The implementation calls `startFromBackWall("topCup", -4, 90)`. |
 | `custom/src/config/tuning.cpp` | comment block listing the routine table | Duplicated from `autons.cpp`; a second copy that can drift. |
 | `config/devices.cpp:96–98` | *"PLACEHOLDER until the switch is actually on the robot … then set `cascade_limit_installed = true`"* | `cascade_limit_installed` is already `true`. The comment is stale. |
+| **this document** | §16–18 describe the follower as `ramsete.cpp` / `ltv.cpp` only | `custom/src/path/follower.cpp` and `follower.h` exist and are built (the makefile globs), but predate no section here and are **undocumented**. They were also missing from the `.v5code` manifest until the MCL change added them. |
 
 ### C.4 Competition checklist
 
@@ -7528,6 +8396,10 @@ Derived from the warnings scattered through the code:
 - [ ] **`debug = false`** — otherwise the selector is skipped and the defaults run
 - [ ] **`motion_log = false`** — costs 150 ms per settling move plus print time
 - [ ] **`colorsort_log = false`** — no reason to spend serial bandwidth in a match
+- [ ] **`mcl_log = false`** — same, and it prints every 40 ms for the whole skills run
+- [ ] **`mcl_gain`** — `0` leaves MCL in shadow mode (reports, never corrects). Set it to `0.2`
+      only once the §14.15 sequence has passed on the actual robot; leaving it at 0 is the safe
+      state and costs nothing but the correction
 - [ ] **The lift must be resting on the floor at power-on** — this is the only time its zero is set
 - [ ] Battery charged above ~12.5 V — a pack at 11 V makes a well-tuned robot look under-tuned
 - [ ] `default_routine` / `default_alliance` set to something safe, in case nobody taps the screen
@@ -7550,14 +8422,21 @@ Derived from the warnings scattered through the code:
 | **Derivative on measurement** | Differentiating the sensor reading rather than the error, so a target step contributes nothing. |
 | **Feedforward** | Predicting the volts a planned motion needs ($k_S/k_V/k_A$) instead of waiting for error and reacting. |
 | **ITAE** | Integral of Time × Absolute Error, $\int t\lvert e\rvert\,\mathrm{d}t$ — the automated PID tuner's score. |
+| **Importance weight** | How well a particle explains the current sensor readings; the sampled stand-in for the measurement likelihood $p(\mathbf{z}\mid\mathbf{x})$. |
+| **Kidnapped robot** | The pose being wrong by more than the particle cloud covers — typically the robot being shoved or lifted. Requires an explicit recovery path; see the lost-cloud detector, §14.10. |
 | **Knee** | The kink in the voltage–speed curve where the geared-up green motors begin back-driving as a brake. |
 | **LTV** | Linear Time-Varying — the default pose controller; an LQR solved per reference speed. |
 | **Lidar inches** | The cascade height sensor's own scale, which the encoders are calibrated to speak. |
 | **Math frame** | Radians, $0 = +X$, counter-clockwise positive. Everything inside `path::`. |
+| **MCL** | Monte Carlo Localization — the $(x,y)$ particle filter of §14. Skills runs only. |
+| **$N_{\text{eff}}$** | Effective sample size, $1/\sum_i (w^{[i]})^2$. Near $N$ = healthy cloud, near 1 = collapsed onto one particle. The resample trigger, and the `n` on the debug screen. |
 | **Noise floor** | The spread of scores across identical repeated runs; nothing smaller than it is ever accepted as an improvement. |
+| **Particle** | One candidate position, plus a weight saying how plausible it currently looks. 200 of them approximate the pose posterior. |
 | **Overturn** | Reducing the drive term so the heading correction survives the output clamp intact. |
 | **Ramsete** | A nonlinear Lyapunov-based trajectory tracking controller; the rollback alternative to LTV. |
 | **Re-seat** | The lift creeping back up at 4 V to re-close a limit switch it overshot past. |
+| **Resampling** | Replacing a weighted particle set with an unweighted one drawn from it, so particles concentrate where the posterior has mass. Done low-variance (systematic), and only when $N_{\text{eff}}$ says the cloud has degenerated. |
+| **Shadow mode** | `mcl_gain = 0`: MCL runs and reports but never touches the pose. The way it is validated before being trusted. |
 | **Sample** | One point on a finished trajectory: pose, curvature, speed, turn rate, acceleration, timestamp. |
 | **Slew** | The per-tick limit on how fast a commanded voltage may change. |
 | **`softSgn`** | A sign function ramped linearly through zero, so the $k_S$ term does not chatter. |

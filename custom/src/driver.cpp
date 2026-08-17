@@ -19,6 +19,7 @@
 
 #include "vex.h"
 #include "motor-control.h"
+#include "motion/mcl.h"
 #include "robot.h"
 #include "macros.h"
 #include "telemetry.h"
@@ -31,6 +32,10 @@
 void runDriver() {
   claw::close();
   stopChassis(coast);
+
+  // MCL is a skills-auton tool. Field control can cut an auton off before its
+  // own setEnabled(false) runs, so make sure it is off here.
+  mcl::setEnabled(false);
 
   // The driver steers; nothing should be fighting them to hold a heading.
   heading_correction = false;
