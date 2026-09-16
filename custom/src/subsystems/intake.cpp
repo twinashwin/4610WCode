@@ -79,7 +79,7 @@ static volatile bool load_active = false;
 static volatile bool load_saw_piece = false;
 static volatile double load_power = 100;
 static volatile int load_timeout_ms = 0;
-
+const int tuningrnwait = 100;
 /*
  * loadTask
  * THREAD. Idles until a load is armed, runs the roller forward until the piece
@@ -114,6 +114,8 @@ static void loadTask() {
       if (colorsort::pieceAtFlip()) {
         if (++confirm >= intake_load_confirm_ticks) {
           load_saw_piece = true;
+          wait(tuningrnwait, ms);
+          intake_motor.spin(rev, 25, pct)
           break;
         }
       } else {
