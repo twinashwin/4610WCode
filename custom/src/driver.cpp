@@ -40,9 +40,11 @@ void runDriver() {
   // The driver steers; nothing should be fighting them to hold a heading.
   heading_correction = false;
 
-  // Nothing resets the cascade motors here. The lift's height is the lidar's
-  // reading and nothing else -- there is no encoder reference to zero, and no
-  // way to start a session with the lift in the "wrong" place.
+  // Nothing resets the cascade encoders here any more: cascade.cpp now reads
+  // them to cover the bottom few inches the lidar cannot see, and zeroing one
+  // of the two motors mid-session would move its idea of where the floor is
+  // until the lidar next sees the lift. The subsystem does not need them
+  // zeroed -- it derives its own reference from the lidar.
 
   chassis::startTracking();  // no-op if pre-auton already started it
 
@@ -52,7 +54,7 @@ void runDriver() {
   // setHeading() would not reset it.
   setPos(driver_start_x, driver_start_y, driver_start_heading);
 
-  cascade::start();  // move worker; idle until a macro commands a move
+  cascade::start();  // PID worker; idle until a macro commands a move
 
   // Stream the lift's sensors to the console while debugging. No-op when
   // `debug` is false, so this is safe to leave in for a competition.

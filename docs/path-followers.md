@@ -206,10 +206,11 @@ The fourth column of the routine table in
 
 ```cpp
 const Entry table[] = {
-    {Routine::Skills,       "Skills",       skills,       Follower::Default},
+    {Routine::QualRight,    "Qual Right",   qualRight,    Follower::Default},
     {Routine::AWP,          "AWP",          awpAuto,      Follower::Default},
     //                        ^ contested opening, robot gets bumped off the
     //                          line -- Ramsete handles being far off better
+    {Routine::Skills,       "Skills",       skills1,      Follower::LTV},
     ...
 };
 ```
@@ -229,8 +230,8 @@ person cannot tell whether it was a decision or a leftover.
 The last argument of `follow()` (and of `followWaypoints()`):
 
 ```cpp
-// This routine is on LTV, but this one path starts from the pose a hard wall
-// contact left behind, and that pose can be off by a lot.
+// This routine is on LTV, but this one path starts from the pose a wall slam
+// left behind, and that pose can be off by a lot.
 path::follow(tr, 6000, false, 12, 3, Follower::Ramsete);
 ```
 

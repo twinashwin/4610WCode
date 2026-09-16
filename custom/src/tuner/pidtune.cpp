@@ -317,15 +317,15 @@ static void showResult(const Mode& m, bool improved, double start_score,
   Brain.Screen.setPenColor(white);
   if (improved) {
     for (int i = 0; i < m.knob_n; i++) {
-      Brain.Screen.printAt(10, 50 + 24 * i, false, "%s = %.4f", m.knobs[i].name, vals[i]);
+      Brain.Screen.printAt(10, 50 + 24 * i, "%s = %.4f", m.knobs[i].name, vals[i]);
     }
   } else {
     Brain.Screen.printAt(10, 50, false, "keep what you have");
     Brain.Screen.printAt(10, 74, false, "nothing beat the noise");
   }
 
-  Brain.Screen.printAt(10, 165, false, "score %.1f -> %.1f", start_score, best_score);
-  Brain.Screen.printAt(10, 189, false, "noise %.1f  trials %d", noise, trials);
+  Brain.Screen.printAt(10, 165, "score %.1f -> %.1f", start_score, best_score);
+  Brain.Screen.printAt(10, 189, "noise %.1f  trials %d", noise, trials);
   Brain.Screen.setPenColor(improved ? white : yellow);
   Brain.Screen.printAt(10, 213, false, "%s", why);
 
@@ -378,29 +378,23 @@ static bool preflight(const Mode& m) {
   }
 
   if (m.kind == TRIAL_CASCADE) {
-    // A "low" target on the bottom stop ends on atBottom() rather than on the
-    // controller, so the trial would score the floor instead of the gains.
-    double floor_in = cascade_bottom_stop_in + cascade_bottom_arrive_in;
-    if (pidtune_cascade_low_in <= floor_in) {
+    // A "low" target at the floor is not a PID move -- it is full volts until
+    // the limit switch -- so the trial would score nothing and slam the switch
+    // once per iteration.
+    if (pidtune_cascade_low_in <= cascade_floor_target_in) {
       printf("# REFUSING TO RUN: pidtune_cascade_low_in (%.2f) is at or below\n",
              pidtune_cascade_low_in);
-      printf("#   the bottom stop (%.2f), so the move would end on the floor\n",
-             floor_in);
-      printf("#   rather than on the controller. Raise it.\n");
+      printf("#   cascade_floor_target_in (%.2f), which makes it a floor move\n",
+             cascade_floor_target_in);
+      printf("#   rather than a PID move. Raise it.\n");
       ok = false;
     }
     if (pidtune_cascade_high_in >= cascade_lidar_max_in) {
       printf("# REFUSING TO RUN: pidtune_cascade_high_in (%.2f) is at or above\n",
              pidtune_cascade_high_in);
-      printf("#   cascade_lidar_max_in (%.2f), where readings are thrown out as\n",
+      printf("#   cascade_lidar_max_in (%.2f), so the trial would be scored on a\n",
              cascade_lidar_max_in);
-      printf("#   implausible -- the lift would go blind there. Lower it.\n");
-      ok = false;
-    }
-    if (!cascade_pid_moves) {
-      printf("# REFUSING TO RUN: cascade_pid_moves is false, so a cascade move is\n");
-      printf("#   bang-bang on the lidar and the gains this tunes are not read.\n");
-      printf("#   Set it true in config/tuning.cpp first.\n");
+      printf("#   dead-reckoned height. Lower it.\n");
       ok = false;
     }
   }

@@ -134,7 +134,6 @@ extern double mcl_max_step_in;    // per-update correction cap, in
 extern double mcl_seed_spread_in; // stddev when (re)seeding the cloud
 extern double mcl_reseed_jump_in; // pose jump per update that means "setPos ran"
 extern bool   mcl_log;            // CSV trace to the console
-extern bool   mcl_replay_log;     // raw-input capture to the SD card
 
 // ============================================================================
 // Advanced motion tuning  -- LIBRARY-REFERENCED NAMES, DO NOT RENAME
@@ -302,45 +301,61 @@ extern double sysid_quasi_ramp_ang_v_s;  // V/s, angular voltage ramp rate
 extern double sysid_step_volts;          // V, dynamic step magnitude
 extern double sysid_max_travel_in;       // in, hard travel abort
 extern double sysid_min_wall_in;         // in, distance-sensor abort margin
-extern bool   sysid_sd_capture;          // write every sample to the SD card
-
-// ============================================================================
-// Cascade height moves  (ours -- safe to rename)
-// ============================================================================
-
-// How cascade::moveTo() runs. False (the default) is bang-bang on the lidar:
-// full speed toward the target until the height is inside the arrival band,
-// then stop(hold) -- no gains and nothing to tune. True restores the height
-// PID below. See tuning.cpp.
-extern bool cascade_pid_moves;
-
-extern double cascade_move_volts;         // V, default speed of a lift move
-extern double cascade_move_tolerance_in;  // in, arrival band of a bang-bang move
 
 // ============================================================================
 // Cascade lift PID gains  (ours -- safe to rename)
 // ============================================================================
-//
-// Read only while cascade_pid_moves is set.
 
 extern double cascade_kp, cascade_ki, cascade_kd;
 extern double cascade_kf;  // V, constant gravity feedforward (+ pushes up)
 
-// ----- The lidar -----
-//
-// A BOTTOM DETECTOR. The beam loses the lift after about three inches of travel,
-// so the sensor answers "is it on the floor" and nothing else; everything above
-// that is open loop, driven by cascade::moveFor() on a time. See tuning.cpp.
+// Lift travel per cascade motor revolution, in LIDAR inches -- the encoders
+// have to speak the lidar's scale so the handoff between them is invisible.
+// Measure it off the live "in/rev" readout, not a tape -- see tuning.cpp.
+extern double cascade_in_per_rev;
 
+// The band of lidar readings that are trusted, in lidar inches. Inside it the
+// sensor anchors the height; outside it the encoders dead-reckon. The ceiling
+// is where the cascade's own intermediate stage rises into the beam and the
+// sensor starts ranging on that instead -- see tuning.cpp.
+extern double cascade_lidar_min_in, cascade_lidar_max_in;
+
+// Minimum signal strength (objectRawSize) a reading must have, 0 to disable.
+// The real target returns 47-62, the intruding stage 3-23.
+extern double cascade_lidar_min_size;
+
+// Is the bottom-of-travel limit switch wired up? While false the lift uses its
+// sensor-based bottom instead, because an unwired switch reads "not pressed"
+// forever and trusting that would leave descents unstopped.
+extern bool cascade_limit_installed;
+
+// in, the height cascade::dropToPin() lowers the claw to.
+extern double cascade_pin_height_in;
+
+// ----- Travel limits and the bottom stop -----
+extern double cascade_max_height_in;        // software ceiling on a PID move
+extern double cascade_limit_release_msec;   // debounce on the switch RELEASING
+extern double cascade_bottom_backstop_rev;  // encoder backstop under the switch
+extern double cascade_bottom_stop_lidar_in; // pre-switch bottom, lidar
+extern double cascade_bottom_stop_in;       // pre-switch bottom, fused height
+extern double cascade_floor_target_in;      // a target below this means "go home"
+extern double cascade_bottom_arrive_in;     // slack when a move ends on the stop
+
+// ----- Re-seating after an overshoot -----
+extern double cascade_reseat_volts;         // creep voltage back up to the switch
+extern double cascade_reseat_timeout_msec;  // give up if it never re-closes
+extern double cascade_reseat_max_rise_rev;  // above this it was lifted, not overshot
+extern double cascade_land_settle_msec;     // hold the switch this long to finish
+
+// ----- Lidar / encoder fusion -----
 extern double cascade_lidar_invalid_mm;  // reading at/above this = "sees nothing"
-extern double cascade_lidar_max_in;      // how far up the beam can still see the lift
-extern double cascade_lidar_min_size;    // weakest return that can be the lift
-
-// ----- Travel limits and the bottom -----
-extern double cascade_max_height_in;     // software ceiling on a move
-extern double cascade_pin_height_in;     // in, where dropToPin() puts the claw
-extern double cascade_bottom_stop_in;    // the floor, as the lidar reads it
-extern double cascade_bottom_arrive_in;  // slack when a move ends on the bottom
+extern double cascade_sync_snap_in;      // corrections under this apply at once
+extern double cascade_sync_rate_in_s;    // ceiling on a larger correction mid-move
+extern double cascade_lidar_jump_in;     // disagreement that means "not the lift"
+extern double cascade_lidar_resync_msec; // ...unless it persists this long
+extern double cascade_lidar_stable_in;   // ...and the readings stay this consistent
+extern double cascade_scale_window_in;   // travel one in/rev measurement needs
+extern double cascade_scale_min_rev;     // ...and revolutions, so it can divide
 
 // ----- The height PID's envelope (gains are cascade_kp/ki/kd above) -----
 extern double cascade_integral_max_volts;
@@ -350,15 +365,8 @@ extern double cascade_small_settle_msec, cascade_big_settle_msec;
 extern double cascade_settle_rate_in_s;   // in/s below which the lift is settled
 
 // ----- Driver control -----
-//
-// (cascade_manual_volts is gone: the driver's L1/L2 are full power always, and
-// that 12 lives in manualControl() now. See tuning.cpp.)
+extern double cascade_manual_volts;      // V the L1/L2 bumpers command
 extern double cascade_drop_grace_msec;   // dropToPin's wall-clock safety margin
-
-// Raw mode: L1/L2 drive the motors directly, with every lift check off. Set for
-// the whole match, not bound to a button. See tuning.cpp before using it -- in
-// raw mode the driver is the only bottom stop there is.
-extern bool cascade_raw_mode;
 
 // ============================================================================
 // Color sort  (ours -- safe to rename)
@@ -485,11 +493,9 @@ extern int pidtune_drift_every;
 // every gain scores the same, so the trial injects a real step for it to reject.
 extern double pidtune_heading_offset_deg;
 
-// Cascade mode: the two heights it cycles between, in lidar inches. The low one
-// must stay clear of the bottom stop -- a move that ends on the floor scores the
-// floor, not the gains -- and the high one below cascade_lidar_max_in. The
-// routine refuses to run otherwise, and also refuses while cascade_pid_moves is
-// false, since then there are no gains in the loop to tune.
+// Cascade mode: the two heights it cycles between, in lidar inches. Both must
+// sit inside the lidar's trusted band, and the low one must stay ABOVE
+// cascade_floor_target_in -- a target at the floor is not a PID move at all.
 extern double pidtune_cascade_low_in, pidtune_cascade_high_in;
 
 // Search bounds. Sanity rails, not opinions -- a search that keeps hitting one
@@ -512,11 +518,5 @@ extern Alliance default_alliance;
 // false -> the brain shows the alliance + routine selector. Use this at a
 //          competition.
 extern bool debug;
-
-// ============================================================================
-// SD card  (optional equipment -- see the section in config/tuning.cpp)
-// ============================================================================
-
-extern bool sd_images;  // load the brain-screen artwork from the card
 
 #endif // __TUNING_H__

@@ -37,7 +37,7 @@
 // Distance between the middles of the left and right drive wheels, in inches.
 // Used to convert a turn angle into wheel travel. If turns consistently
 // overshoot or undershoot by a fixed percentage, measure this again.
-double distance_between_wheels = 11.5;
+double distance_between_wheels = 11.25;
 
 // Inches of robot travel per one motor revolution:
 //   (motor-to-wheel gear ratio) * (wheel diameter) * pi
@@ -122,17 +122,17 @@ double vertical_tracker_diameter = 2.059;
 //
 // Set both offsets of any sensor you are not using to 0.
 
-double front_sensor_offsetX = 4.3;   // 7 7/16" right of center
-double front_sensor_offsetY = -1.0;    // 1/4" behind center
+double front_sensor_offsetX = 6.5;
+double front_sensor_offsetY = 3.6;
 
-double left_sensor_offsetX = -5;     // 1 1/4" left of center
-double left_sensor_offsetY = -1.5;   // 1 11/16" behind center
+double left_sensor_offsetX = -6.5;
+double left_sensor_offsetY = -3.75;
 
-double right_sensor_offsetX = 5.0;     // 1 1/4" right of center
-double right_sensor_offsetY = -1.5;  // 1 13/16" behind center
+double right_sensor_offsetX = 6.5;
+double right_sensor_offsetY = -3.75;
 
-double back_sensor_offsetX = -4.3;   // 7 9/16" left of center
-double back_sensor_offsetY = -3.0;     // 6 1/4" behind center
+double back_sensor_offsetX = 5.25;
+double back_sensor_offsetY = -4.75;
 
 // ============================================================================
 // Field geometry
@@ -230,8 +230,7 @@ double wall_reset_max_range_in = 100.0;
 // guesses of the robot's position ride along with odometry; every update each
 // wall sensor's reading is compared against what each guess predicts, good
 // guesses multiply, bad ones die, and the live pose is nudged toward the
-// survivors' average. Enabled only by mcl::setEnabled(true), which no routine
-// calls at the moment -- the old skills1() was the only one that did.
+// survivors' average. Enabled only by mcl::setEnabled(true) in skills1().
 //
 // STACKS: the sensors sit below stack height, so a beam can find a stack of
 // blocks instead of the wall. Every defense here leans on one physical fact --
@@ -329,21 +328,6 @@ double mcl_reseed_jump_in = 8.0;
 
 // CSV trace of every update to the console. Costs jitter; off for competition.
 bool mcl_log = false;
-
-// Capture the filter's RAW INPUTS to the SD card, for replaying the run on a
-// laptop with different numbers in it. See motion/replay.h and tools/replay-mcl.py.
-//
-// This is the one to turn on when localization went wrong on the field and you
-// want to know what WOULD have fixed it. mcl_log tells you the estimate
-// wandered; this lets you re-run the same evidence at a different mcl_sigma_in
-// and watch whether it still does. One capture of a skills run is a few hundred
-// KB and about a minute of your time; re-driving the run to guess at a gain is
-// the rest of the afternoon.
-//
-// No SD card means no capture and no cost. Off for competition anyway -- the
-// flush lands on the MCL task, not on a control loop, but a match is not the
-// place to find out that the card is full.
-bool mcl_replay_log = false;
 
 // ============================================================================
 // Advanced motion tuning
@@ -866,88 +850,20 @@ double sysid_step_volts = 6.0;
 double sysid_max_travel_in = 90;
 double sysid_min_wall_in = 20;
 
-// Write every sample the characterization takes to the SD card, accepted and
-// rejected alike, for fitting on a laptop instead of on the brain.
-//
-// Why bother when characterize() already prints a fit: because the on-brain fit
-// is O(1) memory by design -- nine running sums and then the samples are gone.
-// That is the right trade for a routine that has to share a V5 with a 16 KB
-// trajectory buffer, and it means the fit can never be redone. Every question
-// that comes after the number ("is the r2 low because of the knee or because
-// one test misbehaved?", "what does kV look like below 30 in/s?") needs the
-// samples back, and re-running the test is two minutes of field time and a
-// different battery.
-//
-// It also records the samples the gates THREW AWAY, with the reason. A fit
-// built on a quarter of the data it should have had looks exactly like a good
-// fit until you can see what was discarded.
-//
-// ~12000 samples over the full sequence, about 700 KB. On by default because
-// this only runs inside tuner::characterize(), which is debug-only already and
-// two minutes long -- and it is a no-op with no card in.
-bool sysid_sd_capture = true;
-
-// ============================================================================
-// Cascade height moves
-// ============================================================================
-
-// How a moveTo gets to its height: bang-bang on the lidar, or the PID below.
-//
-// FALSE, the default, means a height move is as simple as it can be -- full
-// cascade_move_volts toward the target until the height lands inside
-// cascade_move_tolerance_in, then stop(hold). No gains, no integral, no
-// derivative, nothing to tune but the two numbers under this one. It is worth
-// having because the lidar reads the height directly: with an absolute
-// measurement the only question a move has to answer is "am I there yet", and
-// that does not need a controller.
-//
-// What it costs: the lift arrives at whatever speed it was asked for and stops
-// dead, so it overshoots by however far the momentum carries it -- roughly one
-// tick of travel, about 0.16" at 12 V. Pass a lower speed to a height that has
-// to be precise rather than slowing every move down.
-//
-// TRUE restores the closed-loop move: cascade_kp/ki/kd, the integral and
-// tolerance envelope below, and the cascade_kf feedforward. That code is all
-// still here and still compiled -- this flag only picks which loop
-// cascade.cpp's worker runs. Targets, units and the non-blocking protocol are
-// identical either way. TuneCascade only measures anything with it set.
-bool cascade_pid_moves = false;
-
-// Default speed of a lift move, in volts: what a move runs at when its call
-// does not say. Any call can override it -- cascade::moveFor(ms, volts),
-// cascade::moveTo(h, ms, volts) -- and the subsystem clamps to 12.
-//
-// Full speed, because the lift spends most of an auton in a hurry. To make ONE
-// move gentler, pass volts to that call; lowering this slows every move that
-// does not name a speed.
-double cascade_move_volts = 12;
-
-// Arrival band of a bang-bang move, in inches. Inside it the move is done.
-//
-// Deliberately wider than the PID's cascade_tolerance_in: this band gets
-// CROSSED, not settled into. At 12 V the lift covers roughly 0.16" per 10 ms
-// tick, so a much tighter band can be stepped straight over between two
-// samples. The move still ends when that happens -- the worker also stops the
-// moment the error changes sign -- but it ends further past the target than the
-// band alone suggests.
-double cascade_move_tolerance_in = 0.5;
-
 // ============================================================================
 // Cascade lift PID gains
 // ============================================================================
-//
-// Read only while cascade_pid_moves is set. See it above.
 
-// Height PID for the cascade: error in inches (the lidar's, see below), output
-// in volts.
+// Height PID for the cascade: error in inches (from the motor encoders, see
+// cascade_in_per_rev below), output in volts.
 //
 // Tune with the TuneCascade routine on the selector:
 //   1. Start with kd = 0, ki = 0. If the lift crawls or stops short, raise
 //      cascade_kp ~50% per run; if it overshoots or oscillates, back off ~25%.
 //      Goal: a fast approach with at most one small overshoot.
 //   2. Add cascade_kd (start around 5x kp, step +5) until the overshoot damps
-//      out. Jitter means the derivative is amplifying sensor noise -- lower kd,
-//      or loosen the tolerances further down.
+//      out. Jitter means the derivative is amplifying encoder quantization --
+//      lower kd, or loosen the tolerances in cascade.cpp's pidTask().
 //   3. Only if up-moves consistently settle short: try cascade_kf = 1.0 V
 //      first, otherwise ki = 0.02-0.05. The lift holds its height with
 //      stop(hold) after arrival, so a small steady-state error is not fatal.
@@ -958,136 +874,287 @@ double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
 // have to build the whole holding voltage out of error.
 double cascade_kf = 1.0;
 
-// ============================================================================
-// The lidar
-// ============================================================================
+// Height the lift gains per revolution of a cascade motor, IN LIDAR INCHES.
 //
-// ONE SENSOR, READ STRAIGHT. cascade_height_sensor is the height and the
-// bottom, and nothing dead-reckons behind it.
+// The lidar is the reference for every height in this robot -- it is the scale
+// the auton numbers were written against -- and the encoders only fill in where
+// the lidar cannot see (below cascade_lidar_min_in, above cascade_lidar_max_in).
+// For that handoff to be invisible the encoder has to speak the lidar's scale,
+// so this is deliberately NOT the number a tape measure gives you.
 //
-// WHAT IT MEASURES: the SECOND moving stage of the telescoping cascade, which
-// is what the beam is aimed at. That stage's travel is proportional to the
-// claw's height, not equal to it, and every number in this section is in the
-// sensor's units -- so is every auton target. Nothing converts, and nothing
-// should start to.
+// TO MEASURE IT: read "in/rev" off the debug screen. cascade.cpp computes it
+// live from any stretch of travel inside the lidar's good band -- lidar inches
+// travelled divided by motor revolutions turned -- and it does not depend on the
+// value set here, so it stays honest even while this constant is wrong. Raise
+// and lower the lift a few times through the middle of the range and copy what
+// it settles on.
 //
-// ----- The conversion, for reading numbers off the robot -----
+// MEASURED 1.47, off two clean stretches of a logged full-travel run: 1.441 on
+// the way up (lidar 3.58->9.53 over 4.128 rev) and 1.502 on the way down (5.59
+// ->1.06 over 3.015 rev). So the lidar's inches ARE tape inches to within a few
+// percent -- the tape says 1.525 over the full travel.
 //
-//     claw height (real inches) ~= 1.5 * lidar + 1.3
-//     lidar reading             ~= (claw height - 1.3) / 1.5
+// Both earlier figures were artifacts and are now explained: the "40.7 at the
+// hard stop" comment was simply stale, and the 4.368 the live estimator once
+// reported came from the beam's false target (see cascade_lidar_jump_in
+// below), which made it divide a 20" jump by a fraction of a revolution.
+// The estimator is only trustworthy now that those readings are rejected.
 //
-// MEASURED: the claw at 38" reads 24.5 on the sensor. The 1.5 is the stage
-// ratio -- the third stage moves three units for every two of the second, which
-// is what a continuously-rigged cascade does -- and the 1.3 is the sensor
-// offset already documented below (it shows 0 with the lift about 1.3" up). One
-// measurement, but it lands exactly on the number the mechanism's geometry
-// predicts (1.5 * 24.5 + 1.3 = 38.05), which is what makes one enough.
+// FOR REFERENCE, what the mechanism says in TRUE inches: a 0.25" winch through
+// 48:36 gearing gives pi * 0.25 * 48/36 = 1.047" of string per motor rev (or
+// 0.589" if the motor gear is the 36), times the continuous routing's stage
+// multiplier. The tape's 1.525 fits 2 stages on the 36:48 reduction with the
+// spool's effective diameter grown to ~0.32" by wrapped layers. Useful as a
+// sanity check on the mechanism; it does not set this constant.
 //
-// THIS IS FOR HUMANS, not for the code. It exists so a height measured with a
-// tape can be turned into a target and vice versa. Do not add a converter: the
-// whole point of writing everything in the sensor's units is that there is one
-// scale in the system.
+// SIGN: must be POSITIVE. If raising the lift makes "Rev" go NEGATIVE, the
+// motors' reported direction is flipped relative to what cascade.cpp assumes
+// (up = spin(reverse)); fix the reverse flags on left_cascade / right_cascade
+// in config/devices.cpp rather than papering over it with a negative number.
 //
-// (The encoder fusion that used to live here is gone: cascade_in_per_rev, the
-// trust band's floor cascade_lidar_min_in, the jump gate cascade_lidar_jump_in
-// with its re-sync timer and stability window, the cascade_sync_* rate limits,
-// the cascade_scale_* live in/rev estimator, and cascade_encoder_only. All of
-// them existed because the beam had no one stage it could hold onto: above ~13"
-// a DIFFERENT stage crossed it and got ranged instead, at half the right speed.
-// The mount was rebuilt to track the second stage through the whole travel. See
-// the block at the top of subsystems/cascade.cpp.)
-//
-// (So are the limit switch's numbers: cascade_limit_installed,
-// cascade_limit_release_msec, cascade_bottom_backstop_rev, the
-// cascade_reseat_* creep and cascade_land_settle_msec. The switch was there
-// because the string could pay out its slack at the floor and re-wrap the other
-// way around the spool; the anti-backdrive string prevents that, so the bottom
-// is a height again -- cascade_bottom_stop_in below.)
+// NOT PERFECTLY LINEAR: a 0.25" core is small enough that wrap layers grow the
+// effective spool diameter as string winds on, so the real travel per revolution
+// near the top is larger than at the floor. This constant is the average, which
+// is why the lidar re-anchoring the encoder on every pass through the good band
+// matters -- it corrects the accumulated error rather than letting it ride.
+double cascade_in_per_rev = 1.47;
 
-// The V5 distance sensor reports ~9999 mm when it sees no object, which would
-// look like a 390" height. At or above this, the reading is treated as "nothing
-// there" rather than as a measurement.
-double cascade_lidar_invalid_mm = 9000;
+// ----- The lidar's good band -----
+//
+// The window of lidar readings that are actually trustworthy, in lidar inches.
+// Inside it the sensor anchors the height; outside it the encoders dead-reckon
+// (see the fusion notes at the top of subsystems/cascade.cpp).
 
-// THE SENSOR'S RANGE, in inches: how far up the lift the beam can still see it.
+// Below this the reading saturates. MEASURED: with the lift on the floor the
+// sensor reads 0.04" (1 mm) and stays there for the first ~0.7" of travel, then
+// tracks smoothly all the way up. So there is no real bottom blind zone -- the
+// old "~3 inches" figure came from the previous mechanism and was throwing away
+// good readings. 1.0 keeps us off the saturated stretch and nothing more.
 //
-// Where the lidar ended up mounted it loses the lift after about three inches of
-// travel, and that is the whole reason the lift is driven on TIMES rather than
-// heights (cascade::moveFor). Inside this band the reading is good and it
-// answers the one question worth asking -- is the lift on the floor. Outside it
-// there is no reading, cascade::sensorValid() goes false, and nothing pretends
-// otherwise.
+// Note the sensor reads ~1.3" LOW: it shows 0 when the lift is about 1.3" up.
+// That is a constant offset, which the fusion absorbs; it is not a scale error.
+double cascade_lidar_min_in = 1.0;
+
+// Above this the lidar is ignored EVEN IF IT RETURNS A READING.
 //
-// This is not a gate protecting a height signal any more; it is a statement
-// about the hardware. Set it a little BELOW where the reading actually stops
-// being trustworthy, so a marginal reading at the edge of the beam's reach
-// cannot be mistaken for the floor. Raise it if the mount improves.
-double cascade_lidar_max_in = 3.0;
+// MEASURED at 13, and the reason is not what we assumed. The beam does not lose
+// the lift near full extension -- it never drops out at all (drops=0 across two
+// full-travel captures). What happens at ~13.5" is that the cascade's own
+// INTERMEDIATE STAGE rises into the beam path and the sensor starts ranging on
+// that instead. Logged: between two points the lidar moved 4.97" while the
+// encoder moved 8.6" of lift, a ratio of 0.58 -- half-speed, exactly what an
+// intermediate stage of a continuously-rigged cascade does.
+//
+// So this is not a margin to be tuned generously. Above it the lidar is
+// measuring a different object and is not wrong-by-a-bit, it is wrong-by-half.
+// Raising it does not buy more coverage, it buys corrupted anchors.
+double cascade_lidar_max_in = 13;
+
+// ----- The bottom limit switch -----
+//
+// Is the bottom-of-travel limit switch actually wired up? FALSE until it is.
+//
+// This matters because an unwired switch reads "not pressed" forever, which is
+// indistinguishable from "the lift is nowhere near the floor". Trusting it
+// before it exists would leave descents with nothing to stop them but the
+// raw-encoder backstop, i.e. about an inch of unspooling every time.
+//
+// So while this is false the lift keeps the sensor-based bottom it has now.
+// Flip it to true once the switch is on the robot and the port in
+// config/devices.cpp matches, and the limit switch becomes the only thing that
+// decides -- no heights, no estimates, no drift.
+bool cascade_limit_installed = true;
+
+// (cascade_slack_amps lived here: a motor-current threshold below which the
+// string was considered to be paying out slack rather than lowering the lift.
+// Removed -- the current does not separate those two cases on this robot, so no
+// threshold worked and it was never enabled. See the SLACK DETECTION note in
+// subsystems/cascade.cpp.)
 
 // Minimum objectRawSize() a reading must have to be believed, or 0 to disable.
 //
-// The sensor's own signal strength separates the lift from anything else the
-// beam might catch: across a full capture the lift returned 47-62 and every
-// false reading returned 3-23, with nothing in between. It keys on the
-// reflection itself rather than on where the lift is supposed to be, which is
-// what makes it worth keeping now that nothing else can second-guess a reading.
+// The sensor's own signal strength turns out to separate the real target from
+// the intruding stage cleanly: across a full capture the real target read 47-62
+// and every false reading read 3-23, with nothing in between. This is a second,
+// independent check on top of the height band -- worth having because it keys
+// on the reflection itself rather than on where we think the lift is, so it
+// still works when the height estimate is the thing that has gone wrong.
 //
 // Readings that report size -1 (unknown, seen only within a couple of inches of
 // the sensor) are NOT rejected: no false target has ever reported one.
 double cascade_lidar_min_size = 35;
 
-// (cascade_sensor_lost_msec lived here: how long the sensor could stay blind
-// before the height stopped being believed, after which a move gave up and down
-// commands were refused. Removed, because being blind is now the NORMAL state --
-// the lift spends all but the bottom three inches of its travel out of the
-// sensor's range. A timer measuring that would fire on every single cycle, and
-// refusing down commands on it would mean the lift could never be lowered.)
+// Height (lidar inches) the claw is lowered to by cascade::dropToPin(). Measure
+// it once: raise the lift until the claw sits on the pin and read "Lift" off the
+// debug screen. Pass an argument to dropToPin() to override it for one call.
+double cascade_pin_height_in = 3.0;
 
 // ----- Travel limits -----
 
-// Ceiling on a moveTo() target, in lidar inches. Vestigial: the sensor cannot
-// see past cascade_lidar_max_in, so any target above that is already a timed
-// move in disguise and this clamp changes nothing about what the lift does. It
-// is left in so a wild number cannot be handed to the height loop.
+// Physical travel limit, in the fused height's units. The hard stop is 23.6
+// motor revolutions from the floor, which at cascade_in_per_rev and the lidar's
+// ~1.3" offset puts it near 33; this sits below that so the PID cannot stall
+// the motors at full volts against the stop.
 //
-// The real ceiling is the hard stop, and the thing that respects it is the
-// DURATION in a moveFor() call. See the note on moveFor in subsystems/cascade.h.
+// Most of that range is dead-reckoned: the lidar is only trusted below
+// cascade_lidar_max_in. That is fine for a ceiling -- it only has to be
+// approximately right, and being early costs nothing.
 double cascade_max_height_in = 50;
 
-// Height the claw is lowered to by cascade::dropToPin(). Measure it once: raise
-// the lift until the claw sits on the pin and read "Lift" off the debug screen.
-// Pass an argument to dropToPin() to override it for one call.
-double cascade_pin_height_in = 3.0;
+// ----- The bottom limit -----
+//
+// The lift hangs from a string on a winch. Drive down after it is already on
+// the ground and the string pays out its slack and re-wraps the other way
+// around the spool, which hauls the lift back UP.
+//
+// THE LIMIT SWITCH IS THE BOTTOM. cascade_bottom closes when the lift lands on
+// it, and that is the whole answer -- an unambiguous physical measurement that
+// no sensor reading, drift, or offset can argue with.
+//
+// It replaced a stack of proxies, every one of which failed in a logged run:
+// the fused height read 0.43" with the lift 4.96" up and stopped a descent four
+// inches short; the encoder's floor reference drifted five revolutions in a
+// single cycle; the lidar ranges on an intermediate stage above 13".
 
-// ----- The bottom -----
-//
-// THE BOTTOM IS A HEIGHT AGAIN, and the lidar is at its best reading it: with
-// the lift on the ground the sensor reads 0.04" and tracks smoothly up from
-// there, so this is very nearly a plain height above the floor.
-//
-// It used to be a limit switch, because the string on the winch could pay out
-// its slack at the floor and re-wrap the other way around the spool, hauling
-// the lift back up and taking the height reference with it -- a failure worth
-// answering with a physical contact rather than a reading. The anti-backdrive
-// string prevents the re-spooling, so what is left for this to do is stop the
-// lift when it has arrived instead of grinding it into the floor.
-//
-// Every down command is refused at or below this: a move, dropToPin, and the
-// driver's L1 alike. Raise it if the lift lands hard; lower it if a descent
-// stops visibly short of the ground.
-double cascade_bottom_stop_in = 0.75;
+// How long the limit switch must read released before we believe it. Instant on
+// the PRESS -- the whole point is to stop the moment it closes -- but a
+// mechanical switch bounces, and a bounce read as "released" would let a down
+// command through for a tick.
+double cascade_limit_release_msec = 50;
 
-// How much slack to allow when deciding a move has bottomed out with nowhere
-// lower to go, in inches. This is what ends a moveTo(0): the down command is
-// already refused, and without this the move would sit at the stop until its
-// timeout.
+// Backstop, in raw motor revolutions BELOW the last confirmed floor. Only fires
+// if the limit switch did not, so it sits well clear: a stuck-open switch is the
+// one failure that would otherwise unspool the string with nothing watching.
+//
+// Deliberately generous. It must never be the thing that stops a normal
+// descent, because a limit that fires before the limit switch is exactly the
+// "it stops early" problem the limit switch exists to end.
+double cascade_bottom_backstop_rev = 0.75;
+
+// ----- Pre-switch bottom -----
+//
+// What decides the bottom until cascade_limit_installed is set. Both of these
+// go away with the flag; they are here so the lift is not left unprotected
+// while the switch is still a placeholder.
+
+// The bottom as the LIDAR reads it, which is how it is decided whenever the
+// sensor can see the lift. It reads 0.04 with the lift on the ground and tracks
+// smoothly up, so this is very nearly a plain height above the floor.
+double cascade_bottom_stop_lidar_in = 0.75;
+
+// The bottom as the FUSED height reads it. Last resort, used only when the
+// lidar is blind, and the least trustworthy of the three: it has read 0.43"
+// with the lift sitting 4.96" up and stopped a descent four inches short.
+double cascade_bottom_stop_in = 0.5;
+
+// A target this low means "go to the bottom" rather than "hold this height",
+// and a descent to the floor is not a PID move at all -- full volts down until
+// the limit switch closes.
+double cascade_floor_target_in = 0.5;
+
+// How much slack to allow when deciding a non-floor move has bottomed out with
+// nowhere lower to go, in inches. Without it the PID pushes against the stop
+// until the timeout.
 double cascade_bottom_arrive_in = 0.5;
+
+// ----- Re-seating after an overshoot -----
+//
+// Landing at speed means the stop is not instant. The motors are cut the tick
+// the switch closes, but the lift and the spool carry on for a moment and can
+// push straight past the actuation point -- at which point the switch OPENS
+// again. Two things go wrong when it does: the bottom is lost, and the down
+// command is no longer refused, so the next tick drives the lift FURTHER past
+// it. The overshoot feeds itself.
+//
+// So a landing is LATCHED, and if the switch is not still closed the lift creeps
+// back UP until it closes again. Coming at the actuation point slowly from below
+// also makes the stop repeatable: it ends on the switch's own edge rather than
+// wherever the momentum happened to leave it.
+
+// Creep voltage. "Slowly", but it still has to beat gravity -- holding the lift
+// takes ~2.7 V near the bottom, so anything under that just sits there. This is
+// deliberately only a little above it.
+double cascade_reseat_volts = 4;
+
+// Give up if the switch never comes back. A switch that has broken or come off
+// its mount would otherwise have the lift creeping up indefinitely.
+double cascade_reseat_timeout_msec = 1500;
+
+// If the lift is this far above where the switch last fired, it did not
+// overshoot -- somebody lifted it, or the string re-wrapped. Creeping further up
+// would be exactly the wrong answer, so the landing is dropped instead.
+double cascade_reseat_max_rise_rev = 1.0;
+
+// How long the switch has to stay closed before a descent counts as finished.
+// This is the window the overshoot happens in: end the move the instant the
+// switch first closes and the lift coasts off it with nothing left watching.
+double cascade_land_settle_msec = 250;
+
+// ----- Lidar / encoder fusion -----
+
+// The V5 distance sensor reports ~9999 mm when it sees no object, which would
+// look like a 390" error and slam the lift at full volts. At or above this, the
+// reading is treated as "nothing there".
+double cascade_lidar_invalid_mm = 9000;
+
+// Corrections smaller than this are applied at once: they are within the noise
+// the two sensors always disagree by, and ramping them would never converge.
+double cascade_sync_snap_in = 0.3;
+
+// Ceiling on how fast a larger correction is fed in DURING a move, in inches
+// per second. 2 in/s is 0.02" per tick, which is a ~0.36 V kick through
+// cascade_kd -- small enough to disappear into the move.
+double cascade_sync_rate_in_s = 2;
+
+// ----- Rejecting the false target -----
+//
+// The beam does not only see the lift. Once the cascade is up past ~11" a
+// second object comes into view at a FIXED ~5.3" from the sensor, and the
+// sensor alternates between the two sample to sample -- reporting both as
+// perfectly valid, with det=1 and no dropout at all. Logged: readings flipping
+// between 5.28 and 25.08 every 50 ms while the lift sat still.
+//
+// The encoder is what distinguishes them: it is smooth, and the lift cannot
+// teleport between two ticks, so a reading that disagrees with the dead-
+// reckoned height by more than this is not a measurement of the lift.
+//
+// SIZING IT, ROUND ONE: 3" was too loose and got the estimate CAPTURED. A false
+// reading only 3.1" off slipped through on one tick, dragged the offset 3"
+// toward the wrong target, and from there the wrong target was inside the gate
+// and the real one outside it. That was before the signal-strength filter,
+// which now rejects those readings on their own.
+//
+// ROUND TWO: 1.5 was then too tight. The encoder drifts a couple of inches over
+// a cycle, and once the fused height was 2" out, GOOD readings -- strong
+// returns, right target -- were being thrown away, so nothing could correct it.
+// A logged descent spent 11 seconds locked out that way before the resync
+// below finally broke the deadlock.
+//
+// 2.5 sits between the largest honest disagreement seen (~2") and the smallest
+// false-target error, and the size filter is the real defence now.
+double cascade_lidar_jump_in = 2.5;
+
+// The catch with any such gate: if the ENCODER is the one that is wrong -- a
+// slipped string, a bad zero -- it would reject the truth forever and quietly
+// lose the absolute reference. So a disagreement that persists this long, with
+// the readings staying consistent with EACH OTHER to within
+// cascade_lidar_stable_in, is taken at face value and re-anchors the encoder.
+// The false target cannot fake this, because it keeps getting interrupted by
+// the real one.
+double cascade_lidar_resync_msec = 3000;
+double cascade_lidar_stable_in = 1.0;
+
+// How much lidar-visible travel one live in/rev measurement needs, and the
+// minimum revolutions it may divide by. Long enough that sensor noise and
+// one-tick timing skew do not dominate the ratio. TUNING ONLY -- nothing in the
+// control path reads the result.
+double cascade_scale_window_in = 3;
+double cascade_scale_min_rev = 0.05;
 
 // ----- The height PID's envelope -----
 //
-// Read only while cascade_pid_moves is set. The gains are cascade_kp/ki/kd
-// above; these are what "arrived" means and how much authority the integral
-// gets.
+// The gains are cascade_kp/ki/kd above; these are what "arrived" means and how
+// much authority the integral gets.
 //
 // The voltage needed to hold the lift grows with extension (~2.7 V low, ~6+ V
 // near the top), so the integral must be allowed to wind up to ~8 V and to
@@ -1112,39 +1179,10 @@ double cascade_settle_rate_in_s = 2.8;
 
 // ----- Driver control -----
 
-// (cascade_manual_volts lived here: what the L1/L2 bumpers commanded, in volts.
-// Removed rather than left at 12. THE DRIVER'S LIFT IS FULL POWER, ALWAYS --
-// going up the motors fight gravity the whole way, and going down they are
-// chasing the floor, so there is nothing to ramp toward and nothing a smaller
-// number buys. Leaving it as a knob meant a value that should never be anything
-// but 12 could be dialed down and quietly slow the driver's lift for a match.
-// The 12 is in manualControl() now, where the reason for it is. The per-move
-// speed added alongside it is for AUTON moves -- cascade::moveFor(ms, volts)
-// -- and never touches the bumpers.)
-
-// ----- Raw mode -----
-//
-// When true, the driver's L1/L2 bypass EVERY check the lift has: no controller,
-// no bottom stop, no sensor-lost refusal -- just full volts straight to the
-// motors for as long as the bumper is held, in whichever direction. Nothing
-// else changes; autons still run their moves normally, and this only governs
-// the driver's two bumpers.
-//
-// It is set here rather than bound to a button on purpose. A lift with no
-// bottom stop should not be one fat-fingered press away during a match, and the
-// case this exists for is known before the match starts, not discovered mid-run.
-//
-// WHAT IT IS FOR: a match day where the checks themselves are what is stopping
-// the lift from working. An unplugged lidar, a sensor that reads a nonsense
-// height, a beam that has drifted off its target -- each of those ends with a
-// lift that refuses to go down, and none can be fixed between two matches. This
-// gets the robot through the day.
-//
-// WHAT IT COSTS: the lift will happily drive into the floor and keep pulling.
-// The anti-backdrive string means that no longer re-wraps the spool, but the
-// motors are still stalling against the ground. In raw mode the driver is the
-// bottom stop.
-bool cascade_raw_mode = true;
+// What the L1/L2 bumpers command, in volts. Full power in both directions:
+// going up the motors fight gravity the whole way, and going down the target is
+// a physical switch rather than a height, so there is nothing to ramp toward.
+double cascade_manual_volts = 12;
 
 // Extra wall-clock margin dropToPin() allows on top of the move's own time
 // limit before it stops waiting, in ms. A safety net so a stuck move cannot
@@ -1469,15 +1507,14 @@ double pidtune_heading_offset_deg = 5;
 
 // The two heights the cascade trial cycles between, in lidar inches.
 //
-// The low one is deliberately WELL ABOVE cascade_bottom_stop_in: a move that
-// reaches the bottom stop ends on atBottom() rather than on the controller, so
-// it would score the floor instead of the gains and drive the lift into the
-// ground once per trial.
+// Both sit inside cascade_lidar_min_in..cascade_lidar_max_in (1..13), so the
+// height signal is lidar-anchored for the whole trial rather than dead-reckoned
+// on the encoders -- otherwise the score would partly be measuring encoder
+// drift.
 //
-// Both also have to sit under cascade_lidar_max_in, where readings are thrown
-// out as implausible. pidtune refuses to run if either is wrong -- and refuses
-// outright while cascade_pid_moves is false, since a bang-bang move does not
-// read the gains this tunes.
+// The low one is deliberately WELL ABOVE cascade_floor_target_in: a target at
+// or below that is not a PID move at all, it is full volts until the limit
+// switch, so it would score nothing and slam the switch once per trial.
 double pidtune_cascade_low_in = 3.0;
 double pidtune_cascade_high_in = 10.0;
 
@@ -1502,11 +1539,12 @@ Routine default_routine = Routine::AWP;
 //Options:
 /*
 const Entry table[] = {
-    {Routine::Skills,       "Skills",       skills},
+    {Routine::QualRight,    "Qual Right",   qualRight},
     {Routine::AWP,          "AWP",          awpAuto},
     {Routine::TopCup,       "Top Cup",      topCup},
     {Routine::BottomCup,    "Bottom Cup",   bottomCup},
     {Routine::OneEach,      "One Each",     oneEach},
+    {Routine::Skills,       "Skills",       skills1},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
     {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
@@ -1520,32 +1558,8 @@ const Entry table[] = {
 // keeps blue pieces; see colorsort::setAlliance().
 Alliance default_alliance = Alliance::Blue;
 
-// This flag no longer chooses what the brain screen shows -- the touchscreen
-// UI always runs, and its DEBUG tab is the old live-telemetry screen. What it
-// still gates:
-//   true  -> the cascade console log runs (telemetry::startCascadeLog), and
-//            the debug-only routines (TuneSysId, the sweeps, PathTest...) can
-//            be reached through default_routine above.
-//   false -> none of that. USE THIS AT A COMPETITION.
-bool debug = false;
-
-// ============================================================================
-// SD card
-// ============================================================================
-//
-// The card is OPTIONAL EQUIPMENT. Nothing in this project needs one; the three
-// features that use it (the MCL replay capture above, the sysid sample capture,
-// and the brain-screen artwork) each degrade to exactly the behaviour this
-// codebase had before the card existed. Do not write anything that changes
-// that -- see the rule at the top of sdcard.h.
-//
-// What goes on the card, and what makes it: docs/sd-card.md.
-
-// Load the brain-screen artwork from the card: FIELD.BMP behind the selector's
-// minimap, LOGO.BMP as the power-on splash, LOGO24.BMP in the tab bar.
-//
-// Every one of them falls back to what the UI drew before -- a missing card, a
-// missing file or a BMP in the wrong format costs a picture and nothing else.
-// Set this false to force the drawn-in-code version even with a card in, which
-// is how you tell "the artwork is wrong" from "the UI is wrong".
-bool sd_images = true;
+// true  -> brain shows live telemetry, selector is skipped, defaults above are
+//          used for the auton. Handy while testing.
+// false -> brain shows the alliance + routine selector. USE THIS AT A
+//          COMPETITION.
+bool debug = true;
