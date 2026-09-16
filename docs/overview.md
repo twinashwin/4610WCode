@@ -24,11 +24,11 @@ robot-specific layer (`custom/`) and a reusable motion library.
 | Tuning configuration + device map + shared enums | 2,511 | 5 |
 | Motion library (odometry, PID moves, wall resets, MCL) | 2,981 | 12 |
 | Path following (trajectory, Ramsete, LTV) | 1,688 | 8 |
-| Subsystems (cascade, colorsort, intake, claw, chassis) | 2,710 | 10 |
+| Subsystems (cascade, colorsort, intake, claw, chassis) | 2,067 | 10 |
 | Tuners (sysid, sweep, autotune, pidtune) | 2,365 | 8 |
-| Application layer (autons, selector, telemetry, driver, macros, pre-auton) | 2,382 | 11 |
+| Application layer (autons, selector, telemetry, driver, macros, pre-auton) | 2,864 | 11 |
 | PID class, utilities, public motion API, entry point | 740 | 7 |
-| **Total** | **15,377** | **61** |
+| **Total** | **15,859** | **61** |
 
 ### Conventions used in this document
 
@@ -64,14 +64,15 @@ robot-specific layer (`custom/`) and a reusable motion library.
 19. [The cascade lift](#19--the-cascade-lift)
 20. [Color sorting](#20--color-sorting)
 21. [Intake, claw, and driver chassis control](#21--intake-claw-and-driver-chassis-control)
-22. [The selector](#22--the-selector)
+22. [The selector (the touchscreen UI)](#22--the-selector-the-touchscreen-ui)
 23. [Telemetry and scoring](#23--telemetry-and-scoring)
 24. [The tuners](#24--the-tuners)
 25. [Autonomous routines](#25--autonomous-routines)
-26. [Appendix A — complete constant reference](#appendix-a--complete-constant-reference)
-27. [Appendix B — design decision and failure log](#appendix-b--design-decision-and-failure-log)
-28. [Appendix C — known issues and documentation drift](#appendix-c--known-issues-and-documentation-drift)
-29. [Appendix D — glossary](#appendix-d--glossary)
+26. [The SD card](#26--the-sd-card)
+27. [Appendix A — complete constant reference](#appendix-a--complete-constant-reference)
+28. [Appendix B — design decision and failure log](#appendix-b--design-decision-and-failure-log)
+29. [Appendix C — known issues and documentation drift](#appendix-c--known-issues-and-documentation-drift)
+30. [Appendix D — glossary](#appendix-d--glossary)
 
 ---
 
@@ -183,7 +184,6 @@ holds.
 | `cascade_height_sensor` | 11 | distance | lift height lidar |
 | `pin_color` | 2 | optical | reads both ends of a pin |
 | `post_flip_sensor` | 20 | distance | gates the intake during a flip |
-| `cascade_bottom` | 3-wire **E** | limit | bottom of lift travel |
 | `pin_swap` | 3-wire **D** | digital_out | flips a pin around |
 | `claw_piston` | 3-wire **F** | digital_out | `true` = open |
 | `claw_position` | 3-wire **G** | digital_out | `true` = up |
@@ -201,17 +201,23 @@ Two naming rules are enforced by the code:
 Three sensors on this robot lie in specific, documented ways. Every one of them caused a real
 bug before it was handled.
 
-**The cascade height lidar reads ~9999 mm when it sees nothing.** At the very bottom of travel
-the claw sits inside the sensor's minimum range, so it reports 9999 mm — which reads as *very
-high*, not *very low*. Several macros once compared the raw millimetre reading against thresholds
-like `< 15`; at the bottom `9999 < 15` was false, their raise loop never ran, and they carried on
-with the lift still down. The rule is: **always call `cascade::height()`**, never the sensor.
+**The cascade height lidar reads ~9999 mm when it sees nothing.** That reads as *very high*, not
+*very low*. Several macros once compared the raw millimetre reading against thresholds like `< 15`;
+`9999 < 15` was false, their raise loop never ran, and they carried on with the lift still down. The
+rule is: **always call `cascade::height()`**, never the sensor — and check `cascade::sensorValid()`
+before believing it, because the beam only reaches the bottom ~3 in of travel (§19.2).
 
-**The cascade lidar ranges on the wrong object above ~13 in.** The cascade's own intermediate
-stage rises into the beam path. Logged evidence: between two points the lidar moved 4.97 in while
-the encoder moved 8.6 in of lift — a ratio of 0.58, which is exactly half-speed, exactly what an
-intermediate stage of a continuously-rigged cascade does. Above `cascade_lidar_max_in` the sensor
-is not wrong-by-a-bit, it is **wrong-by-half**.
+**The cascade lidar measures one stage, not the claw.** The lift is telescopic — a stationary
+section and three moving stages — and the beam is aimed at the **second** moving stage. Its travel is
+proportional to the claw's height, not equal to it, and every height in the code is written in the
+sensor's units, so nothing converts.
+
+**It used to range on the wrong stage above ~13 in.** Logged evidence: between two points the lidar
+moved 4.97 in while the encoder moved 8.6 in of lift — a ratio of 0.58, exactly half-speed, exactly
+what a different stage of a continuously-rigged cascade does. **The mount was rebuilt to hold the
+second stage through the whole travel**, which is what let the encoder fusion go. If it regresses,
+the height comes back with a wrong *slope* rather than a dropout, and nothing in software is
+watching — see §19.7.
 
 **The V5 distance sensors report ~9999 mm on target loss** generally, and are specified only to
 about 78 in. `wall_reset_max_range_in = 100.0` rejects anything beyond.
@@ -251,6 +257,7 @@ custom/
     motion/
       internal.h             motion library internals (not for outside use)
       mcl.h                  Monte Carlo Localization -- the public enable/seed API
+      replay.h               the localization black box: MCL/odometry inputs to SD
     subsystems/
       cascade.h  intake.h  claw.h  colorsort.h  chassis.h
     path/
@@ -258,6 +265,8 @@ custom/
     tuner/
       sysid.h  sweep.h  autotune.h  pidtune.h
     macros.h  autons.h  selector.h  telemetry.h
+    sdcard.h               buffered append-only writer + run numbering (SD)
+    sdimage.h              BMP -> screen pixels, for brain-screen artwork
   src/
     config/devices.cpp       constructs every device -- THE port map
     config/tuning.cpp        EVERY tunable number, with units and tuning notes
@@ -272,10 +281,12 @@ custom/
       field-model.cpp        the four-wall ray-cast + sensor table, shared below
       wall-reset.cpp         resetPosition* -- snapping the pose off a wall
       mcl.cpp                the particle filter -- continuous pose correction
+      replay.cpp             the SD capture format the offline replay reads
     path/                    trajectory.cpp  ramsete.cpp  ltv.cpp  follower.cpp
     subsystems/              cascade.cpp  intake.cpp  claw.cpp  colorsort.cpp  chassis.cpp
     tuner/                   sysid.cpp  sweep.cpp  autotune.cpp  pidtune.cpp
     autons.cpp  driver.cpp  pre-auton.cpp  macros.cpp  selector.cpp  telemetry.cpp
+    sdcard.cpp  sdimage.cpp
 
 docs/
   overview.md         this document
@@ -283,7 +294,14 @@ docs/
   ltv-tuning.md       the LTV follower and its automated tuner
   curve-circle.md     curveCircle geometry and sign conventions
   auton-archive.md    retired auton routes, kept for their coordinates
+  sd-card.md          the SD card: replay captures, sysid captures, artwork
   ltv-reference.py    off-robot verification of the LTV solver
+
+tools/                       OFF-ROBOT analysis of SD captures. Plain Python, no
+                             numpy -- the machine that runs these is whatever
+                             laptop is at the competition.
+  replay-mcl.py       re-run a logged MCL/odometry run with different parameters
+  fit-sysid.py        re-fit kS/kV/kA from the characterization samples
 ```
 
 The organising principle is stated in the README: `custom/` is everything about *this* robot
@@ -515,12 +533,11 @@ power on  ──▶  runPreAutonomous()          pre-auton.cpp
                  vexcodeInit
                  colorsort::init()          LED on, piston retracted
                  claw::down()
-                 cascade::zeroHeight()      ** LIFT MUST BE ON THE FLOOR **
+                 cascade::start()           move worker; samples the height
                  path::ltvBuildTable()      Riccati solve, ~ms, off the clock
                  inertial calibrate + wait
                  chassis::startTracking()   spawns THE odometry thread
-                 telemetry::startDebugScreen()  |  exactly one of these
-                 selector::start()              |  does anything (`debug`)
+                 selector::start()          spawns the touchscreen UI thread
                  colorsort::setAlliance(...)
                  rumble  →  RETURN
                         │
@@ -529,7 +546,7 @@ power on  ──▶  runPreAutonomous()          pre-auton.cpp
                         │
 match start ──▶ runAutonomous()             autons.cpp
                  startTracking (no-op)
-                 cascade::start()           PID worker thread
+                 cascade::start()           move worker thread
                  spawn correctHeading()     if heading_correction
                  autons::run(selector::routine())
                  report elapsed time on the controller screen
@@ -543,7 +560,7 @@ driver period ─▶ runDriver()                driver.cpp
 ```
 
 **`runPreAutonomous()` must return** or the competition tasks never start. Anything continuous is
-started as a thread, never looped there. This was a real defect once: `telemetry::startDebugScreen()`
+started as a thread, never looped there. This was a real defect once: the old debug screen
 used to block forever, so pre-auton never returned and the screen kept redrawing straight through
 autonomous and driver control.
 
@@ -564,7 +581,7 @@ void startTracking() {
 
 A function-local `static` initializes **exactly once**, so the first call wins and every later
 call is a no-op. This is what makes `startTracking()`, `cascade::start()`, `colorsort::start()`,
-`selector::start()` and `telemetry::startDebugScreen()` all safe to call from several places —
+`selector::start()` and `telemetry::startCascadeLog()` all safe to call from several places —
 `runPreAutonomous`, `runAutonomous` *and* `runDriver` each call several of them as a safety net
 in case an earlier phase was skipped.
 
@@ -575,7 +592,7 @@ in case an earlier phase was skipped.
 | `trackXYOdomWheel` (or the 3 alternates) | `chassis::startTracking()` | 10 ms | integrate the pose; **exactly one ever runs** |
 | `correctHeading` | `runAutonomous()` | 10 ms | hold `correct_angle` when nothing owns the chassis |
 | `mcl::mclTask` | `mcl::setEnabled(true)` | **40 ms** | the particle filter (§14); idles cheaply while disabled |
-| `cascade::pidTask` | `cascade::start()` | 10 ms | the lift's height PID worker |
+| `cascade::pidTask` | `cascade::start()` | 10 ms | the lift's move worker (bang-bang, or the height PID) |
 | `intake::loadTask` | first `loadUntilPiece()` | 10 ms | non-blocking auto-load |
 | `colorsort::sortTask` | `colorsort::start()` | 10 ms | identify and flip pins |
 | `colorsort::timerTask` | `colorsort::start()` | 10 ms | ticks the sort clock |
@@ -587,9 +604,8 @@ in case an earlier phase was skipped.
 | `claw::positionControl` | `runDriver()` | 10 ms | B |
 | `macros::wingToggle` | `runDriver()` | 10 ms | Left |
 | `macros::printPoint` | `runDriver()` | 10 ms | X |
-| `telemetry::debugScreenTask` | `startDebugScreen()` | 50 ms | live brain screen, `debug` only |
 | `telemetry::cascadeLogTask` | `startCascadeLog()` | 50 ms | CSV lift trace, `debug` only |
-| `selector::selectorTask` | `selector::start()` | 20 ms | touchscreen, non-`debug` only |
+| `selector::uiTask` | `selector::start()` | 40 ms | the tabbed touchscreen UI (auton / devices / system / debug tabs), always on |
 
 **Every loop waits.** `macros.cpp` carries the warning explicitly:
 
@@ -1008,7 +1024,7 @@ position offset does not change any encoder or heading delta.
 
 **Why two channels and not one flag.** A wall reset *blocks* on its flag until a tracker consumes
 it (§13.11), while MCL posts every 40 ms. Sharing one flag would let MCL overwrite a reset's
-`dx`/`dy` in the window before the odom loop picked it up — and `skills1()` genuinely calls both.
+`dx`/`dy` in the window before the odom loop picked it up — and the old `skills1()` genuinely called both.
 The separation also gives MCL something the shared flag could not: a **consumption receipt**. MCL
 must subtract its own corrections back out of the odometry delta or it would mistake them for
 robot motion and chase itself, and the cleared flag is what tells it the correction has landed
@@ -1559,7 +1575,8 @@ void driveTo(double distance_in, double time_limit_msec, bool exit = true,
 The **only movement in this library that does not steer by odometry**. It measures distance off
 the drive encoders and holds heading with the inertial. That makes it the right tool for "go
 forward 12 inches from wherever I am" rather than "go to this coordinate" — and it is what the
-wall slams at the top of most autons use, **because it does not care that the pose is wrong yet**.
+toggle-mech hits at the top of most autons use, **because it does not care that the pose is wrong
+yet**. (Those hits exist to trip the field's toggle mech — they are not a pose or heading fix.)
 
 ### 8.1 Structure
 
@@ -2669,8 +2686,8 @@ about heading.
 Each returns `true` **only if the pose was actually corrected**, so a routine that depends on the
 snap can check rather than assume.
 
-> **This section describes the whole story for a match auton.** Skills runs additionally enable
-> the particle filter of §14, which reuses this file's sensor table, ray-cast and cone model but
+> **This section describes the whole story for a match auton.** A routine can additionally enable
+> the particle filter of §14 (none does at the moment), which reuses this file's sensor table, ray-cast and cone model but
 > fuses all four sensors continuously and corrects both axes. The two coexist; §14.1 is the
 > comparison and §14.13 explains why they do not fight.
 
@@ -3007,8 +3024,9 @@ pose reset applied (Y +1.24 in, S wall, 7 deg, read 12.50)
 `custom/src/motion/field-model.cpp` (87 lines)
 
 A particle filter over $(x, y)$ that fuses all four wall distance sensors into the odometry pose
-**continuously**, instead of once per explicit call. Enabled only by `skills1()`; match autons are
-untouched and keep using the wall resets alone.
+**continuously**, instead of once per explicit call. **No routine enables it at the moment** — the
+old `skills1()` was the only one that did, and it has been deleted. Turning it on is two lines at the
+top of a routine (the snippet below); everything else keeps using the wall resets alone.
 
 ### 14.1 Why the wall resets were not enough
 
@@ -3344,8 +3362,8 @@ corrections.
 The **third** defence is `mcl_max_range_in = 40`, deliberately far below both the sensor's ~78 in
 specification and `wall_reset_max_range_in = 100`. A long beam crosses a lot of field, and a lot of
 field is stacks; a short beam has very little room for anything to get into. The practical effect
-is that MCL is strong exactly where it is most useful — near walls, matchloading, after a wall
-slam — and quietly abstains mid-field, where odometry has not yet had time to drift.
+is that MCL is strong exactly where it is most useful — near walls, matchloading, after a
+toggle-mech hit — and quietly abstains mid-field, where odometry has not yet had time to drift.
 
 Abstention is a first-class outcome, not a failure:
 
@@ -3403,8 +3421,8 @@ N_{\text{eff}} = \frac{1}{\sum_i \bigl(w^{[i]}\bigr)^2}
 $$
 
 $N_{\text{eff}}$ ranges from 1 (one particle holds all the weight — the cloud has collapsed) to
-$N$ (all weights equal). It is on the debug screen as `n` because it is the single most diagnostic
-number the filter produces.
+$N$ (all weights equal). It is on the DEBUG tab as the `n` of `n/b` because it is the single most
+diagnostic number the filter produces.
 
 ### 14.10 Resampling, and the lost-cloud detector
 
@@ -3624,7 +3642,7 @@ static void applyPendingPoseFix() {
 ```
 
 Sharing one flag would be a real bug, not a hypothetical one. A wall reset **blocks** on
-`pose_fix_pending` until the tracker consumes it (§13.11), and `skills1()` calls
+`pose_fix_pending` until the tracker consumes it (§13.11), and the old `skills1()` called
 `resetPositionRight()` and `resetPositionFront()` mid-run — with MCL enabled and writing every
 40 ms, MCL would routinely overwrite a reset's `dx`/`dy` inside the window before the odom loop
 picked it up. A second channel also gives MCL its consumption receipt (§14.6), which the shared
@@ -3636,7 +3654,7 @@ through the other channel, MCL counts it as motion, and the whole cloud shifts w
 ### 14.14 Enabling it
 
 ```cpp
-// custom/src/autons.cpp -- skills1()
+// the pattern the old skills1() used -- put it at the top of a routine to enable MCL
 setPos(60, 4, 90);
 resetPositionFront();
 correct_angle = 90;
@@ -3678,18 +3696,12 @@ lost-cloud bug of §14.10. Results after the fix, across several RNG seeds:
 
 That last row is an honest limit, and it follows from §14.8: the 8 in short-gate rejects blocked
 beams, but it also rejects *honest* beams once the pose is more than 8 in wrong. Recovery from a
-large error therefore needs at least one unobstructed sensor. The wall resets, which remain in
-`skills1()`, are the backstop for exactly that case.
+large error therefore needs at least one unobstructed sensor. The wall resets, which any routine
+running MCL should keep, are the backstop for exactly that case.
 
 **On-robot, in shadow mode.** With `mcl_gain = 0` the filter runs and reports without touching the
-pose. The debug screen (§23.1) carries the readout beside the odometry it should be compared
-against:
-
-```
-X:     55.20      M+55.4
-Y:    -48.75      M-48.6
-Theta: 90.15      n182 b3
-```
+pose. The DEBUG tab (§22, §23.1) carries the readout in the same card as the odometry it should be
+compared against: the odom `X`/`Y`, the MCL estimate right below, and `n/b` under those.
 
 `M` is the estimate, `n` is $N_{\text{eff}}$, `b` is how many of the four beams survived the gates.
 The prescribed sequence:
@@ -5016,482 +5028,362 @@ for the characterization solver, and `printPosController()` for the two encoder 
 
 ## 19 · The cascade lift
 
-**Files:** `custom/include/subsystems/cascade.h` (226 lines), `custom/src/subsystems/cascade.cpp`
-(1,104 lines, of which ~280 are a commented ARCHIVE of the previous design)
+**Files:** `custom/include/subsystems/cascade.h` (205 lines), `custom/src/subsystems/cascade.cpp`
+(596 lines)
 
-The single most complex subsystem on the robot. It owns `left_cascade` and `right_cascade` and
-nothing else — the intake used to be part of it, mechanically ratcheted to the lift, and that
-ratchet is gone.
+It owns `left_cascade` and `right_cascade` and nothing else — the intake used to be part of it,
+mechanically ratcheted to the lift, and that ratchet is gone.
+
+It used to be the most complex subsystem on the robot: two sensors fused into one height, a scale
+constant, a trust band, four gates deciding whether a reading was of the lift at all, and a limit
+switch with the debounce, latch, settle window and re-seat creep that landing on one at speed
+requires. **All of that is gone**, and §19.7 is the record of what went and why.
+
+What is left is smaller than it looks. **The lidar can only see the lift for the first ~3 in of
+travel**, so it is a *bottom detector*, not a height signal — and above that the lift is driven
+**open loop, on a duration**:
+
+```cpp
+cascade::moveFor(2500);    // up 2.5 s
+cascade::moveFor(-1200);   // down 1.2 s, or until it lands
+```
+
+`moveTo()` still exists for the bottom few inches and for routines that have not been converted,
+but above the band it can only ever end on its own timeout — a timed move with the units hidden.
+`skills` is converted; the others are not (§19.6).
 
 ### 19.1 Conventions
 
 - **Height 0 is the lift resting on the floor**, growing as the lift rises.
-- Heights are in **LIDAR INCHES** — the scale every auton height was written against, which is
-  *not* the same as a tape measure (see §19.4).
-- **Raising the lift is `spin(reverse, ...)` on both motors**, so the reported motor position
-  *falls* as the lift rises. `revolutions()` negates to counter this:
+- Heights are in **LIDAR INCHES** — the sensor's own reading, which is the scale every auton height
+  was written against.
+
+> **What the sensor actually measures.** The lift is **telescopic**: a stationary section and three
+> moving stages, and the beam is aimed at the **second moving stage**. A reading is that stage's
+> travel, *not* the claw's height — proportional to it, since each stage of a continuously-rigged
+> cascade moves a fixed multiple of the one below, but not equal to it. **Nothing in the code
+> converts between the two**, and nothing should start to: every target, every constant and every
+> auton number is already in the sensor's units, and a second scale is a second thing to get wrong.
+> This is also why "lidar inches" do not match a tape held against the claw.
+
+**The conversion, for reading numbers off the robot:**
+
+$$\text{claw height} \;\approx\; 1.5 \times \text{lidar} + 1.3
+\qquad\Longleftrightarrow\qquad
+\text{lidar} \;\approx\; \frac{\text{claw height} - 1.3}{1.5}$$
+
+| lidar | 2 | 4 | 6 | 12 | 15 | 24.5 | 25 |
+|---|---|---|---|---|---|---|---|
+| claw, in | 4.3 | 7.3 | 10.3 | 19.3 | 23.8 | **38.0** | 38.8 |
+
+> **Measured:** the claw at 38 in reads **24.5** on the sensor. The 1.5 is the stage ratio — the
+> third stage moves three units for every two of the second — and the 1.3 is the sensor offset below.
+> One measurement, but it lands exactly on what the geometry predicts ($1.5 \times 24.5 + 1.3 =
+> 38.05$), which is what makes one enough. **It is for humans, not for the code**: use it to turn a
+> taped height into a target, and do not add a converter.
+
+- The sensor also reads ~1.3 in low (it shows 0 with the lift about 1.3 in up, and saturates at
+  0.04 for the first ~0.7 in of travel). That offset is part of the scale, not something corrected
+  out.
+- **Raising the lift is `spin(reverse, ...)` on both motors.** `driveLift()` hides that: positive
+  volts raise, negative lower, and nothing outside it touches the motors.
+
+### 19.2 One sensor, and what it can see
 
 ```cpp
-double revolutions() {
-  double deg = (left_cascade.position(degrees) + right_cascade.position(degrees)) / 2.0;
-  return -deg / 360.0;
-}
-```
+static double readLidar() {                        // -1 = not a reading of the lift
+  if (!cascade_height_sensor.isObjectDetected()) return -1;
+  if (cascade_height_sensor.objectDistance(mm) >= cascade_lidar_invalid_mm) return -1;   // 9000
 
-> The two motors are averaged. They are on the same shaft, so they should agree to within
-> backlash; averaging costs nothing and survives one flaky encoder better than trusting either
-> alone.
-
-### 19.2 Two sensors, one height
-
-Neither sensor is good everywhere, and **each is good where the other is not**:
-
-| Sensor | Strength | Weakness |
-| --- | --- | --- |
-| **LIDAR** | absolute — needs no reference | blind below ~1 in (claw inside minimum range); ranges on the wrong object above ~13 in; occasional dropouts |
-| **ENCODERS** | never go blind | relative — origin set once at pre-auton, and any slip or over-travel moves it for good |
-
-**So the encoders CARRY the height and the lidar CORRECTS it:**
-
-```cpp
-static volatile double enc_offset_in = 0;
-double height() { return revolutions() * cascade_in_per_rev + enc_offset_in; }
-```
-
-$$
-h = r\cdot c_{\text{in/rev}} + \Delta_{\text{enc}}
-$$
-
-**Why not simply return the lidar inside the band and the encoder outside it?**
-
-> the two never agree perfectly, so switching sources would **STEP** the height at the boundary,
-> and a step is exactly what a $k_d$ of 18 turns into a large spurious output kick. Correcting the
-> offset instead keeps the signal **continuous and monotonic** through the handoff in both
-> directions.
-
-### 19.3 `syncFromLidar` — four tests before a reading is believed
-
-Called once per tick from `driveLift()`, i.e. **whenever anything is commanding the motors** —
-which is the only time the reference can drift.
-
-A "valid" reading is **not** the same as a reading *of the lift*. Four things must be true:
-
-```
-1. the sensor reports something at all            sensorValid()
-2. it is inside the band we trust                 cascade_lidar_min_in .. max_in  (1 .. 13)
-3. the return is strong enough to be the lift     cascade_lidar_min_size          (35)
-4. it is near where the encoder says we are       cascade_lidar_jump_in           (2.5)
-```
-
-> All four exist because the cascade's own intermediate stage rises into the beam and gets ranged
-> instead — reported as perfectly valid, at a plausible height, moving at half the right speed.
-> (2) keeps us out of the region where that happens at all, (3) catches it by reflection strength,
-> and (4) catches it by physics. **Three checks for one failure is deliberate: (4) alone was tried
-> and a single reading that slipped through captured the estimate for the rest of the run.**
-
-```cpp
-static void syncFromLidar() {
-  if (!sensorValid()) {
-    if (lidar_was_valid) lidar_dropouts = lidar_dropouts + 1;
-    lidar_was_valid = false;  lidar_anchored = false;
-    scale_ref_set = false;    reject_since_ms = -1;
-    return;
-  }
-  lidar_was_valid = true;
   double raw = cascade_height_sensor.objectDistance(distanceUnits::in);
-  if (raw <= cascade_lidar_min_in || raw >= cascade_lidar_max_in) {
-    lidar_anchored = false;  scale_ref_set = false;  reject_since_ms = -1;
-    return;
-  }
+  if (raw >= cascade_lidar_max_in) { lidar_rejects++; return -1; }                       // 60
 
   double size = cascade_height_sensor.objectRawSize();
-  if (cascade_lidar_min_size > 0 && size >= 0 && size < cascade_lidar_min_size) {
-    lidar_rejects = lidar_rejects + 1;
-    lidar_anchored = false;  scale_ref_set = false;  reject_since_ms = -1;
-    return;
+  if (cascade_lidar_min_size > 0 && size >= 0 && size < cascade_lidar_min_size) {        // 35
+    lidar_rejects++; return -1;
   }
-
-  double rev = revolutions();
-  double fused = rev * cascade_in_per_rev + enc_offset_in;
-  double now = Brain.timer(msec);
-  bool stale_encoder = false;
-
-  if (fabs(raw - fused) > cascade_lidar_jump_in) {
-    lidar_rejects = lidar_rejects + 1;
-    if (reject_since_ms < 0 || fabs(raw - last_reject_in) > cascade_lidar_stable_in) {
-      reject_since_ms = now;                     // the run of rejects restarts
-    }
-    last_reject_in = raw;
-    if (now - reject_since_ms < cascade_lidar_resync_msec) {
-      lidar_anchored = false;  scale_ref_set = false;
-      return;
-    }
-    stale_encoder = true;                        // long and steady enough -- distrust the ENCODER
-  } else {
-    reject_since_ms = -1;
-  }
-
-  lidar_anchored = true;
-  double want = raw - rev * cascade_in_per_rev;   // the offset the lidar implies
-  double diff = want - enc_offset_in;
-
-  if (stale_encoder) {
-    enc_offset_in = want;                        // snap, regardless of what is running
-    reject_since_ms = -1;
-    return;
-  }
-  if (!pid_active || fabs(diff) <= cascade_sync_snap_in) {
-    enc_offset_in = want;                        // small, or nothing to disturb
-  } else {
-    double step = cascade_sync_rate_in_s * 0.010;
-    enc_offset_in = enc_offset_in + (diff > 0 ? step : -step);   // rate-limited mid-move
-  }
-  ...
+  return raw;
 }
 ```
 
-**The false target, in the team's own measurements:**
+Three ways a sample comes back `-1`, and **none of them is an error**:
 
-> Once the cascade is up past ~11 in a second object comes into view at a **FIXED ~5.3 in** from
-> the sensor, and the sensor alternates between the two sample to sample — **reporting both as
-> perfectly valid, with `det=1` and no dropout at all.** Logged: readings flipping between
-> **5.28 and 25.08 every 50 ms while the lift sat still.**
+| gate | value | what it means |
+|---|---|---|
+| `isObjectDetected` / `cascade_lidar_invalid_mm` | 9000 mm | the V5 distance sensor reports ~9999 mm when it sees nothing. **Above the band this is what it says on every cycle** |
+| `cascade_lidar_max_in` | **3.0 in** | the edge of the range the beam can still see the lift over. Past it, it is looking at whatever is behind the lift |
+| `cascade_lidar_min_size` | 35 | a return too weak to be the lift. The lift returns 47–62; false targets returned 3–23, with nothing in between |
 
-**The signal-strength filter is the strongest of the four** because it is *independent of the
-height estimate*:
+> **`cascade_lidar_max_in` is a statement about the hardware, not a gate protecting a signal.** Where
+> the sensor ended up mounted, the beam loses the lift after about three inches of travel. Set it a
+> little *below* where the reading actually stops being trustworthy, so a marginal reading at the
+> limit of the beam's reach is never mistaken for the floor. **Raise it if the mount improves** and
+> more of the travel comes back under measurement — nothing else has to change.
 
-> across a full capture **the real target read 47–62 and every false reading read 3–23, with
-> nothing in between.** This is a second, independent check on top of the height band — worth
-> having because it keys on the reflection itself rather than on where we think the lift is, **so
-> it still works when the height estimate is the thing that has gone wrong.**
-
-Readings reporting `size == -1` (unknown, seen only within a couple of inches of the sensor) are
-**not** rejected: no false target has ever reported one.
-
-**Sizing `cascade_lidar_jump_in` took two attempts, both recorded:**
-
-| Value | Outcome |
-| ---: | --- |
-| 3.0 | **Too loose.** A false reading only 3.1 in off slipped through on one tick, dragged the offset 3 in toward the wrong target, and from there **the wrong target was inside the gate and the real one outside it** — the estimate was captured. |
-| 1.5 | **Too tight.** The encoder drifts a couple of inches over a cycle, and once the fused height was 2 in out, **GOOD readings — strong returns, right target — were being thrown away**, so nothing could correct it. A logged descent spent **11 seconds locked out** that way. |
-| **2.5** | Between the largest honest disagreement seen (~2 in) and the smallest false-target error. The size filter is the real defence now. |
-
-**The resync escape hatch.** Any such gate has a failure mode: *if the ENCODER is the one that is
-wrong* — a slipped string, a bad zero — it would reject the truth forever and quietly lose the
-absolute reference. So a disagreement that **persists for `cascade_lidar_resync_msec` (3 s) with
-the readings staying consistent with each other to within `cascade_lidar_stable_in` (1.0 in)** is
-taken at face value and re-anchors the encoder.
-
-> **The false target cannot fake this, because it keeps getting interrupted by the real one.**
-
-Note that `reject_since_ms` is reset by *every other* rejection path (out of band, weak signal,
-dropout) — only the **jump** test is evidence that the encoder might be wrong:
-
-> Letting the timer run across those is how a stale one authorized a re-anchor that put the fused
-> height 3 in above the floor and let the string unspool.
-
-**The rate limit only matters mid-move.** With no move running there is no derivative history to
-upset, so the correction goes in at once and the next move starts from an anchored height. During
-a move, corrections larger than `cascade_sync_snap_in = 0.3` in are fed in at
-`cascade_sync_rate_in_s = 2` in/s, i.e. 0.02 in per tick — *"a ~0.36 V kick through
-`cascade_kd`, small enough to disappear into the move."*
-
-### 19.4 `cascade_in_per_rev` — and the live self-measurement
+### 19.3 `sampleHeight()`
 
 ```cpp
-double cascade_in_per_rev = 1.47;
-```
-
-This is *deliberately not* the number a tape measure gives you. The lidar is the reference for
-every height in the robot, and for the encoder handoff to be invisible **the encoder has to speak
-the lidar's scale**.
-
-**How it is measured — a live estimator that does not depend on the constant:**
-
-```cpp
-if (!scale_ref_set) {
-  scale_ref_rev = rev;  scale_ref_in = raw;  scale_ref_set = true;
-} else if (fabs(raw - scale_ref_in) >= cascade_scale_window_in) {    // 3 in of travel
-  double drev = rev - scale_ref_rev;
-  if (fabs(drev) > cascade_scale_min_rev) measured_in_per_rev = (raw - scale_ref_in) / drev;
-  scale_ref_rev = rev;  scale_ref_in = raw;
+static void sampleHeight() {
+  double raw = readLidar();
+  if (raw >= 0) { height_in = raw; sensor_ok = true; }
+  else          { sensor_ok = false; }   // out of the band: height_in holds, nobody may use it
 }
+
+double height()      { return height_in; }
+bool   sensorValid() { return sensor_ok; }
 ```
 
-$$
-c_{\text{measured}} = \frac{\Delta(\text{lidar inches})}{\Delta(\text{motor revolutions})}
-$$
+Called every tick from **two** places: `driveLift()`, so the reading a move acts on was taken on the
+tick it acts, and the worker's idle branch, so the screen stays live with the lift parked and
+nothing commanding the motors. Both write the same freshly-read value, so racing on it is harmless.
 
-It is **independent of the configured constant, so it stays honest while that constant is wrong** —
-which is the whole point. It appears live on the debug screen as `in/rev`.
+`height_in` holding its last in-band value once the lift leaves is deliberate and harmless —
+`sensor_ok` is false there, and every reader that could act on the number checks it first. **Nothing
+counts how often the lift leaves the band**, because that happens on every cycle; a counter of it
+would only be a count of how many times the lift went up. (The old `sensorLost()` timer and the
+dropout/reject counters are gone for the same reason: they measured a failure that is now the
+normal state.)
 
-**The measurement record:**
-
-- **1.441** on the way up (lidar 3.58 → 9.53 over 4.128 rev)
-- **1.502** on the way down (5.59 → 1.06 over 3.015 rev)
-- → **1.47** adopted
-- Tape measure over the full travel: **1.525** — so "the lidar's inches ARE tape inches to within
-  a few percent."
-
-Two earlier figures are explained as artifacts: the "40.7 at the hard stop" comment was stale, and
-the **4.368** the live estimator once reported came from the beam's false target, which made it
-divide a 20 in jump by a fraction of a revolution. *"The estimator is only trustworthy now that
-those readings are rejected."*
-
-**A mechanism cross-check** (sanity only, does not set the constant): a 0.25 in winch through 48:36
-gearing gives $\pi \times 0.25 \times 48/36 = 1.047$ in of string per motor rev, times the
-continuous routing's stage multiplier. The tape's 1.525 fits 2 stages on the 36:48 reduction with
-the spool's effective diameter grown to ~0.32 in by wrapped layers.
-
-**It is not perfectly linear:** a 0.25 in core is small enough that wrap layers grow the effective
-spool diameter as string winds on, so real travel per revolution near the top exceeds that at the
-floor. **This constant is the average — which is why the lidar re-anchoring on every pass through
-the good band matters: it corrects the accumulated error rather than letting it ride.**
-
-**SIGN: must be POSITIVE.** If raising the lift makes `Rev` go negative, the motors' reported
-direction is flipped relative to what `cascade.cpp` assumes; fix the reverse flags in
-`config/devices.cpp` rather than papering over it with a negative number.
-
-### 19.5 The bottom limit — the limit switch IS the bottom
-
-**The physical problem:** the lift hangs from a string on a winch. Drive down after it is already
-on the ground and **the string pays out its slack and re-wraps the other way around the spool,
-which hauls the lift back UP.** The encoder zero is then wrong for good.
-
-**The solution:** `cascade_bottom` closes when the lift lands on it, and that is the whole answer —
-*"an unambiguous physical measurement that no sensor reading, drift, or offset can argue with."*
-
-**It replaced a stack of proxies, every one of which failed in a logged run:**
-
-| Proxy | How it failed |
-| --- | --- |
-| the fused height | read **0.43 in with the lift 4.96 in up**, and stopped a descent four inches short |
-| the encoder's floor reference | drifted **five revolutions in a single cycle**, ending with the lift stopping 8.8 in high |
-| the lidar | ranges on an intermediate stage above 13 in |
-| motor current ("slack detection") | see below |
-
-**The removed slack detector** is worth recording because the idea was sound and only the signal
-was not:
-
-> watch the motor current while descending, and call it slack — landed, or a stage bound
-> mid-travel — when the load collapsed. Measured on a real descent it drew **~0.45 A while
-> lowering the lift against gravity and ~0.68 A holding station**, i.e. **LESS current carrying
-> the load than not**, which is the opposite of what the detector assumes. No threshold separates
-> those two, so the code never ran.
->
-> What is lost with it: a stage binding partway down is no longer detected. The limit switch cannot
-> see that — the lift never reaches it.
-
-### 19.6 The landing sequence — debounce, latch, re-seat
-
-**`updateLimit()` is deliberately asymmetric:**
+### 19.4 `atBottom()` — the one thing the sensor is for
 
 ```cpp
-static void updateLimit() {
-  static double released_since_ms = -1;
-  if (cascade_bottom.pressing()) {
-    released_since_ms = -1;
-    if (!bottom_pressed) {
-      rev_floor = revolutions();            // THE floor, re-established on every landing
-      press_since_ms = Brain.timer(msec);
-      reseat_since_ms = -1;
-    }
-    bottom_pressed = true;
-    return;
-  }
-  double now = Brain.timer(msec);
-  if (released_since_ms < 0) released_since_ms = now;
-  if (now - released_since_ms >= cascade_limit_release_msec) {     // 50 ms
-    bottom_pressed = false;
-    press_since_ms = -1;
-  }
-}
+bool atBottom() { return sensor_ok && height_in <= cascade_bottom_stop_in; }   // 0.75 in
 ```
 
-> The **PRESS** is believed instantly — stopping the moment the lift touches down is the entire
-> point — while a **RELEASE** has to hold for 50 ms, because a mechanical switch bounces on impact
-> and a bounce read as "released" would let a down command through while the lift is already on
-> the floor.
+No latch, no debounce, no backstop, nothing to reset. It is a live reading, so driving up clears it
+by itself, and near the floor is exactly where the lidar is at its best — 0.04 in with the lift on
+the ground, tracking smoothly up from there.
 
-**A fresh press re-establishes the encoder floor.** This is the only thing that ever corrects it,
-and it is why the drift that used to accumulate cannot: **every landing puts the reference back
-where the ground actually is.**
+**Out of range is not the bottom.** The lift is out of range for most of its travel, and answering
+"yes" there would refuse every down command above a few inches. Saying "no" there is what makes the
+whole arrangement work: down commands are free everywhere except the floor.
 
-**The overshoot problem, and the latch.** Descents are *not profiled*:
+> This is what lets **every timed descent be over-long instead of exact** (§19.6). `moveFor(-1000)`
+> means "down, and I don't care exactly how far" — the floor ends it. If a landing ever fails to
+> set `BOTTOM`, that descent runs its full duration with the lift already down, which is the one
+> failure worth watching for on the debug screen.
 
-> There is deliberately **NO** approach profile. A descent to the floor is full volts until the
-> limit switch closes, then stop … This replaced a two-phase profile that decelerated into the
-> last few inches. That only ever existed because the stop was a *guess at a height*, and arriving
-> at a guess quickly meant overshooting it. With a physical switch there is nothing to overshoot:
-> the lift is stopped by **the fact of touching the floor**, not by an estimate of when it will.
->
-> The cost is that it lands at speed — the lift free-falls at roughly **16 in/s** and the motors do
-> not slow it much (**measured 654 rpm against a 600 rpm free speed**) — so the limit switch takes
-> that impact every descent.
-
-At that speed the stop is not instant. The motors are cut the tick the switch closes, but the lift
-and spool carry on and can push **past** the actuation point — at which point the switch **OPENS
-again**. Two things go wrong: the bottom is lost, *and* the down command is no longer refused, so
-the next tick drives the lift **further** past it. **The overshoot feeds itself.**
-
-So a landing is **LATCHED**, and the lift creeps back UP until the switch closes again:
-
-```cpp
-// driveLift(), the re-seat branch
-if (volts < 0 && landed && !bottom_pressed) {
-  double now = Brain.timer(msec);
-  if (reseat_since_ms < 0) reseat_since_ms = now;
-  if (now - reseat_since_ms <= cascade_reseat_timeout_msec) {      // 1500 ms
-    reseat_active = true;
-    left_cascade.spin(reverse, cascade_reseat_volts, volt);        // 4 V, UP
-    right_cascade.spin(reverse, cascade_reseat_volts, volt);
-    return;
-  }
-  // Timed out -- the switch never came back. Fall through and hold rather than climb further.
-}
-reseat_active = false;
-```
-
-> Note this deliberately runs in response to a **DOWN** command — the driver holding L1, or a floor
-> move still in its settle window — because *"go to the bottom"* is the intent, and **the bottom is
-> where the switch is, not below it.**
-
-Coming at the actuation point slowly from below also makes the stop **repeatable**: it ends on the
-switch's own edge rather than wherever the momentum happened to leave it.
-
-`cascade_reseat_volts = 4` is *"deliberately only a little above"* the ~2.7 V it takes to hold the
-lift near the bottom — slow, but it still has to beat gravity.
-
-**Two guards on the latch:**
-
-```cpp
-if (volts > 0 || (landed && revolutions() > rev_floor + cascade_reseat_max_rise_rev)) {
-  landed = false;
-  reseat_since_ms = -1;
-}
-```
-
-Any **up** command ends the landing. So does the lift sitting more than
-`cascade_reseat_max_rise_rev = 1.0` rev above where the switch fired:
-
-> that is somebody lifting it by hand, or the string having re-wrapped — **not an overshoot** — and
-> creeping further up would be the exact wrong response.
-
-### 19.7 `atBottom()` — the layered answer
-
-```cpp
-bool atBottom() {
-  if (bottom_pressed) return true;                                       // the switch
-  if (landed) return true;                                               // overshot past it
-  if (revolutions() <= rev_floor - cascade_bottom_backstop_rev) return true;   // 0.75 rev
-  if (cascade_limit_installed) return false;                             // the switch is the answer
-
-  // ----- Pre-switch bottom. Delete this once the switch is on the robot. -----
-  double lh = lidarHeight();
-  if (lh >= 0) return lh <= cascade_bottom_stop_lidar_in;                // 0.75 in
-  return height() <= cascade_bottom_stop_in;                             // 0.5 in
-}
-```
-
-| Layer | Meaning |
-| --- | --- |
-| `bottom_pressed` | the switch. **This is the bottom.** |
-| `landed` | the switch closed and an overshoot has since re-opened it. **Still the bottom — more so, in fact, since the lift is now somewhere BELOW the switch.** |
-| `revolutions()` backstop | a **stuck-open** switch, caught 0.75 rev below the known floor |
-| pre-switch lidar/height | only while `cascade_limit_installed` is false |
-
-The backstop is *"deliberately generous. It must never be the thing that stops a normal descent,
-because a limit that fires before the limit switch is exactly the 'it stops early' problem the
-limit switch exists to end."*
-
-The failure-mode asymmetry is worth stating explicitly (from `config/devices.h`):
-
-> A stuck-**CLOSED** switch means the lift can never be lowered, which is loud and obvious. A
-> stuck-**OPEN** one means no bottom limit at all, which is not — so `cascade.cpp` keeps a
-> raw-encoder backstop underneath it. **If the lift starts unspooling at the floor, suspect the
-> switch before the code.**
-
-`lidarHeight()` deliberately ignores `cascade_lidar_min_in`:
-
-> Near the floor the lidar is at its **best**: it reads 0.04 with the lift on the ground and tracks
-> smoothly up, so it is a direct height above the floor needing no reference.
-> `cascade_lidar_min_in` exists to keep saturated near-floor readings from *anchoring the encoder* —
-> here those readings are exactly the evidence wanted.
-
-**The only latch is `landed`,** and `driveLift()` drops it on any up command, so nothing can get
-stuck on.
-
-### 19.8 `driveLift()` — the sole path to the motors
-
-**Nothing outside this function may spin `left_cascade` / `right_cascade`.** Three claimants — the
-PID worker, `dropToPin()`, and `manualControl()` — all go through it.
+### 19.5 `driveLift()` — the sole path to the motors
 
 ```cpp
 static void driveLift(double volts) {
-  updateLimit();     // FIRST: a press has to take effect on this tick
-  syncFromLidar();   // re-anchor the encoder while the motors are moving
-
-  if (bottom_pressed) landed = true;
-  if (volts > 0 || (landed && revolutions() > rev_floor + cascade_reseat_max_rise_rev)) {
-    landed = false;  reseat_since_ms = -1;
-  }
-  // ... the re-seat branch (18.6) ...
-  reseat_active = false;
+  sampleHeight();                                  // this tick's reading, for everything below
 
   if (volts < 0 && atBottom()) {
-    left_cascade.stop(hold);
-    right_cascade.stop(hold);
+    left_cascade.stop(hold); right_cascade.stop(hold);
     return;
   }
-  left_cascade.spin(reverse, volts, volt);      // positive volts = UP
+  left_cascade.spin(reverse, volts, volt);         // positive = up = reverse
   right_cascade.spin(reverse, volts, volt);
 }
 ```
 
-**Positive volts raise the lift** — the caller does not need to know that up is `spin(reverse)`.
+**One refusal, and only on the way down.** Nothing refuses an up command at any height, because
+nothing up there knows anything.
 
-**At the stop it swallows the down command and holds:**
+It is not the catastrophe it used to guard. The string on the winch could once pay out its slack at
+the floor and re-wrap the other way around the spool, hauling the lift back up and taking the height
+reference with it — **the anti-backdrive string prevents that now**. What the refusal buys is a lift
+that stops when it lands instead of grinding into the floor for the rest of a timed move: with every
+descent now a duration rather than a target, that is the difference between a descent that is
+*deliberately over-long* and one that stalls.
 
-> `stop(hold)` every tick is **idempotent**, so a driver leaning on L1 does not strobe the motors,
-> and holding keeps the string **taut** instead of letting the lift settle and pay out slack.
+If the sensor dies outright, `atBottom()` simply never fires and a descent runs its full duration —
+the lift ends up pressed into the floor rather than resting on it. Unpleasant, not destructive.
+
+`stop(hold)` every tick is idempotent, so a driver leaning on L1 at the floor does not strobe the
+motors. `driveLiftRaw()` is the same function with the refusal removed, used only while
+`cascade_raw_mode` is set (§19.8).
+
+### 19.6 The move worker
+
+Three kinds of move, picked per command and latched for its duration:
+
+| | picked when | what it does | ends on |
+|---|---|---|---|
+| **timed** | `moveFor()` | `±move_volts`, one direction | **the clock**, or `atBottom()` on the way down |
+| **bang-bang** | `moveTo()`, the default | `±move_volts` at the target | arrival band, sign flip, `atBottom()`, timeout |
+| **PID** | `moveTo()` with `cascade_pid_moves` | `cascade_kp/ki/kd` + `cascade_kf` | `pid.targetArrived()`, plus the above |
+
+> **Timed is the one autons should use.** The sensor sees the bottom ~3 in, so above that a height
+> move can only ever end on its timeout — which is a timed move with the units hidden. `moveFor()`
+> says it out loud, so the number written in the auton is the number that decides what happens.
+
+```cpp
+bool use_pid = cascade_pid_moves;                  // all three latched: cannot change mid-move
+bool timed   = timed_move;
+double dir   = drive_dir;                          // +1 up, -1 down
+
+double start_err = timed ? 0 : target_in - height();
+
+while (Brain.timer(msec) - start_time <= timeout_ms && cmd_gen == my_gen && !cancelled) {
+  double h = height();
+  double out;
+
+  if (timed) {
+    out = dir * move_volts;                        // the loop's own time limit IS the move
+
+  } else if (use_pid) {
+    if (pid.targetArrived()) break;
+    out = pid.update(h);
+    if (!atBottom()) out += cascade_kf;            // gravity feedforward
+    out = clamp(out, -move_volts, move_volts);
+
+  } else {
+    double err = target_in - h;
+    if (fabs(err) <= cascade_move_tolerance_in) break;   // there
+    if (err * start_err < 0) break;                      // stepped past it
+    out = (err > 0) ? move_volts : -move_volts;
+  }
+  last_output = out;
+  driveLift(out);
+
+  if (timed) {
+    if (dir < 0 && atBottom()) break;                    // landed
+  } else if (atBottom() && target_in <= h + cascade_bottom_arrive_in) {
+    break;                                               // on the floor, nowhere lower
+  }
+  wait(motion_tick_msec, msec);
+}
+```
+
+**For a timed move, running out of time is the ending, not a failure.** The elapsed-time test at the
+top of the loop *is* the move. The only thing that can end one early is landing — which is what lets
+every descent be given a generous duration instead of an exact one.
+
+**A bang-bang move ends two ways, and needs both.** Landing inside `cascade_move_tolerance_in`
+(0.5 in) is the normal one. The sign check is the backstop: at 12 V the lift covers roughly 0.16 in
+per 10 ms tick, so a band tight enough to be worth having can be **stepped straight over between two
+samples**.
+
+**Speed is the other knob**, in **volts** (0–12, default full), on every kind of move:
+`moveFor(ms, volts)` and `moveTo(h, ms, volts)`. Worth turning down for a gentle set-down, or for a
+deliberate stall into the hard stop where 12 V only heats the motors. A call that names no speed gets
+`cascade_move_volts` (12 V).
+
+**Fresh PID per move**, so the gains are re-read from the globals every time — a tuner writing
+`cascade_kp` takes effect on the very next move. Only with `cascade_pid_moves` set; `TuneCascade`
+refuses to run without it.
+
+The thread is still called `pidTask` because the ownership protocol around it is: `isPidActive()` /
+`cancelMove()` / `pid_active` mean the same thing whichever loop is running, and every caller and
+screen already speaks it.
+
+| knob | default | what it is |
+|---|---|---|
+| `cascade_move_volts` | 12 V | default speed; the last argument (volts) overrides per call |
+| `cascade_bottom_stop_in` | 0.75 in | the floor: down refused, and where a timed descent ends |
+| `cascade_lidar_max_in` | 3.0 in | how far up the beam can still see the lift |
+| `cascade_pid_moves` | `false` | `moveTo` runs bang-bang, or the height PID |
+| `cascade_move_tolerance_in` | 0.5 in | `moveTo` arrival band — crossed, not settled into |
+| `cascade_bottom_arrive_in` | 0.5 in | slack when a `moveTo` ends on the bottom |
+
+**Which routines are converted:** `skills` only. Everything else still calls `moveTo` with a
+height and a 1000 ms limit, which above the band means "full volts for 1000 ms" — the same motion,
+written misleadingly. Converting them is mechanical (the timeout *was* the real limit), but the
+raises want re-timing rather than copying, since every one of them was capped at the same 1000 ms
+regardless of the height it asked for.
+
+### 19.7 What was removed, and why
+
+Three mechanisms for answering *"where is the lift"* and *"is it on the floor"*, all deleted, all
+for the same reason: **the hardware they were compensating for was fixed.** They are worth knowing
+about because they explain the shape of what is left.
+
+**The encoders.** The height came from the motor encoders, scaled by `cascade_in_per_rev` into lidar
+inches, with `syncFromLidar()` dragging their offset toward the sensor wherever the sensor could be
+trusted. Around that sat a trust band, a jump gate, a re-sync timer, a stability window, a live
+in/rev estimator, and `cascade_encoder_only` for running with the lidar off the robot.
+
+> All of it existed because the beam had **no one stage it could hold onto**: past ~13 in a
+> *different* stage of the telescoping cascade crossed it and got ranged instead — reported as a
+> perfectly valid reading, at a plausible height, moving at half the right speed. Logged: the lidar
+> moved 4.97 in while the lift moved 8.6 in, a ratio of 0.58.
+
+The mount was rebuilt to track the second moving stage through the whole travel, and the entire
+apparatus went with the problem.
+
+**The limit switch.** `cascade_bottom` on 3-wire port E: a physical contact the lift landed on at
+full speed, plus the debounce, landing latch, settle window and re-seat creep that a landing at
+speed needs (the switch trips, the lift carries past it, the switch *re-opens*, and the down command
+is no longer refused — so the overshoot feeds itself).
+
+> It existed because the string could pay out its slack at the floor and re-wrap the other way around
+> the spool, hauling the lift back up — not a failure worth trusting a reading to catch. **The
+> anti-backdrive string prevents the re-spooling**, so the bottom is a height again, and the lidar
+> reads that height well.
+
+**Slack detection.** Watch the motor current while descending and call it slack when the load
+collapses. The idea was sound and the signal was not: measured on a real descent the lift drew
+~0.45 A lowering *against* gravity and ~0.68 A holding station — **less** current carrying the load
+than not. No threshold separates those, so it never ran.
+
+**What it costs.** Nothing dead-reckons any more, so a dropout is no height at all (§19.3). And if
+the beam ever picks up a different stage again, the height comes back **wrong rather than stale** —
+a wrong slope, tracking at a fraction of the right speed, which no validity check catches — with
+nothing in software watching for it. That is a mounting problem, and it is the price of this being
+simple.
+
+### 19.8 `dropToPin` and `manualControl`
+
+`dropToPin()` is an ordinary height move to `cascade_pin_height_in` (3.0), made blocking by polling
+`pid_active` and `cmd_gen`:
+
+```cpp
+while (pid_active && cmd_gen == my_gen &&
+       Brain.timer(msec) - start_time <= timeLimitMsec + cascade_drop_grace_msec) {
+  wait(motion_tick_msec, msec);
+}
+```
+
+> It used to drive down at a fixed voltage and watch for the height to stop changing — the right
+> idea for a sensor that measures the **lift**, because when the claw lands the lift stops but the
+> motors keep turning, paying string off the spool. A measured height makes the detection
+> unnecessary rather than impossible.
+
+`manualControl()` is the driver's thread: **L2 up at 12 V, L1 down at 12 V**, both open loop,
+neither a controller. Up the motors fight gravity the whole way; down there is nothing to close a
+loop around when the intent is simply "all the way". `driveLift()` cuts the down command at the
+bottom, which is the same thing an auton `moveTo(0)` does.
+
+```cpp
+static const double MANUAL_VOLTS = 12;             // not a tunable, on purpose
+```
+
+> `cascade_manual_volts` used to be a knob. It was removed rather than left at 12: there is nothing
+> to ramp toward in either direction and nothing a smaller number buys, so all a knob could do is
+> quietly slow the driver's lift for a match. **The per-move speed on `moveTo()` is for autons and
+> never reaches the bumpers** — pressing one cancels whatever move was running, at whatever speed,
+> and takes the motors at 12 V.
+
+Neither direction needs the lidar, which is why manual control is what still works when the sensor
+is out: a height move gives up without it and this does not.
+
+**Raw mode** (`cascade_raw_mode`) sends both bumpers straight to `driveLiftRaw()` — no bottom stop,
+no sensor check, no controller — and cancels any active move every tick so nothing fights the driver
+for the motors. It is a match-day escape hatch for a failed sensor, set in `tuning.cpp` before the
+match rather than bound to a button, because a lift with no bottom stop should not be one
+fat-fingered press away. **In raw mode the driver is the bottom stop.**
 
 ### 19.9 The ownership protocol
 
-Only one thing may drive the cascade motors at a time. The handoff is:
+Only one thing may command the motors at a time, and there are three claimants: the move worker,
+`dropToPin()` (itself a move), and `manualControl()`.
 
 ```cpp
-static volatile int  cmd_gen   = 0;      // bumped by each new command
-static volatile bool cancelled = false;
-static volatile bool pid_active = false;
+void cancelMove() { cancelled = true; pid_active = false; }
 ```
 
-```cpp
-void moveTo(double heightIn, double timeLimitMsec, double maxVolts) {
-  if (heightIn < 0) heightIn = 0;
-  if (heightIn > cascade_max_height_in) heightIn = cascade_max_height_in;   // 50
-  target_in = heightIn;  timeout_ms = timeLimitMsec;  max_volts = fabs(maxVolts);
-  cancelled = false;
-  pid_active = true;            // set BEFORE the gen bump so callers can poll right away
-  cmd_gen = cmd_gen + 1;
-}
-
-void moveBy(double deltaIn, ...)  { moveTo(height() + deltaIn, ...); }
-
-void cancelMove() {
-  cancelled = true;             // the worker sees it within one 10 ms tick
-  pid_active = false;
-}
-```
-
-**The rule:** whoever wants the motors **cancels first**, and the loser abandons **without issuing
-a final motor command** — because in both of those cases somebody else is about to drive the
-motors and a parting `stop()` would fight them.
+**The rule:** whoever wants the motors **cancels first**, and the loser abandons **without issuing a
+final motor command** — a parting `stop()` would fight whoever is about to drive them. The worker
+notices within one 10 ms tick, either through `cancelled` or through `cmd_gen` changing underneath
+it, which is how a newer `moveTo` supersedes an older one.
 
 ```cpp
 // manualControl()
 if (controller_1.ButtonL2.pressing()) {
   if (pid_active) cancelMove();
-  driveLift(cascade_manual_volts);
+  driveLift(MANUAL_VOLTS);         // 12 V, always
 }
 ...
 } else if (!pid_active) {          // the idle branch is GUARDED
@@ -5500,244 +5392,33 @@ if (controller_1.ButtonL2.pressing()) {
 }
 ```
 
-> Without that guard this 10 ms `stop()` would **strobe** against the PID output and the lift would
-> stutter instead of holding.
+> Without that guard this 10 ms `stop()` would **strobe** against the move's output and the lift
+> would stutter instead of holding.
 
-`macros.cpp` carries the same warning for future code:
+### 19.10 Where zero comes from
 
-> If a macro ever needs to move the lift again, it must go through the cascade subsystem's
-> ownership protocol rather than commanding the motors directly. Simply adding a `wait()` to a loop
-> that spins motors is what caused the driver's idle-stop to strobe against it.
+Nowhere. There is no `zeroHeight()` any more.
 
-`moveTo` / `moveBy` are **non-blocking**. The documented polling pattern:
+> The lidar is absolute: the lift does not have to be resting on the floor at power-on, and there is
+> no reference carried forward for a bad start to corrupt.
 
-```cpp
-cascade::moveTo(6);
-while (cascade::isPidActive()) wait(10, msec);
-```
+`runPreAutonomous()` calls `cascade::start()` where the zeroing used to be, so the height is sampled
+and live on the debug screen while the selector is up. `runDriver()` deliberately does not reset the
+cascade motors either — there is nothing to reset.
 
-### 19.10 The PID worker
+### 19.11 Diagnostics exposed
 
-```cpp
-static void pidTask() {
-  int run_gen = 0;
-  while (true) {
-    if (cmd_gen != run_gen && !cancelled) {
-      int my_gen = cmd_gen;
-      run_gen = my_gen;
+| call | what it is for |
+|---|---|
+| `height()` | the height, in lidar inches — what everything reads |
+| `sensorValid()` | is the lift inside the sensor's range — i.e. near the floor |
+| `lidarInches()` | the sensor read again, raw, −1 for nothing |
+| `atBottom()` | on the floor, down commands refused |
+| `motorAmps()` | average lift current; nothing reads it |
+| `targetHeight()` / `lastOutput()` | what the active move wants, and its last output |
 
-      // Fresh PID per move: PID::arrived latches true once reached and setTarget never clears it.
-      PID pid = PID(cascade_kp, cascade_ki, cascade_kd);
-      pid.setTarget(target_in);
-      pid.setIntegralMax(cascade_integral_max_volts);      // 8 V
-      pid.setIntegralRange(cascade_integral_range_in);     // 5 in
-      pid.setSmallBigErrorTolerance(cascade_tolerance_in, cascade_big_tolerance_in);
-      pid.setSmallBigErrorDuration(cascade_small_settle_msec, cascade_big_settle_msec);
-      pid.setSettleRate(cascade_settle_rate_in_s);
-
-      bool floor_move = (target_in <= cascade_floor_target_in);          // 0.5 in
-
-      double start_time = Brain.timer(msec);
-      while (Brain.timer(msec) - start_time <= timeout_ms &&
-             cmd_gen == my_gen && !cancelled) {
-        double h = height();
-        double out;
-        if (floor_move) {
-          out = -max_volts;                    // NOT a PID move -- full volts down
-        } else {
-          if (pid.targetArrived()) break;
-          out = pid.update(h);
-          if (!atBottom()) out += cascade_kf;  // gravity feedforward
-          out = clamp(out, -max_volts, max_volts);
-        }
-        last_output = out;
-        driveLift(out);
-
-        if (floor_move) {
-          if (bottomSettled()) break;
-          if (!landed && atBottom()) break;    // stopped by the backstop, not the switch
-        } else if (atBottom() && target_in <= h + cascade_bottom_arrive_in) {
-          break;                               // bottomed out with nowhere lower to go
-        }
-        wait(motion_tick_msec, msec);
-      }
-
-      if (cmd_gen == my_gen && !cancelled) {
-        left_cascade.stop(hold);               // arrived or timed out -- HOLD height
-        right_cascade.stop(hold);
-        pid_active = false;
-        last_output = 0;
-      }
-    } else if (cmd_gen != run_gen) {
-      run_gen = cmd_gen;                       // command was cancelled before pickup
-    }
-    wait(motion_tick_msec, msec);
-  }
-}
-```
-
-**A move to the floor is not a PID move at all:**
-
-> full volts down until the limit switch says stop. The same thing the driver's L1 does, so an
-> auton "go home" and a manual one are the same motion. **There is nothing for a controller to do —
-> the target is not a height, it is a physical switch.**
-
-**A floor move ends on `bottomSettled()`, not on the first close:**
-
-```cpp
-static bool bottomSettled() {
-  return bottom_pressed && press_since_ms >= 0 &&
-         Brain.timer(msec) - press_since_ms >= cascade_land_settle_msec;    // 250 ms
-}
-```
-
-> This is what ends a descent, **NOT** the first close: the overshoot happens in the moments right
-> after the switch trips, so a move that finished on the rising edge would hand back the motors and
-> let the lift **coast off it with nothing left watching.**
-
-**The gravity feedforward is skipped at the bottom:**
-
-```cpp
-if (!atBottom()) out += cascade_kf;
-```
-
-> there is no load to hold, and pushing up would only lift off it.
-
-**Non-floor moves get a bottomed-out escape:**
-
-```cpp
-} else if (atBottom() && target_in <= h + cascade_bottom_arrive_in) break;
-```
-
-> Without this the PID would push against the stop until the timeout.
-
-**Fresh PID per move**, which also means the gains are re-read from the globals every time — so a
-tuner writing `cascade_kp` takes effect on the very next move.
-
-### 19.11 The cascade PID's envelope, and why the integral is large
-
-```cpp
-double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
-double cascade_kf = 1.0;                    // V, constant gravity feedforward
-double cascade_integral_max_volts = 8;
-double cascade_integral_range_in = 5;
-```
-
-> The voltage needed to hold the lift **grows with extension** (~2.7 V low, ~6+ V near the top), so
-> the integral must be allowed to wind up to ~8 V and to accumulate from ~5 in out, which is the
-> up-move stall zone.
-
-Compare with the drive PID's 3 V / 3 in. This is the one loop on the robot where the plant has a
-large, position-dependent, **non-zero equilibrium input** — which is exactly what an integral (or a
-feedforward) is for.
-
-The documented tuning procedure:
-
-> 1. Start with $k_d = 0$, $k_i = 0$. If the lift crawls or stops short, raise `cascade_kp` ~50%
->    per run; if it overshoots or oscillates, back off ~25%. Goal: a fast approach with at most one
->    small overshoot.
-> 2. Add `cascade_kd` (start around 5× kp, step +5) until the overshoot damps out. Jitter means the
->    derivative is amplifying encoder quantization — lower kd.
-> 3. Only if up-moves consistently settle short: try `cascade_kf = 1.0` V first, otherwise
->    $k_i = 0.02$–$0.05$. The lift holds its height with `stop(hold)` after arrival, so a small
->    steady-state error is not fatal.
-
-### 19.12 `dropToPin` and `manualControl`
-
-```cpp
-void dropToPin(double heightIn, double timeLimitMsec, double maxVolts) {
-  if (heightIn < 0) heightIn = cascade_pin_height_in;      // 3.0 in
-  moveTo(heightIn, timeLimitMsec, maxVolts);
-  int my_gen = cmd_gen;
-  double start_time = Brain.timer(msec);
-  while (pid_active && cmd_gen == my_gen &&
-         Brain.timer(msec) - start_time <= timeLimitMsec + cascade_drop_grace_msec) {
-    wait(motion_tick_msec, msec);
-  }
-}
-```
-
-**Blocking**, but it is now *an ordinary height move*:
-
-> the encoder knows exactly where the pin height is, so there is nothing to detect. It used to
-> drive down at a fixed voltage and watch for the lidar height to stop changing, which is the one
-> thing the encoders genuinely **cannot** do — when the claw lands, the lift stops but **the motors
-> keep turning, paying string off the spool.**
-
-The wall-clock ceiling (`timeLimit + 500 ms`) is a safety net so a stuck move cannot hang an auton;
-the worker enforces the real limit itself.
-
-**`manualControl`** is open loop in both directions:
-
-> **L2** = cascade up at a fixed 12 V, all the way to the top. **There is no software ceiling on a
-> manual raise and there should not be one** — `driveLift()` only ever refuses to go DOWN.
-> **L1** = cascade down at a fixed 12 V until the bottom limit switch closes.
->
-> Up, the motors are fighting gravity the whole way and the lift only moves as fast as they pull
-> it. Down, the target is not a height — it is a physical switch — **so there is nothing to close a
-> loop around.**
-
-**Manual input always beats an active PID move.**
-
-### 19.13 Where zero comes from
-
-```cpp
-void zeroHeight() {
-  left_cascade.resetPosition();
-  right_cascade.resetPosition();
-  enc_offset_in = 0;  rev_floor = 0;  landed = false;
-  reseat_active = false;  reseat_since_ms = -1;  press_since_ms = -1;
-  lidar_anchored = false;
-}
-```
-
-Called **once**, from `runPreAutonomous()`:
-
-> **THE CASCADE MUST BE RESTING ON THE FLOOR RIGHT NOW.** This is the only time the lift's zero is
-> established — its height comes from the motor encoders, which are relative, and nothing re-zeroes
-> them afterwards. **Power on with the lift up and every cascade height is wrong for the rest of
-> the match, including the bottom stop that keeps the string from unspooling.**
-
-The mitigation is that after that, the lidar corrects the reference on every pass through its good
-band, and the limit switch re-establishes `rev_floor` on every landing — *"so a slipped string is
-forgiven rather than permanent."*
-
-`runDriver()` deliberately does **not** reset the cascade encoders, for the same reason.
-
-### 19.14 Diagnostics exposed
-
-| Accessor | Meaning |
-| --- | --- |
-| `height()` | fused height, lidar inches — **always read the lift through this** |
-| `revolutions()` | raw motor position, up-positive |
-| `sensorValid()` | the lidar returns *a* usable reading |
-| `lidarInches()` | raw sensor reading, or −1 |
-| `lidarAnchored()` | the height is anchored to the lidar rather than dead-reckoned |
-| `limitPressed()` | debounced bottom switch |
-| `reseating()` | creeping back up after an overshoot |
-| `floorRev()` | the encoder position the bottom is measured from |
-| `encoderOffset()` | $\Delta_{\text{enc}}$, inches |
-| `lidarDropouts()` | count of valid→invalid edges |
-| `lidarRejects()` | readings thrown out for disagreeing with the encoder |
-| `measuredInPerRev()` | the live scale estimate |
-| `motorAmps()` | average current, diagnostics only |
-
-> `lidarDropouts` exists because **sampling the flag from a log thread can miss a dropout shorter
-> than its interval; a counter cannot** — so this is what distinguishes "the beam is flickering"
-> from "the reading crossed a band boundary", which look identical on the screen.
->
-> `lidarRejects` climbing steadily whenever the cascade is up past ~11 in **is the gate doing its
-> job, not a fault.** It climbing while the height is visibly **wrong** is a fault.
-
-### 19.15 The ARCHIVE section
-
-The last ~280 lines of `cascade.cpp` are a fully commented-out **ARCHIVE** of the pre-encoder,
-lidar-only design, collected from four places in the file so the live code reads in one pass.
-
-> **HISTORY, NOT CURRENT DESIGN.** … kept because it records what each piece was for and why it was
-> replaced — every one of these existed to guess what the lift was doing while the sensor could not
-> see it, and the encoders removed the need. **Read it to understand why the current design is
-> shaped the way it is, not to restore it.**
+> There are no dropout or reject counters any more: the lift leaves the sensor's range on every
+> cycle, so a count of that would only be a count of how many times it went up.
 
 ---
 
@@ -6286,58 +5967,44 @@ float deadband(float input, float width) {
 `controlNormalized()` does.
 ---
 
-## 22 · The selector
+## 22 · The selector (the touchscreen UI)
 
-**Files:** `custom/include/selector.h` (48), `custom/src/selector.cpp` (409)
+**Files:** `custom/include/selector.h` (54), `custom/src/selector.cpp` (906)
 
-The pre-match brain touchscreen. The V5 brain screen is **480 × 240 px**.
+The brain touchscreen. The V5 brain screen is **480 × 240 px**. One thread owns the whole
+screen and redraws it ~25× a second into the back buffer; `Brain.Screen.render()` flips it
+whole, which is what keeps a full-screen redraw from flickering. A 34 px tab bar across the
+top picks one of four pages, and an alliance pill at its right edge flips sides at any time:
 
-### 22.1 Screen geometry
-
-```cpp
-static const int SCREEN_W = 480, SCREEN_H = 240;
-static const int HEADER_H = 40;
-static const int GRID_COLS = 2, GRID_ROWS = 5;
-static const int CELL_W = SCREEN_W / GRID_COLS;               // 240
-static const int CELL_H = (SCREEN_H - HEADER_H) / GRID_ROWS;  // 40
-static const int CHIP_X = SCREEN_W - 90;                      // 390
-static const int CHIP_W = 90;
-static const int SORT_ROWS  = COLORSORT_PIN_TYPES;                 // 4
-static const int SORT_ROW_H = (SCREEN_H - HEADER_H) / SORT_ROWS;   // 50
-```
-
-| Screen | Layout |
+| Tab | Contents |
 | --- | --- |
-| **1 — Alliance** | two 240 × 240 halves, red left, blue right |
-| **2 — Routine** | 40 px header + a 2 × 5 grid of 240 × 40 cells = **10 routines** |
-| **3 — Sort policy** | 40 px header + one 50 px row per pin type; reached from the **SORT** chip |
+| **AUTON** | 2 × 5 routine grid on the left; a **field minimap that draws the selected routine's path** on the right (start = green dot, end = white ring); the **SORT** button opens the color-sort policy editor. Until an alliance is tapped this page is the big RED / BLUE chooser instead. |
+| **DEVICES** | every motor with port + live temperature bar (amber at 45 °C, red at 55 °C where V5 motors throttle), every sensor with port, plugged-in status and a live reading |
+| **SYSTEM** | brain battery (%, V, A, °C), controller battery + link, uptime, VEXos version, SD card, field-control state |
+| **DEBUG** | the live telemetry that used to require `debug = true`: pose + MCL, the cascade's height and sensor state, and the color sorter's view — now one tap away, including mid-match |
 
-**The grid holds exactly 10 cells and the routine table fills all 10.** An eleventh entry will not
-be reachable without growing `GRID_ROWS` — and past that "the cells get too short for mono20."
+The minimap previews are hand-digested waypoint lists (`previews[]` in selector.cpp) in field
+inches — sketches, not simulations. **When a routine changes shape, update its list there.**
 
-**This is why the SORT screen is reached from a header chip rather than a grid cell**, and why the
-debug-only tuning routines are dispatched by a `switch` in `autons::run()` instead of being added
-to the table (§25.2).
+The grid still holds exactly 10 cells and the routine table fills all 10, which is still why the
+SORT editor is a button rather than a grid cell, and why the debug-only tuning routines are
+dispatched by a `switch` in `autons::run()` instead of being added to the table (§25.2).
 
-The SORT and BACK chips sit in the **same place**, so the tap that opens the screen and the tap
-that closes it are in the same spot.
+Every tap fires on **release**, using the last touched point, so resting a finger on the screen
+does not repeat-fire and a drag off a button acts where the finger ended up.
 
-`SORT_ROWS` is taken from the policy table's own row count, "so a row added to `colorsort_policy[]`
-cannot end up off the bottom of the screen unnoticed."
-
-### 22.2 Nothing here blocks
+### 22.1 Nothing here blocks
 
 ```cpp
 void start() {
-  if (debug) return;                        // the brain belongs to telemetry instead
-  static thread selector_thread = thread(selectorTask);
+  static thread ui_thread = thread(uiTask);
 }
 ```
 
 > `start()` spawns a thread and returns, so pre-auton finishes and **autonomous is never left
 > waiting on a tap that may not come.**
 
-### 22.3 Defaults — forgetting to select runs a real auton
+### 22.2 Defaults — forgetting to select runs a real auton
 
 ```cpp
 Routine  routine()  { return routine_selected  ? selected_routine  : default_routine; }
@@ -6360,37 +6027,24 @@ Alliance default_alliance = Alliance::Blue;
 bool debug = false;
 ```
 
-> ⚠️ **`debug = true` in `config/tuning.cpp` skips the selector entirely.** The brain shows live
-> telemetry and the defaults are used. **Set it to `false` before a competition.**
+> `debug` in `config/tuning.cpp` no longer touches the screen — the UI always runs and its
+> DEBUG tab is the old telemetry screen. The flag still gates the console logs and the
+> debug-only routines. **Set it to `false` before a competition.**
 
-### 22.4 Touch handling
+### 22.3 Touch handling
 
-```cpp
-static void waitForRelease() {
-  while (Brain.Screen.pressing()) wait(20, msec);
-}
-
-static bool touchedIn(int x, int y, int w, int h) {
-  int tx = Brain.Screen.xPosition(), ty = Brain.Screen.yPosition();
-  return tx >= x && tx < x + w && ty >= y && ty < y + h;
-}
-```
-
-> Every tap is handled **on release** so that resting a finger on the screen does not fire the same
-> cell over and over.
-
-Both `pickRoutine()` and `pickSortPolicy()` **redraw only on a change**, so the screen does not
-flicker.
-
-`pickRoutine()` runs **forever** — the operator can keep changing their mind until the match
-starts. `pickAlliance()` runs until a side is tapped, then:
+The UI thread tracks the touch while it is down and fires on **release**, using the last
+touched point — so resting a finger on the screen does not repeat-fire, and a drag off a
+button acts where the finger ended up. The UI stays interactive forever: the operator can
+keep changing their mind until the match starts. Picking an alliance (the chooser or the
+tab-bar pill) does:
 
 ```cpp
-colorsort::setAlliance(selected_alliance);
-edit_mode = colorsort::expected();   // open the sort screen on the column that actually applies
+colorsort::setAlliance(a);
+edit_mode = colorsort::expected();   // open the sort editor on the column that actually applies
 ```
 
-### 22.5 The sort-policy screen
+### 22.4 The sort-policy editor
 
 Tapping a row **cycles that pin's setting**; tapping the header cycles which **column** is being
 edited.
@@ -6447,67 +6101,135 @@ static void setPolicyCell(int row, PieceColor value) { /* mirror */ }
 Because `colorsort::desiredLead()` re-reads the table per pin, **a change takes effect on the very
 next pin with no reboot.**
 
+### 22.5 Layout, palette, and rendering
+
+```cpp
+static const int TAB_H = 34;                  // tab bar; every page owns y = 34..240
+static const int TAB_W = 88;                  // 4 tabs end at x = 352
+static const int CHIP_X = 398;                // the alliance pill, top right
+static const int CELL_W = 149;                // 2 × 5 routine grid ends at x = 298
+static const int MAP_X = 306, MAP_Y = 40, MAP_SIZE = 160;   // the minimap
+```
+
+Every colour on the screen comes from one palette block at the top of the file — the four tabs
+read as one UI because nothing picks its own colours:
+
+| Token | Value | Used for |
+| --- | --- | --- |
+| `BG` | `0x0E1116` | page background |
+| `SURFACE` / `SURFACE2` | `0x1A2029` / `0x242D38` | cards / raised chips |
+| `OUTLINE` | `0x3A4552` | hairlines |
+| `TEXT` / `MUTED` | `0xE9EEF3` / `0x8C97A3` | values / labels |
+| `ACCENT` | `0x38BDF8` | the active tab underline, selection, route lines |
+| `OK_GREEN` / `WARN` / `DANGER` | `0x2BC46B` / `0xF5A623` / `0xEF4444` | status colours |
+| `RED_TEAM` / `BLUE_TEAM` / `YELLOW_PC` | `0xE0303C` / `0x2E6BE6` / `0xE8C020` | alliances + the game-piece yellow |
+
+Type: the proportional fonts (`prop20/30/40`) for tabs, buttons and headline numbers, centred
+with `getStringWidth()`; the small monos (`mono15`, `mono12`) for data rows. The V5 has no
+rounded-rectangle primitive, so pill-shaped chips are two circles and a rectangle (`fillPill`).
+
+The draw loop is the part that matters:
+
+```cpp
+Brain.Screen.clearScreen(BG);
+drawTabBar();
+/* ...the active page... */
+Brain.Screen.render();          // flips the back buffer, whole
+wait(40, msec);
+```
+
+The first `render()` call switches the screen into double-buffered mode, so the full clear+redraw
+every 40 ms lands on screen as one atomic flip — this is why the UI can redraw everything every
+frame without the flicker the old screens avoided by only redrawing on change.
+
+### 22.6 The minimap and route previews
+
+The map is a 160 px square for the 144 in field, so the transform is just:
+
+```cpp
+static int mapX(double fx) { return MAP_X + (int)((fx + 72.0) * MAP_SIZE / 144.0); }
+static int mapY(double fy) { return MAP_Y + (int)((72.0 - fy) * MAP_SIZE / 144.0); }
+```
+
+(+Y up on the field, down on the screen — hence the flip.) Under the route it draws the 6 × 6
+tile grid; the route itself is a 2 px `ACCENT` polyline, **green filled dot = start, white ring =
+end**.
+
+The routes are `previews[]`: per-routine arrays of `RoutePt {int8_t x, y}` waypoints,
+**hand-digested from each routine's motion calls** — sketches that say "this is the top-side
+auton and it ends in the far corner", not simulations. The wall-hit jogs are deliberately kept in
+them, because the toggle-mech hits are part of what the routine does (§25.5). Two consequences:
+
+- **When a routine changes shape, its preview list must be updated by hand** — nothing checks.
+- A routine with no entry (or an empty one) draws as **"no drive path"** — correct for
+  `TuneCascade`, a bug for a new driving routine someone forgot to add (§25.1).
+
+`TrackingTest` has a single point (it sits still), and the two drive tuners are two-point lines.
+
+### 22.7 Where the DEVICES and SYSTEM tabs get their data
+
+**DEVICES** is driven by two tables at the top of the file, `motor_rows[]` and `sensor_rows[]`,
+which **duplicate the port map in `config/devices.cpp`** — the file says it plainly: *"If a port
+there changes, change it here too — the tables below are what the screen prints."* The sensor
+rows are all different device classes, so each row carries two captureless lambdas (`ok`,
+`value`) instead of a device pointer.
+
+Presence is `installed()` per device; a missing motor prints **UNPLUGGED**, a missing sensor gets
+a red dot and `--`. Motor temperature colours at the V5's own thresholds — amber from 45 °C,
+red from **55 °C, where the firmware starts throttling the motor** — so red on this screen means
+power is already being lost, not merely "warm". The bar is scaled to 70 °C.
+
+**SYSTEM** reads `Brain.Battery` (capacity/voltage/current/temperature) and `Brain.SDcard`, and
+for the rest drops below the C++ wrappers to the C SDK, because VEXcode has no C++ API for them:
+
+| Call | Gives |
+| --- | --- |
+| `vexControllerGet(kControllerMaster, BatteryCapacity)` | controller battery % |
+| `vexControllerConnectionStatusGet(kControllerMaster)` | offline / tethered / VEXnet |
+| `vexCompetitionStatus()` | the `V5_COMP_BIT_*` field-control bits (not connected / DISABLED / AUTONOMOUS / DRIVER) |
+| `vexSystemVersion()` | VEXos version, one byte per component |
+
+Battery percentages colour at their own thresholds: red below 25 %, amber below 50 %. The bottom
+strip repeats the armed auton and side (with `" (default)"` when nothing was tapped) so the SYSTEM
+tab alone answers "what will this robot do if the match starts now".
+
 ---
 
 ## 23 · Telemetry and scoring
 
-**Files:** `custom/include/telemetry.h` (158), `custom/src/telemetry.cpp` (557)
+**Files:** `custom/include/telemetry.h` (154), `custom/src/telemetry.cpp` (474)
 
 > None of this affects how the robot behaves. **It is safe to comment any of it out** — with one
 > exception: `MoveStats` (§23.4), which the PID auto-tuner reads.
 
-### 23.1 The live debug screen
+### 23.1 The live debug readout — now the DEBUG tab
 
-Runs at 20 Hz when `debug` is true, for the whole session — *"so it is also live during
-autonomous — handy for watching an auton drift."*
+The live screen no longer lives in this file: it is `drawDebugTab()` in `selector.cpp` (§22),
+one tap away at any time — including during a match — instead of requiring `debug = true` and a
+re-download. The fields survived the move intact, as three cards:
 
-Layout (three columns of information on a 480 × 240 screen):
-
-| Left column (x = 20) | Centre strip (x = 155) | Right column (x = 250) |
+| POSE | CASCADE | COLOR SORT |
 | --- | --- | --- |
-| `X`, `Y`, `Theta` — the odom pose | `M…` — the MCL estimate | `Lift` — the **fused** height |
-| `Btm` — `BOTTOM` / `RESEAT` / `-` | `n`, `b` — $N_{\text{eff}}$, beams used | `Tgt`, `Out` — the active move |
-| `Keep` — which colour the sorter keeps | | `Src` — `LIDAR` or `ENC` |
-| `Sees` — detected colour + live hue | | `Lidr` — raw sensor (−1 = nothing) |
-| `Pin` — last identified pin + lead initial | | `Rev` — raw encoder |
-| `Intake` — published power | | `in/rev` — the live scale estimate |
+| `X`, `Y`, `Th` — the odom pose | `Lift` — height, or `-- (up)` out of range | `Keep` — which colour the sorter keeps |
+| `MCL X/Y` — the estimate | `Tgt` — target, or `TIMED`; `Out` — volts | `Sees` + `Hue` — detected colour, live hue |
+| `n/b` — $N_{\text{eff}}$, beams used | `Sens` — `SEES` / `-` | `Pin` — last identified pin |
+| | `Lidr` — raw sensor (−1 = out of range) | `Lead` — initial of the leading end |
+| | | `Pwr` — published intake power |
+| | `Btm` — `BOTTOM` / `-` | |
 
-The centre strip appears **only while MCL is enabled** (§14.14), and it is placed there rather
-than in a column of its own so the estimate sits directly beside the `X`/`Y` it is meant to be
-compared against:
+The MCL rows appear **only while MCL is enabled** (§14.14), in the same card as the `X`/`Y` the
+estimate is meant to be compared against. The diagnostic procedure is unchanged:
 
-```
-X:     55.20      M+55.4
-Y:    -48.75      M-48.6
-Theta: 90.15      n182 b3
-```
-
-The comments turn this into a diagnostic procedure:
-
-> - With the lift on the floor `Lift` should read **~0** — if it does not, the robot was powered on
->   with the lift up and pre-auton zeroed it in the wrong place.
-> - **Watch `Src` flip as the lift crosses `cascade_lidar_max_in`: `Lift` must NOT jump when it
->   does. A jump means `cascade_in_per_rev` is off.**
+> - With the lift on the floor `Lift` should read **~0** and `Btm` should show `BOTTOM`.
+> - **`Sens` goes `-` a few inches up, and that is correct** — the beam only reaches the bottom of
+>   the travel (§19.2). What matters is that it comes back to `SEES` on every descent, because
+>   `atBottom()` is the only thing that ends a timed one early.
 > - `Pin` **holds its value between pins on purpose.** Holding a stale value while pins are visibly
 >   crossing means the reads are coming back `Unknown` — go to the console trace and look for
 >   `CUT SHORT` or `MULTI-BAND`.
-> - In **shadow mode** (`mcl_gain = 0`) `M` should track the truth while `X`/`Y` drift away from
->   it. `n` near `mcl_particles` is a healthy cloud, `n` near 1 a collapsed one; `b` dropping to 0
->   means every beam was gated, which mid-field is normal (§14.8).
-
-The colour-sort block uses **25 px line spacing** rather than the 30 px the rest of the screen
-uses, because 30 px would put the fourth line off the bottom of a 240 px screen and both other
-columns are full.
-
-A C++ gotcha appears twice and is documented:
-
-```cpp
-Brain.Screen.printAt(250, 120, false, "Src:   %s", ...);
-//                              ^^^^^ bOpaque
-```
-
-> It has to be spelled out whenever the first format argument is itself a string, or the call is
-> ambiguous between `printAt`'s two overloads.
+> - In **shadow mode** (`mcl_gain = 0`) the MCL rows should track the truth while `X`/`Y` drift
+>   away from them. `n` near `mcl_particles` is a healthy cloud, `n` near 1 a collapsed one; `b`
+>   dropping to 0 means every beam was gated, which mid-field is normal (§14.8).
 
 ### 23.2 The full cascade sensor log
 
@@ -6756,14 +6478,12 @@ A blocking watcher for the manual lift tuning routine, streaming to both the bra
 console every 50 ms:
 
 ```cpp
-printf("%s t=%.0f tgt=%.2f ht=%.2f err=%.2f out=%.2f lidar=%.2f rev=%.2f src=%s\n", ...);
+printf("%s t=%.0f tgt=%.2f ht=%.2f err=%.2f out=%.2f lidar=%.2f%s\n", ...);   // %s = " LOST"
 ```
 
-> Everything needed to **reconstruct the fusion after the fact**: `ht` is the fused height the PID
-> actually ran on, `lidar` is the raw sensor (−1 = no reading), `rev` is the raw encoder, and `src`
-> says which one `ht` was anchored to. **Plotting `lidar` against `rev` over a run is how
-> `cascade_in_per_rev` gets measured, and a step in `ht` where `src` flips is how a wrong one shows
-> up.**
+> `tgt = -1` means a **timed move**, which has no height target at all. `lidar` is the sensor read
+> again right here, `−1` once the lift leaves its range — which, for anything but a move near the
+> floor, is most of the trace.
 
 The 10 s ceiling is a safety net "if a move somehow never clears `isPidActive()`", and the 1 s
 wait before the FINAL line lets the lift settle on the brake-hold before the final error is read.
@@ -7527,13 +7247,15 @@ if (fabs(pass_start) < 1e-12) cand = (knob.hi > 0) ? fmin(0.01, knob.hi) : 0.0;
 Cascade-specific preflight:
 
 ```cpp
-if (pidtune_cascade_low_in <= cascade_floor_target_in)  /* it would be a FLOOR move, not a PID move */
-if (pidtune_cascade_high_in >= cascade_lidar_max_in)    /* it would be scored on a DEAD-RECKONED height */
+if (pidtune_cascade_low_in <= cascade_bottom_stop_in + cascade_bottom_arrive_in)  /* ends on the FLOOR */
+if (pidtune_cascade_high_in >= cascade_lidar_max_in)   /* readings thrown out there — the lift goes BLIND */
+if (!cascade_pid_moves)                                /* there are no gains in the loop to tune */
 ```
 
-Both heights (3.0 and 10.0) sit inside the lidar's trusted band 1..13 **so the height signal is
-lidar-anchored for the whole trial rather than dead-reckoned — otherwise the score would partly be
-measuring encoder drift.**
+The low height (3.0) has to clear the bottom stop, because **a move that reaches it ends on
+`atBottom()` rather than on the controller** — it would score the floor instead of the gains and
+drive the lift into the ground once per trial. And the whole routine refuses to run while
+`cascade_pid_moves` is false, since a bang-bang move does not read the gains it is searching.
 
 #### Two things the tuner disables, and why
 
@@ -7625,12 +7347,11 @@ struct Entry {
 };
 
 const Entry table[] = {
-    {Routine::QualRight,    "Qual Right",   qualRight},
+    {Routine::Skills,       "Skills",       skills},
     {Routine::AWP,          "AWP",          awpAuto},
     {Routine::TopCup,       "Top Cup",      topCup},
     {Routine::BottomCup,    "Bottom Cup",   bottomCup},
     {Routine::OneEach,      "One Each",     oneEach},
-    {Routine::Skills,       "Skills",       skills1},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
     {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
@@ -7646,7 +7367,8 @@ const int count = sizeof(table) / sizeof(table[0]);
 3. add one row to `table[]`
 
 The selector picks it up automatically. **The grid fits exactly 10 and the table fills all 10** —
-past that, grow `GRID_ROWS` in `selector.cpp` (§22.1).
+past that, grow `GRID_ROWS` in `selector.cpp` (§22). A routine that drives should also get a
+minimap preview added to `previews[]` there, or its map will say "no drive path".
 
 ### 25.2 Debug-only routines, dispatched before the table
 
@@ -7739,7 +7461,7 @@ static void startFromBackWall(const char* label, double start_y, double start_he
   telemetry::motionMark("seeded off the back wall");
   cascade::moveTo(2, 5000);
 
-  telemetry::motionMark("wall slams");
+  telemetry::motionMark("toggle mech hits");
   driveTo(4, 500, false);
   driveTo(-15, 400, true, 12);
   driveTo(4, 500, false);
@@ -7760,13 +7482,16 @@ Shared verbatim by `topCup`, `bottomCup` and `oneEach`; they differ only in star
 
 **Two idioms worth naming:**
 
-**(a) The wall slam.** Two slams, not one:
+**(a) The toggle-mech hit.** The short move backs off the wall, the long reverse move drives into
+it hard, and the pair runs twice:
 
-> the first takes out most of the angle and the second confirms it, and **a routine that starts
-> crooked loses far more time later than the 1.8 s this costs.**
+> Hit the toggle mech. [...] one hit is not reliable enough to count on. **This is not a squaring-up
+> move — the heading is already handled** — so the 1.8 s it costs buys the toggle, not the pose.
 
-This is exactly what `driveTo` exists for — it measures off the encoders and **does not care that
-the pose is wrong yet** (§8).
+**These hits are scoring moves, not odometry moves.** The pose and heading are already set by
+`setPos()` / `resetPosition*()` / `correct_angle` immediately above, and the wall resets later in
+each routine are what keep them honest. `driveTo` is the right call for them for a separate reason
+— it measures off the encoders and **does not care that the pose is wrong yet** (§8).
 
 **(b) Targeting the goal, not the contact point:**
 
@@ -7780,27 +7505,26 @@ burning its full time limit pushing on the goal.
 
 **`awpAuto` deliberately does NOT use the helper:**
 
-> it seeds off the **FRONT** sensor, slams in the opposite direction, and runs the intake through
-> the opening, so folding it in here would mean **four flags and a helper that does nothing
+> it seeds off the **FRONT** sensor, hits the toggle on the opposite side, and runs the intake
+> through the opening, so folding it in here would mean **four flags and a helper that does nothing
 > recognisable.**
 
 ### 25.6 The routines
 
 | Routine | Start pose | Shape |
 | --- | --- | --- |
-| `qualRight` | (63, 6.5) h=90 | two goals: drop-and-grab, work the first into the corner with a series of swings, release, repeat on a second and carry it across the field |
-| `awpAuto` | (60, 4) h=90 | autonomous win point; front-sensor seed, opposite-direction slams, intake running through the opening. **The current `default_routine`.** |
+| `skills` | (−66, −4) h=270 | programming skills: preload onto the first goal, swings round to the match loader, then **six pin cups** (four to goals, two to the center), each marked `// pin cup #N`. Lift runs on timed moves (§19.6). **The current `default_routine`.** |
+| `awpAuto` | (60, 4) h=90 | autonomous win point; front-sensor seed, opposite-direction toggle-mech hits, intake running through the opening |
 | `topCup` | (60, −4) h=90 | shared opening → corner work → back out for a second goal |
 | `bottomCup` | (60, 4) h=270 | shared opening → corner work → stop |
 | `oneEach` | (60, 4) h=270 | shared opening → cross for the second cup |
-| `skills1` | (60, 4) h=90 | programming skills: `awpAuto`'s opening, then match-load and cycle repeatedly. **The only routine that enables MCL** (§14.14) |
 | `trackingTest` | (0, 48) h=0 | prints the pose every 3 s forever — push the robot by hand and watch it track |
 | `calibratePID(1..3)` | (0,0,0) | fixed test move + a pose readout |
 | `pathTest` | (0, −60) h=0 | build, print and follow one demo S-curve |
 
-`skills1` is the longest routine (~130 lines) and is the most heavily commented-out: several
-alternative approaches sit inline as `//`-disabled lines. Retired routes are collected in
-`docs/auton-archive.md`:
+`skills` is the longest routine (~150 lines). It replaced `skills1`, which was deleted outright
+rather than archived — it was the only routine that enabled MCL, so **nothing turns MCL on at the
+moment** (§14). Older retired routes are collected in `docs/auton-archive.md`:
 
 > They are kept because **the coordinates in them are real** — somebody drove the robot to those
 > points and wrote them down — and re-deriving a route is much more work than reading one.
@@ -7859,6 +7583,41 @@ setPos(0, 0, 0);
 > It also uses **`setRotation()`** internally. `setHeading()` — which this used to call — **moves a
 > DIFFERENT accumulator** to the one `getInertialHeading()` and all of odometry read, so **the
 > heading here never actually zeroed.**
+
+---
+
+## 26 · The SD card
+
+Optional equipment. Nothing in this project needs a card; pull it and every feature below
+degrades to exactly what the code did before the card existed. That rule is stated at the top of
+`custom/include/sdcard.h` and it is not negotiable — there is no card at a competition, or it is
+full, or somebody formatted it wrong, and none of that is allowed to cost you an auton.
+
+**Full documentation: [docs/sd-card.md](sd-card.md).** In brief:
+
+| Feature | Writes / reads | Flag | Why |
+|---|---|---|---|
+| Localization replay | `MCLnnnnn.CSV` | `mcl_replay_log` | logs the filter's **inputs**, so a run can be re-run offline at different `mcl_*` values instead of re-driven |
+| Characterization capture | `SYSIDnnn.CSV` | `sysid_sd_capture` (on) | the on-brain `Regression` is O(1) memory and discards every sample; this keeps them so the fit can be redone |
+| Brain-screen artwork | `FIELD.BMP`, `LOGO.BMP`, `LOGO24.BMP` | `sd_images` (on) | field minimap, boot splash, tab-bar logo |
+
+Two design points worth carrying in your head:
+
+- **`sd::Writer` batches into a 2 KB buffer and latches off on failure.** An SD write is a
+  blocking flash transaction; retrying one every line would put a failing transaction inside the
+  loop the capture is only supposed to be watching. `open()` does not touch the card at all —
+  the first *flush* creates and truncates the file, so a capture that logs nothing leaves no file.
+- **Both offline tools have a `--verify` mode, and it is not optional.** Each capture records
+  what the firmware itself computed from the same data (and, for MCL, the RNG state per update).
+  `--verify` re-runs the offline port against those answers. An offline port of a filter is worth
+  exactly as much as your confidence that it still matches `mcl.cpp`, and that confidence decays
+  every time somebody edits `mcl.cpp`. Run it first; if it fails, fix the port before believing
+  anything else the tool prints.
+
+The one thing the replay **cannot** do: changing a parameter and re-running is an *open-loop
+counterfactual*. The real trajectory was shaped by the corrections the robot really made, so the
+replay is feeding a new filter the old run's odometry and the old run's beams. Read a sweep as
+"which settings would have seen this evidence better", not "where the robot would have ended up".
 
 ---
 
@@ -8075,43 +7834,27 @@ referenced by the motion library and **must not be renamed**.
 
 | Constant | Value | Units | Notes |
 | --- | ---: | --- | --- |
-| `cascade_kp` | 3.0 | V/in | |
-| `cascade_ki` | 0.05 | | |
-| `cascade_kd` | 18 | | |
-| `cascade_kf` | 1.0 | V | gravity feedforward |
-| `cascade_in_per_rev` | 1.47 | lidar-in/rev | measured, see §19.4 |
-| `cascade_lidar_min_in` | 1.0 | in | |
-| `cascade_lidar_max_in` | 13 | in | **above this the beam sees the intermediate stage** |
+| `cascade_pid_moves` | `false` | | bang-bang on the lidar; `true` runs the PID below |
+| `cascade_move_volts` | 12 | V | default speed; the last argument (volts) overrides |
+| `cascade_move_tolerance_in` | 0.5 | in | arrival band — crossed, not settled into |
+| `cascade_kp` | 3.0 | V/in | PID only |
+| `cascade_ki` | 0.05 | | PID only |
+| `cascade_kd` | 18 | | PID only |
+| `cascade_kf` | 1.0 | V | gravity feedforward, PID only |
+| `cascade_lidar_invalid_mm` | 9000 | mm | at/above this the sensor sees nothing |
+| `cascade_lidar_max_in` | **3.0** | in | **how far up the beam can still see the lift** |
 | `cascade_lidar_min_size` | 35 | — | real target 47–62, false 3–23 |
-| `cascade_limit_installed` | `true` | | |
+| `cascade_max_height_in` | 50 | in | vestigial clamp on a `moveTo` target |
 | `cascade_pin_height_in` | 3.0 | in | |
-| `cascade_max_height_in` | 50 | in | software ceiling |
-| `cascade_limit_release_msec` | 50 | ms | debounce on RELEASE only |
-| `cascade_bottom_backstop_rev` | 0.75 | rev | stuck-open switch |
-| `cascade_bottom_stop_lidar_in` | 0.75 | in | pre-switch only |
-| `cascade_bottom_stop_in` | 0.5 | in | pre-switch only |
-| `cascade_floor_target_in` | 0.5 | in | below this = "go home" |
-| `cascade_bottom_arrive_in` | 0.5 | in | |
-| `cascade_reseat_volts` | 4 | V | must beat ~2.7 V of gravity |
-| `cascade_reseat_timeout_msec` | 1500 | ms | |
-| `cascade_reseat_max_rise_rev` | 1.0 | rev | lifted, not overshot |
-| `cascade_land_settle_msec` | 250 | ms | |
-| `cascade_lidar_invalid_mm` | 9000 | mm | |
-| `cascade_sync_snap_in` | 0.3 | in | |
-| `cascade_sync_rate_in_s` | 2 | in/s | mid-move correction rate |
-| `cascade_lidar_jump_in` | 2.5 | in | see the sizing history, §19.3 |
-| `cascade_lidar_resync_msec` | 3000 | ms | |
-| `cascade_lidar_stable_in` | 1.0 | in | |
-| `cascade_scale_window_in` | 3 | in | tuning only |
-| `cascade_scale_min_rev` | 0.05 | rev | tuning only |
-| `cascade_integral_max_volts` | 8 | V | |
-| `cascade_integral_range_in` | 5 | in | |
-| `cascade_tolerance_in` | 0.25 | in | |
-| `cascade_big_tolerance_in` | 0.75 | in | |
-| `cascade_small_settle_msec` | 50 | ms | |
-| `cascade_big_settle_msec` | 250 | ms | |
-| `cascade_settle_rate_in_s` | 2.8 | in/s | |
-| `cascade_manual_volts` | 12 | V | |
+| `cascade_bottom_stop_in` | 0.75 | in | the floor, as the lidar reads it |
+| `cascade_bottom_arrive_in` | 0.5 | in | slack when a move ends on the bottom |
+| `cascade_integral_max_volts` | 8 | V | PID only |
+| `cascade_integral_range_in` | 5 | in | PID only |
+| `cascade_tolerance_in` | 0.25 | in | PID only |
+| `cascade_big_tolerance_in` | 0.75 | in | PID only |
+| `cascade_small_settle_msec` | 50 | ms | PID only |
+| `cascade_big_settle_msec` | 250 | ms | PID only |
+| `cascade_settle_rate_in_s` | 2.8 | in/s | PID only |
 | `cascade_drop_grace_msec` | 500 | ms | |
 
 ### Color sort
@@ -8241,7 +7984,7 @@ the robot*, caught by porting the algorithm off-board (§14.15) rather than by d
 | # | Problem | Evidence | Fix |
 | --- | --- | --- | --- |
 | 32 | **The cloud cannot recover from a displacement it does not already cover.** If the truth lies outside the cloud every particle bottoms out at the mixture floor, so the weights come back *equal* — which means $N_{\text{eff}} \approx N$, the resampler never fires, injection happens around an estimate that is already wrong, and the likelihood is flat so there is no gradient home. The filter is stable, confident and wrong. | simulation: **a 6 in kidnap was never recovered**, while $N_{\text{eff}}$ sat at a healthy ~200 the whole time | Augmented-MCL re-seed keyed on the **mean unnormalised weight**, not $N_{\text{eff}}$, which is blind to this. 8 consecutive all-at-the-floor updates → re-seed at `mcl_inject_spread_in`. Recovers to < 0.7 in. |
-| 33 | Sharing `pose_fix_pending` with the wall resets. A reset **blocks** on that flag until a tracker consumes it, and `skills1()` calls `resetPositionRight()`/`Front()` mid-run — a 40 ms writer would overwrite a reset's `dx`/`dy` inside that window. | — | A second channel, `mcl_fix_*`. It also gives MCL a consumption receipt the shared flag could not (the reset clears it too). |
+| 33 | Sharing `pose_fix_pending` with the wall resets. A reset **blocks** on that flag until a tracker consumes it, and the old `skills1()` called `resetPositionRight()`/`Front()` mid-run — a 40 ms writer would overwrite a reset's `dx`/`dy` inside that window. | — | A second channel, `mcl_fix_*`. It also gives MCL a consumption receipt the shared flag could not (the reset clears it too). |
 | 34 | MCL's own corrections return to it inside the odometry delta. Absorbed as motion, the filter posts a correction, sees the pose move, moves the whole cloud to match, and finds the same disagreement again — **the estimate slides indefinitely**. | — | The ledger: subtract `posted_*` exactly once, on the update after `mcl_fix_pending` clears. Never post while one is outstanding. |
 | 35 | The sensors sit **below stack height**, so beams range on stacks and goals the four-plane field model has no representation for. A symmetric gate wide enough for honest corrections also admits stack readings; one tight enough to exclude stacks excludes honest corrections. | — | Exploit the asymmetry — *an obstruction can only shorten a reading* — with a tight short gate (8 in) and a loose long one (15 in), plus `mcl_max_range_in = 40` so beams cross little enough field to be blocked. |
 | 36 | A pure Gaussian likelihood lets one surviving bad beam annihilate the cloud: a 20 in residual scores $e^{-200}$ for the **correct** particle as readily as a wrong one, destroying what the other three beams knew. | — | Gaussian **+ uniform floor** mixture. A hopeless beam costs every particle the same factor, which normalisation removes — the beam becomes uninformative rather than destructive. |
@@ -8268,6 +8011,12 @@ the robot*, caught by porting the algorithm off-board (§14.15) rather than by d
 | 52 | Value iteration diverges rather than returning something wrong at $v = 0$. | lateral error is formally uncontrollable at a standstill | Table starts at 2 in/s; below it $k_2$ **fades linearly to zero**. |
 
 ### B.7 The cascade lift
+
+> **Rows 54–62, 64–66 and 69 are history rather than current design.** Their fixes were the encoder
+> fusion and the bottom limit switch, and both are gone — the lidar's mount was rebuilt so the beam
+> sees the lift through its whole travel, and the anti-backdrive string removed the re-spooling
+> failure the switch was there to catch. They are kept because they record what the sensor and the
+> mechanism actually did, which is what makes the current one-sensor design defensible. See §19.7.
 
 | # | Problem | Evidence | Fix |
 | --- | --- | --- | --- |
@@ -8330,15 +8079,17 @@ the robot*, caught by porting the algorithm off-board (§14.15) rather than by d
 | --- | --- | --- |
 | **`trackYOdomWheel` has `sin`/`cos` swapped** — pose mirrored about the 45° line | `motion/odometry.cpp:388–408` | Documented, deliberately not fixed. **Dormant**: needs `using_vertical_tracker && !using_horizontal_tracker`, and both are `true`. **Fix before ever setting `using_horizontal_tracker = false`.** |
 | **`classifyHue()` has no wrap handling** — reds wrap through zero, so hue 357 lands in the Blue branch | `subsystems/colorsort.cpp:218` | Documented in `tuning.cpp` and in the monitor trace legend. Not fixed. |
-| **A binding cascade stage partway down is no longer detected** | `subsystems/cascade.cpp:62–77` | Known coverage gap left by removing slack detection. Only `cascade_bottom_backstop_rev` sits underneath, and it fires 0.75 rev after the string starts paying out. |
+| **A binding cascade stage partway down is not detected** | `subsystems/cascade.cpp`, the removal note | Known coverage gap left by removing slack detection. The lidar *can* see it — the height stops changing while a down command is held — but nothing acts on that yet. |
 | **`correctHeading()`'s thread does not come back** once `heading_correction` goes false | `motion/turn.cpp`, `tuner/pidtune.cpp:428` | Documented. Harmless for a debug routine that ends the autonomous period. |
 | **The wall reset's ray-cast reads the pose it is correcting** | `motion/wall-reset.cpp:80–86` | Documented; the corner margin is sized to accommodate it. **MCL removes this from the likelihood** (it ray-casts per particle) but its *gates* still read the pose — same justification, §14.7. |
-| **MCL cannot recover from a large error while its beams are blocked** | §14.15 | By construction, not a defect: the 8 in short gate rejects blocked beams, but it also rejects *honest* ones once the pose is more than 8 in wrong, so recovery needs at least one clear sensor. The wall resets, which stay in `skills1()`, are the backstop. |
+| **MCL cannot recover from a large error while its beams are blocked** | §14.15 | By construction, not a defect: the 8 in short gate rejects blocked beams, but it also rejects *honest* ones once the pose is more than 8 in wrong, so recovery needs at least one clear sensor. The wall resets, which any routine running MCL should keep, are the backstop. |
 | **MCL does not estimate heading, and cannot tell heading error from position error** | `motion/mcl.h`, §14.3 | Deliberate scope cut. A drifted IMU produces a *confidently wrong* estimate: at 40 in, 1° is worth 0.7 in of predicted range. Heading particles are the stated v2. |
-| **`cascade_in_per_rev` is not perfectly linear** — wrap layers grow the effective spool diameter | `tuning.cpp:815–819` | By design; the constant is the average and the lidar re-anchors on every pass through the good band. |
+| **The lift has no height feedback above ~3 in** | `subsystems/cascade.h`, §19.2 | By design, given where the lidar is mounted. Above the band autons drive it on **durations** (`moveFor`), repeatable at the two ends and drifting in the middle as the battery sags. The sensor's remaining job is ending descents on the floor. |
 | **`drive_kS/kV/kA` are placeholders**, computed from gearing rather than measured | `tuning.cpp:621–636` | **`tuner::characterize()` has not been run and pasted in.** This is the single highest-value outstanding task — every follower doc says "fix the feedforward first". |
 | **MCL has never been run on the robot** | §14 | Written and verified against an off-board port of its own algorithm (§14.15); the shadow-mode sequence has **not** been executed on hardware. Treat the tuning defaults as starting points, and do not run it with `mcl_gain > 0` until step 4 of that sequence passes. |
 | **MCL's sensor mounting offsets are unverified, and it is far more sensitive to them than the wall resets** | `tuning.cpp:125–135` | `front_sensor_offsetX = 6.5` and `back_sensor_offsetX = 5.25` place *both* sensors well to the **right** of centre, which is worth confirming against the actual robot. A reset fires a handful of times a run; MCL applies the same error 25 times a second and converges the pose onto it. |
+| **The minimap previews are hand-maintained sketches** — nothing checks `previews[]` against the routines it depicts | `selector.cpp`, §22.6 | Documented at the table: *"When a routine changes shape, update its list here."* A stale preview draws a confidently wrong route. |
+| **The DEVICES tab duplicates the port map** — `motor_rows[]` / `sensor_rows[]` repeat the ports from `config/devices.cpp` | `selector.cpp`, §22.7 | Documented at the tables: a port moved in `devices.cpp` must be moved here too, or the screen labels the wrong port. The device *pointers* stay correct either way; only the printed numbers can drift. |
 
 ### C.2 Not acknowledged in the code
 
@@ -8386,7 +8137,6 @@ independent and would compound.)
 | `custom/include/autons.h` | *"`awpAuto` — starts at (12, −60) facing 180"* | The implementation seeds `setPos(60, 4, 90)`. |
 | `custom/include/autons.h` | *"`topCup` — starts at (60, 4) facing 270"* | The implementation calls `startFromBackWall("topCup", -4, 90)`. |
 | `custom/src/config/tuning.cpp` | comment block listing the routine table | Duplicated from `autons.cpp`; a second copy that can drift. |
-| `config/devices.cpp:96–98` | *"PLACEHOLDER until the switch is actually on the robot … then set `cascade_limit_installed = true`"* | `cascade_limit_installed` is already `true`. The comment is stale. |
 | **this document** | §16–18 describe the follower as `ramsete.cpp` / `ltv.cpp` only | `custom/src/path/follower.cpp` and `follower.h` exist and are built (the makefile globs), but predate no section here and are **undocumented**. They were also missing from the `.v5code` manifest until the MCL change added them. |
 
 ### C.4 Competition checklist
@@ -8426,10 +8176,10 @@ Derived from the warnings scattered through the code:
 | **Kidnapped robot** | The pose being wrong by more than the particle cloud covers — typically the robot being shoved or lifted. Requires an explicit recovery path; see the lost-cloud detector, §14.10. |
 | **Knee** | The kink in the voltage–speed curve where the geared-up green motors begin back-driving as a brake. |
 | **LTV** | Linear Time-Varying — the default pose controller; an LQR solved per reference speed. |
-| **Lidar inches** | The cascade height sensor's own scale, which the encoders are calibrated to speak. |
+| **Lidar inches** | The cascade height sensor's own scale, which every lift height in the code is written in. It measures the **second moving stage** of the telescopic lift, so it is proportional to the claw's height rather than equal to it — see §19.1. |
 | **Math frame** | Radians, $0 = +X$, counter-clockwise positive. Everything inside `path::`. |
 | **MCL** | Monte Carlo Localization — the $(x,y)$ particle filter of §14. Skills runs only. |
-| **$N_{\text{eff}}$** | Effective sample size, $1/\sum_i (w^{[i]})^2$. Near $N$ = healthy cloud, near 1 = collapsed onto one particle. The resample trigger, and the `n` on the debug screen. |
+| **$N_{\text{eff}}$** | Effective sample size, $1/\sum_i (w^{[i]})^2$. Near $N$ = healthy cloud, near 1 = collapsed onto one particle. The resample trigger, and the `n` of `n/b` on the DEBUG tab. |
 | **Noise floor** | The spread of scores across identical repeated runs; nothing smaller than it is ever accepted as an improvement. |
 | **Particle** | One candidate position, plus a weight saying how plausible it currently looks. 200 of them approximate the pose posterior. |
 | **Overturn** | Reducing the drive term so the heading correction survives the output clamp intact. |

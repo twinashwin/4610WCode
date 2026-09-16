@@ -2,27 +2,25 @@
 /*                                                                            */
 /*  subsystems/cascade.cpp                                                    */
 /*                                                                            */
-/*  The cascade lift: height sensing, the non-blocking height PID and its      */
+/*  The cascade lift: height sensing, the non-blocking height moves and their  */
 /*  worker thread, the drop-to-pin routine, and the driver's manual L1/L2      */
 /*  loop.                                                                     */
+/*                                                                            */
+/*  THE LIDAR IS THE HEIGHT. One sensor, read straight, no fusion, no encoder  */
+/*  and no limit switch behind it. sampleHeight() below is the whole of the    */
+/*  height signal, and atBottom() is the whole of the bottom.                  */
+/*                                                                            */
+/*  A height move is BANG-BANG ON THAT READING unless cascade_pid_moves is     */
+/*  set: full speed at the target until the sensor says we are there. See      */
+/*  pidTask() and cascade_pid_moves in tuning.cpp. The PID is still here,      */
+/*  still compiled, one flag away.                                            */
 /*                                                                            */
 /*  Lift motors only. intake_motor belongs to subsystems/intake.cpp now that   */
 /*  the ratchet between them is gone.                                         */
 /*                                                                            */
-/*  HEIGHT COMES FROM BOTH SENSORS. The encoders carry it -- they never go     */
-/*  blind -- and the lidar re-anchors them whenever its reading is one it can  */
-/*  be trusted on. Three tests decide that: the sensor reports something, the  */
-/*  reading is inside cascade_lidar_min_in..max_in, and it agrees with the     */
-/*  encoder to within cascade_lidar_jump_in. That last one exists because the beam     */
-/*  also sees a fixed object at ~5.3" once the cascade is up past ~11", and    */
-/*  reports it as perfectly valid -- see the notes at cascade_lidar_jump_in below.     */
-/*                                                                            */
-/*  Blocks marked "LIDAR (disabled)" are the older sensor-only implementation, */
-/*  kept commented rather than deleted. They are history, not the current      */
-/*  design -- syncFromLidar() replaced all of them.                            */
-/*                                                                            */
-/*  See subsystems/cascade.h for the height convention, the ownership rules,   */
-/*  and the public API. Gains live in config/tuning.cpp.                       */
+/*  See subsystems/cascade.h for the height convention, what a dropout costs,  */
+/*  the ownership rules, and the public API. Every number is in                */
+/*  config/tuning.cpp.                                                        */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -40,80 +38,56 @@ namespace cascade {
 // Every number this subsystem works against lives in the "Cascade lift" section
 // of config/tuning.cpp, documented there with why it is the value it is:
 //
-//   cascade_max_height_in         the software ceiling on a PID move
-//   cascade_limit_release_msec    debounce on the bottom switch RELEASING
-//   cascade_bottom_backstop_rev   encoder backstop under a stuck-open switch
-//   cascade_bottom_stop_*         the pre-switch bottom, until the switch is in
-//   cascade_floor_target_in       a target below this means "go home"
-//   cascade_reseat_*              creeping back up after a landing overshoots
-//   cascade_land_settle_msec      how long the switch must hold to end a descent
-//   cascade_lidar_jump_in etc.    the lidar/encoder fusion gates
-//
-// THE LIMIT SWITCH IS THE BOTTOM. cascade_bottom closes when the lift lands on
-// it, and that is the whole answer -- an unambiguous physical measurement that
-// no sensor reading, drift, or offset can argue with. It replaced a stack of
-// proxies, every one of which failed in a logged run: the fused height read
-// 0.43" with the lift 4.96" up and stopped a descent four inches short; the
-// encoder's floor reference drifted five revolutions in a single cycle; the
-// lidar ranges on an intermediate stage above 13". None of that machinery is
-// needed to answer "is it down" any more.
+//   cascade_max_height_in     the software ceiling on a height move
+//   cascade_bottom_stop_in    the floor, as the lidar reads it
+//   cascade_bottom_arrive_in  slack when a move ends on the bottom stop
+//   cascade_lidar_max_in      how far up the beam can still see the lift
+//   cascade_move_*            the speed and arrival band of a bang-bang move
+//   cascade_pin_height_in     where dropToPin() puts the claw
 
 // ============================================================================
-// SLACK DETECTION (removed)
+// WHAT USED TO BE HERE
 //
-// There used to be a third bottom stop here: watch the motor current while
-// descending, and call it slack -- landed, or a stage bound mid-travel -- when
-// the load collapsed. The idea was sound and the signal was not. Measured on a
-// real descent it drew ~0.45 A while lowering the lift against gravity and
-// ~0.68 A holding station, i.e. LESS current carrying the load than not, which
-// is the opposite of what the detector assumes. cascade_slack_amps was left at
-// 0 (disabled) because no threshold separates those two, so the code never ran.
+// Three separate mechanisms for answering "where is the lift" and "is it on the
+// floor", all of them gone, all of them for the same reason: the hardware they
+// were compensating for was fixed.
 //
-// What is lost with it: a stage binding partway down is no longer detected. The
-// limit switch cannot see that -- the lift never reaches it -- so the only thing
-// left underneath is cascade_bottom_backstop_rev, which catches the string paying out
-// but only 0.75 rev after it starts. If that failure comes back, motor current
-// is still the right signal; it needs a sensor that can actually resolve it.
+// THE ENCODERS. The height used to come from the motor encoders, scaled by
+// cascade_in_per_rev into lidar inches, with syncFromLidar() dragging their
+// offset toward the sensor wherever the sensor could be trusted. Around that
+// sat a trust band, a jump gate, a re-sync timer, a stability window, a live
+// in/rev estimator, and cascade_encoder_only for running with the lidar off the
+// robot. All of it existed because the beam had no one stage it could hold onto:
+// past ~13" a DIFFERENT stage of the telescoping cascade crossed it and got
+// ranged instead, reported as a perfectly valid reading at a plausible height
+// moving at half the right speed. The mount was rebuilt to track the second
+// moving stage through the whole travel, and the apparatus went with the
+// problem.
+//
+// THE LIMIT SWITCH. A physical switch at the bottom of travel, which the lift
+// landed on at full speed, plus the debounce, landing latch, settle window and
+// re-seat creep that a landing at speed needs. It existed because the string on
+// the winch could pay out its slack at the floor and re-wrap the other way
+// around the spool, hauling the lift back up and taking the height reference
+// with it -- a failure no reading could be trusted to catch, so it was answered
+// with a contact. THE ANTI-BACKDRIVE STRING PREVENTS THAT RE-SPOOLING NOW. The
+// mechanism cannot get into the state the switch was watching for, so the
+// bottom is back to being a height, and the lidar reads that height honestly:
+// 0.04" with the lift on the ground, tracking smoothly up from there.
+//
+// SLACK DETECTION. Watch the motor current while descending and call it slack
+// when the load collapses. The idea was sound and the signal was not: measured
+// on a real descent the lift drew ~0.45 A lowering against gravity and ~0.68 A
+// holding station, i.e. LESS current carrying the load than not. No threshold
+// separates those, so it never ran.
+//
+// WHAT IS LEFT is one measurement that cannot drift and needs no zero at
+// power-on -- over the few inches of travel the beam can actually see the lift.
+// Above that the lift is driven on TIMES (moveFor), which is honest about
+// knowing nothing rather than manufacturing a height out of dead reckoning.
+// WHAT IT COSTS: a duration is not a position -- see the note on moveFor()
+// below for what that buys and what it does not.
 // ============================================================================
-
-// ----- Descending to the floor -----
-//
-// There is deliberately NO approach profile. A descent to the floor is full
-// volts until the limit switch closes, then stop -- both for an auton moveTo(0)
-// and for the driver holding L1.
-//
-// This replaced a two-phase profile that decelerated into the last few inches.
-// That only ever existed because the stop was a guess at a height, and arriving
-// at a guess quickly meant overshooting it. With a physical switch there is
-// nothing to overshoot: the lift is stopped by the fact of touching the floor,
-// not by an estimate of when it will.
-//
-// The cost is that it lands at speed -- the lift free-falls at roughly 16 in/s
-// and the motors do not slow it much (measured 654 rpm against a 600 rpm free
-// speed), so the limit switch takes that impact every descent. If the switch or
-// the mounting starts suffering, an approach ramp is the fix, not a softer stop.
-//
-// ----- Re-seating after an overshoot -----
-//
-// Landing at speed means the stop is not instant. The motors are cut the tick
-// the switch closes, but the lift and the spool carry on for a moment and can
-// push straight past the actuation point -- at which point the switch OPENS
-// again. Two things go wrong when it does: the bottom is lost, and the down
-// command is no longer refused, so the next tick drives the lift FURTHER past
-// it. The overshoot feeds itself.
-//
-// So a landing is LATCHED, and if the switch is not still closed the lift creeps
-// back UP until it closes again (see reseating()). Coming at the actuation point
-// slowly from below also makes the stop repeatable: it ends on the switch's own
-// edge rather than wherever the momentum happened to leave it, and
-// updateLimit() re-zeroes the encoder floor there.
-//
-// The voltages and timeouts for all of that are the cascade_reseat_* and
-// cascade_land_settle_msec values in config/tuning.cpp.
-
-// (An earlier LIDAR-only implementation of this lived here. It is kept, with
-// the rest of the pre-encoder design, in the ARCHIVE section at the bottom of
-// this file.)
 
 // ============================================================================
 // Move-command state
@@ -125,382 +99,92 @@ namespace cascade {
 // ============================================================================
 
 static volatile double timeout_ms = 3000;
-static volatile double max_volts = 12;
+static volatile double move_volts = 12;   // how hard the move drives, in volts
 static volatile int cmd_gen = 0;          // bumped by each new command
 static volatile bool cancelled = false;
 static volatile double target_in = 0;
+
+// A TIMED move (moveFor) rather than a height move (moveTo): drive this
+// direction, +1 up or -1 down, until timeout_ms is up. target_in is set to
+// TIMED_TARGET so the screen and the logs do not report a height that nothing
+// is aiming for.
+static volatile bool timed_move = false;
+static volatile double drive_dir = 1;
+static const double TIMED_TARGET = -1;
 static volatile double last_output = 0;   // telemetry for tuning
-static volatile bool pid_active = false;  // true while the PID owns the motors
+static volatile bool pid_active = false;  // true while a move owns the motors
 
 // ============================================================================
-// Reading the lift: two sensors, one height
+// Reading the lift -- THE SENSOR IS A BOTTOM DETECTOR
 //
-// Neither sensor is good everywhere, and each is good where the other is not.
+// The lidar only sees the lift for the first cascade_lidar_max_in (~3") of
+// travel. Above that it has nothing to range on, because of where it ended up
+// mounted, and it reports nothing at all. That is NORMAL and expected -- it is
+// not a dropout, not a failure, and nothing treats it as one.
 //
-//   LIDAR   absolute, but blind below cascade_lidar_min_in (the claw sits
-//           inside its minimum range) and untrustworthy above
-//           cascade_lidar_max_in (the cascade bends under its own weight near
-//           full extension and the beam wanders off the target).
-//   ENCODER never blind, but relative: zeroHeight() sets its origin once at
-//           pre-auton, and any slip or over-travel moves it for good.
+// So the sensor answers exactly one question: IS THE LIFT ON THE FLOOR. That is
+// the question worth answering, because the floor is the one place the lift can
+// hurt itself by carrying on, and it is also the one place the sensor is at its
+// best (0.04" on the ground, tracking smoothly up from there).
 //
-// So the encoder CARRIES the height and the lidar CORRECTS it. height() is
-// always the encoder estimate, and syncFromLidar() drags its offset toward what
-// the lidar says whenever the lidar reading is inside its good band.
+// EVERYTHING ELSE IS OPEN LOOP. moveFor() drives for a time; there is no height
+// feedback above the bottom band and nothing pretends otherwise. moveTo() still
+// exists and still closes on this reading, but only inside the band -- above it
+// a height move is a timed move wearing a height's name, which is why moveFor()
+// was added.
 //
-// Why not just return the lidar inside the band and the encoder outside it:
-// the two never agree perfectly, so switching sources would STEP the height at
-// the boundary, and a step is exactly what a kd of 18 turns into a large
-// spurious output kick. Correcting the offset instead keeps the signal
-// continuous and monotonic through the handoff in both directions.
+// UNITS: LIDAR INCHES. This is a telescopic cascade and the beam is aimed at
+// the SECOND moving stage, so a reading is that stage's travel rather than the
+// claw's height -- proportional to it (claw ~= 1.5 * lidar + 1.3, measured),
+// but not equal. Inside the bottom band that distinction does not matter much;
+// what matters is that the number the code compares against is the number the
+// sensor reports.
 //
-// UNITS: everything here is in LIDAR inches, because that is the scale every
-// auton height was written against. cascade_in_per_rev converts encoder
-// revolutions into that same scale, so the two agree by construction.
+// The sensor also reads about 1.3" low -- it shows 0 with the lift about 1.3"
+// up, and saturates at 0.04 for the first ~0.7" of travel -- and that offset is
+// part of the scale rather than something to correct out.
 // ============================================================================
 
-// height() == revolutions() * cascade_in_per_rev + enc_offset_in.
-static volatile double enc_offset_in = 0;
-
-// True while the last sync had a usable lidar reading -- i.e. the height is
-// currently anchored rather than dead-reckoned. Telemetry only.
-static volatile bool lidar_anchored = false;
-
-// (manualControl() used to run its own descent PID and had to be tracked here
-// so syncFromLidar() would not snap a correction into it. It is open loop now --
-// full volts until the limit switch -- so there is no loop left to disturb.)
-
-// Dropout bookkeeping, for diagnosing the sensor rather than the control loop.
-static volatile int lidar_dropouts = 0;
-static bool lidar_was_valid = false;
-
-// False-target bookkeeping. reject_since_ms is when the current run of
-// disagreeing readings started, last_reject_in the previous one, so the run can
-// be broken the moment the readings stop agreeing with each other.
-static volatile int lidar_rejects = 0;
-static double reject_since_ms = -1;
-static double last_reject_in = 0;
-
-// ----- Rejecting the false target -----
+// The last in-band reading, in inches, and whether the current sample is one.
+// Written only by sampleHeight().
 //
-// The beam does not only see the lift. Once the cascade is up past ~11" a
-// second object comes into view at a FIXED ~5.3" from the sensor, and the
-// sensor alternates between the two sample to sample -- reporting both as
-// perfectly valid, with det=1 and no dropout at all. Logged: readings flipping
-// between 5.28 and 25.08 every 50 ms while the lift sat still.
-//
-// The encoder is what distinguishes them: it is smooth, and the lift cannot
-// teleport between two ticks, so a reading that disagrees with the dead-
-// reckoned height by more than cascade_lidar_jump_in is not a measurement of
-// the lift -- unless it keeps disagreeing, consistently, for
-// cascade_lidar_resync_msec, which is how a genuinely drifted ENCODER gets to
-// win instead. Both are sized in config/tuning.cpp, which records what happened
-// at the values that turned out to be too loose and too tight.
-
-// Rolling window for the live in/rev measurement, and its result. TUNING ONLY -- nothing
-// in the control path reads it. This is how cascade_in_per_rev gets measured in
-// lidar inches: the lidar reports the travel, the encoders report the
-// revolutions, and this divides one by the other.
-static double scale_ref_rev = 0, scale_ref_in = 0;
-static bool scale_ref_set = false;
-static volatile double measured_in_per_rev = 0;
-
-// Where the floor sits, in motor revolutions. zeroHeight() puts it at 0; a
-// confirmed landing moves it, which is the only thing that ever does.
-static volatile double rev_floor = 0;
-
-// The debounced bottom limit switch. See updateLimit().
-static volatile bool bottom_pressed = false;
-
-// When the switch last closed, for the settle window that outlasts an
-// overshoot. -1 = it has not closed since the last release.
-static double press_since_ms = -1;
-
-// The landing latch: the switch has closed since the last up command. Tracked
-// separately from bottom_pressed because an overshoot re-OPENS the switch, and
-// the lift is very much still at the bottom when it does.
-static volatile bool landed = false;
-
-// True while creeping back up to re-close the switch after an overshoot.
-static volatile bool reseat_active = false;
-static double reseat_since_ms = -1;
-
-void zeroHeight() {
-  left_cascade.resetPosition();
-  right_cascade.resetPosition();
-  enc_offset_in = 0;
-  rev_floor = 0;
-  landed = false;
-  reseat_active = false;
-  reseat_since_ms = -1;
-  press_since_ms = -1;
-  lidar_anchored = false;
-}
-
-double floorRev() { return rev_floor; }
-bool limitPressed() { return bottom_pressed; }
-bool reseating() { return reseat_active; }
+// height_in holding its last value once the lift leaves the band is deliberate
+// and harmless: sensor_ok is false there, and every reader that could act on the
+// number checks it first. Nothing counts how often the lift leaves the band,
+// because it happens on every single cycle -- a counter of that would only be a
+// counter of how many times the lift went up.
+static volatile double height_in = 0;
+static volatile bool sensor_ok = false;
 
 double motorAmps() {
   return (fabs(left_cascade.current(amp)) + fabs(right_cascade.current(amp))) / 2.0;
 }
 
 /*
- * revolutions
- * Cascade motor position in revolutions, counting UP as positive. Raising the
- * lift is spin(reverse) (see the height convention in cascade.h), so the
- * reported position falls as the lift rises -- hence the negation.
+ * readLidar
+ * One sample, in inches, or -1 for "the lift is not in the sensor's range".
  *
- * The two motors are averaged. They are on the same shaft, so they should agree
- * to within backlash; averaging costs nothing and survives one flaky encoder
- * better than trusting either alone.
- *
- * Public because this is the raw number you read off the debug screen to
- * measure cascade_in_per_rev.
+ * Three ways that happens, and none of them is an error:
+ *   1. nothing detected, or ~9999 mm, which is the V5 distance sensor's way of
+ *      saying it sees nothing (cascade_lidar_invalid_mm). Above the bottom band
+ *      this is what the sensor reports on every cycle.
+ *   2. the reading is past cascade_lidar_max_in -- the edge of the range the
+ *      sensor can actually see the lift over. Beyond it the beam is looking at
+ *      whatever is behind the lift, not at the lift.
+ *   3. the return is too weak to be the lift (cascade_lidar_min_size). It keys
+ *      on the reflection itself rather than on where the lift is supposed to be:
+ *      the lift returned 47-62 and every false reading 3-23, with nothing in
+ *      between. Readings that report size -1 (unknown, seen only within a couple
+ *      of inches of the sensor) are let through; no false target reported one,
+ *      and that is exactly the range this now works in.
  */
-double revolutions() {
-  double deg = (left_cascade.position(degrees) + right_cascade.position(degrees)) / 2.0;
-  return -deg / 360.0;
-}
+static double readLidar() {
+  if (!cascade_height_sensor.isObjectDetected()) return -1;
+  if (cascade_height_sensor.objectDistance(mm) >= cascade_lidar_invalid_mm) return -1;
 
-double height() { return revolutions() * cascade_in_per_rev + enc_offset_in; }
-
-bool sensorValid() {
-  // The V5 distance sensor reports ~9999 mm when it sees no object, which
-  // would look like a 390" error and slam the lift at full volts.
-  return cascade_height_sensor.isObjectDetected() &&
-         cascade_height_sensor.objectDistance(mm) < cascade_lidar_invalid_mm;
-}
-
-double lidarInches() {
-  if (!sensorValid()) return -1;  // sentinel: nothing to report
-  return cascade_height_sensor.objectDistance(distanceUnits::in);
-}
-
-bool lidarAnchored() { return lidar_anchored; }
-
-/*
- * syncFromLidar
- * Pull the encoder's offset toward the lidar, but only while the lidar is
- * inside its good band. Called once per tick from driveLift(), i.e. whenever
- * anything is commanding the motors -- the only time the reference can drift.
- *
- * Four things have to be true before a reading is believed, because a "valid"
- * reading is not the same as a reading OF THE LIFT:
- *   1. the sensor reports something at all              (sensorValid)
- *   2. it is inside the band we trust                   (cascade_lidar_min/max)
- *   3. the return is strong enough to be the lift       (cascade_lidar_min_size)
- *   4. it is near where the encoder says we are         (cascade_lidar_jump_in)
- *
- * All four exist because the cascade's own intermediate stage rises into the
- * beam and gets ranged instead -- reported as perfectly valid, at a plausible
- * height, moving at half the right speed. (2) keeps us out of the region where
- * that happens at all, (3) catches it by reflection strength, and (4) catches
- * it by physics. Three checks for one failure is deliberate: (4) alone was
- * tried and a single reading that slipped through captured the estimate for the
- * rest of the run.
- *
- * The rate limit only matters mid-move. With no move running there is no
- * derivative history to upset, so the correction goes in at once and the next
- * move starts from an anchored height.
- */
-static void syncFromLidar() {
-  if (!sensorValid()) {
-    // Count the valid->invalid edges. Sampling the flag from a log thread can
-    // miss a dropout shorter than its interval; a counter cannot, so this is
-    // what distinguishes "the beam is flickering" from "the reading crossed a
-    // band boundary" -- which look identical on the screen.
-    if (lidar_was_valid) lidar_dropouts = lidar_dropouts + 1;
-    lidar_was_valid = false;
-    lidar_anchored = false;
-    scale_ref_set = false;  // a dropout breaks the measurement window
-    reject_since_ms = -1;   // and it breaks the drift evidence, see below
-    return;
-  }
-  lidar_was_valid = true;
   double raw = cascade_height_sensor.objectDistance(distanceUnits::in);
-  if (raw <= cascade_lidar_min_in || raw >= cascade_lidar_max_in) {
-    lidar_anchored = false;
-    scale_ref_set = false;
-    // Reset the drift timer. Only the JUMP test below is evidence that the
-    // encoder might be wrong; a reading discarded for being out of band or weak
-    // says nothing about the encoder at all. Letting the timer run across those
-    // is how a stale one authorized a re-anchor that put the fused height 3"
-    // above the floor and let the string unspool.
-    reject_since_ms = -1;
-    return;
-  }
+  if (raw >= cascade_lidar_max_in) return -1;  // out of the band, not a fault
 
-  // Signal strength. A weak return is the beam ranging on the intermediate
-  // stage rather than the lift, and unlike the jump gate below this does not
-  // depend on the height estimate being right -- so it still holds when the
-  // estimate is the thing that has gone wrong. Size -1 means the sensor is not
-  // reporting one, which only happens within a couple of inches of it; no false
-  // target has ever come back that way, so those readings are let through.
-  double size = cascade_height_sensor.objectRawSize();
-  if (cascade_lidar_min_size > 0 && size >= 0 && size < cascade_lidar_min_size) {
-    lidar_rejects = lidar_rejects + 1;
-    lidar_anchored = false;
-    scale_ref_set = false;
-    reject_since_ms = -1;  // not evidence about the encoder -- see above
-    return;
-  }
-  double rev = revolutions();
-
-  // Is this a reading of the lift, or of the other thing in the beam? The
-  // encoder decides: it is continuous, and the lift cannot move 3" between two
-  // ticks, so a reading that far from the dead-reckoned height is not the lift.
-  double fused = rev * cascade_in_per_rev + enc_offset_in;
-  double now = Brain.timer(msec);
-  bool stale_encoder = false;
-
-  if (fabs(raw - fused) > cascade_lidar_jump_in) {
-    lidar_rejects = lidar_rejects + 1;
-
-    // A run of rejects only counts if the readings agree with each other. The
-    // false target keeps getting interrupted by the real one, so its runs keep
-    // breaking; a genuinely drifted encoder produces an unbroken run.
-    if (reject_since_ms < 0 || fabs(raw - last_reject_in) > cascade_lidar_stable_in) {
-      reject_since_ms = now;
-    }
-    last_reject_in = raw;
-
-    if (now - reject_since_ms < cascade_lidar_resync_msec) {
-      lidar_anchored = false;
-      scale_ref_set = false;  // a rejected sample breaks the measurement window
-      return;
-    }
-    // Long enough, and steady enough, that the encoder is the one to distrust.
-    stale_encoder = true;
-  } else {
-    reject_since_ms = -1;
-  }
-
-  lidar_anchored = true;
-
-  double want = raw - rev * cascade_in_per_rev;
-  double diff = want - enc_offset_in;
-
-  if (stale_encoder) {
-    // Re-anchoring after a drift. Snap regardless of what is running: the
-    // height is already wrong by more than cascade_lidar_jump_in, so ramping it in at
-    // 2 in/s would leave the loop chasing a bad number for seconds.
-    enc_offset_in = want;
-    reject_since_ms = -1;
-    return;
-  }
-
-  if (!pid_active || fabs(diff) <= cascade_sync_snap_in) {
-    enc_offset_in = want;
-  } else {
-    double step = cascade_sync_rate_in_s * 0.010;  // one tick's worth of correction
-    enc_offset_in = enc_offset_in + (diff > 0 ? step : -step);
-  }
-
-  // Live cascade_in_per_rev measurement, in lidar inches: how far the lidar saw
-  // the lift travel, divided by how many revolutions the motors turned over the
-  // same stretch. Independent of the current constant, so it stays honest even
-  // when the constant is wrong -- which is the whole point of it.
-  if (!scale_ref_set) {
-    scale_ref_rev = rev;
-    scale_ref_in = raw;
-    scale_ref_set = true;
-  } else if (fabs(raw - scale_ref_in) >= cascade_scale_window_in) {
-    double drev = rev - scale_ref_rev;
-    if (fabs(drev) > cascade_scale_min_rev) measured_in_per_rev = (raw - scale_ref_in) / drev;
-    scale_ref_rev = rev;
-    scale_ref_in = raw;
-  }
-}
-
-double measuredInPerRev() { return measured_in_per_rev; }
-double encoderOffset() { return enc_offset_in; }
-int lidarDropouts() { return lidar_dropouts; }
-int lidarRejects() { return lidar_rejects; }
-
-// (An earlier LIDAR-only implementation of this lived here. It is kept, with
-// the rest of the pre-encoder design, in the ARCHIVE section at the bottom of
-// this file.)
-
-// ============================================================================
-// The bottom limit and the one path to the motors
-//
-// Nothing outside this section may spin left_cascade / right_cascade. Every
-// claimant -- the PID worker, dropToPin(), manualControl() -- commands the lift
-// through driveLift(), which refuses to drive down at the bottom. Without that
-// refusal the string pays out its slack and re-wraps the other way on the
-// spool, the lift climbs back up, and the encoder zero is wrong for good.
-// ============================================================================
-
-/*
- * updateLimit
- * Read the bottom switch. Called from driveLift() before anything decides what
- * to do with the motors, so a press takes effect on the same tick.
- *
- * Asymmetric on purpose. The PRESS is believed instantly -- stopping the moment
- * the lift touches down is the entire point -- while a RELEASE has to hold for
- * cascade_limit_release_msec, because a mechanical switch bounces on impact and a bounce
- * read as "released" would let a down command through while the lift is already
- * on the floor.
- *
- * A fresh press also re-establishes the encoder floor. This is the only thing
- * that ever corrects it, and it is why the drift that used to accumulate --
- * five revolutions in one cycle, ending with the lift stopping 8.8" high -- now
- * cannot: every landing puts the reference back where the ground actually is.
- */
-static void updateLimit() {
-  static double released_since_ms = -1;
-
-  if (cascade_bottom.pressing()) {
-    released_since_ms = -1;
-    if (!bottom_pressed) {
-      // Fresh close. Whether this is the first landing or the switch being
-      // re-found at the end of a reseat, THIS is where the floor is -- the
-      // actuation point, which is the same place every time.
-      rev_floor = revolutions();
-      press_since_ms = Brain.timer(msec);
-      reseat_since_ms = -1;  // the reseat, if there was one, succeeded
-    }
-    bottom_pressed = true;
-    return;
-  }
-
-  double now = Brain.timer(msec);
-  if (released_since_ms < 0) released_since_ms = now;
-  if (now - released_since_ms >= cascade_limit_release_msec) {
-    bottom_pressed = false;
-    press_since_ms = -1;
-  }
-}
-
-/*
- * bottomSettled
- * True once the lift has been sitting on the switch long enough to believe it is
- * staying there. This is what ends a descent, NOT the first close: the overshoot
- * happens in the moments right after the switch trips, so a move that finished
- * on the rising edge would hand back the motors and let the lift coast off it
- * with nothing left watching.
- */
-static bool bottomSettled() {
-  return bottom_pressed && press_since_ms >= 0 &&
-         Brain.timer(msec) - press_since_ms >= cascade_land_settle_msec;
-}
-
-/*
- * lidarHeight
- * The sensor's own reading in inches, or -1 when it is not one we can use.
- * THE RAW READING -- no encoder, no offset, nothing that can drift.
- *
- * Only used by the pre-switch bottom below. Near the floor the lidar is at its
- * best: it reads 0.04 with the lift on the ground and tracks smoothly up, so it
- * is a direct height above the floor needing no reference. Deliberately ignores
- * cascade_lidar_min_in, which exists to keep saturated near-floor readings from
- * anchoring the encoder -- here those readings are exactly the evidence wanted.
- */
-static double lidarHeight() {
-  if (!sensorValid()) return -1;
-  double raw = cascade_height_sensor.objectDistance(distanceUnits::in);
-  if (raw >= cascade_lidar_max_in) return -1;  // up where it sees the stage
   double size = cascade_height_sensor.objectRawSize();
   if (cascade_lidar_min_size > 0 && size >= 0 && size < cascade_lidar_min_size) {
     return -1;
@@ -509,87 +193,82 @@ static double lidarHeight() {
 }
 
 /*
- * atBottom
- * The limit switch, and backstops for the case where it does not answer.
+ * sampleHeight
+ * Take one reading and latch it.
  *
- *   bottom_pressed   the switch. This is the bottom.
- *   landed           the switch closed and an overshoot has since re-opened it.
- *                    Still the bottom -- more so, in fact, since the lift is now
- *                    somewhere BELOW the switch.
- *   revolutions()    a stuck-open switch, caught well below the known floor
- *
- * Until cascade_limit_installed is set, the sensor-based bottom underneath is
- * what actually runs -- an unwired switch reads "not pressed" forever, and the
- * backstop alone would let an inch of string pay out on every descent.
- *
- * The only latch is `landed`, and driveLift() drops it on any up command, so
- * nothing can get stuck on.
+ * Called every tick from the worker -- whether or not a move is running, so the
+ * screen stays live with the lift parked -- and from driveLift(), so the reading
+ * a move acts on was taken on the tick it acts. Both writers write the same
+ * freshly-read value, so racing on it is harmless.
  */
-bool atBottom() {
-  if (bottom_pressed) return true;
-  if (landed) return true;
-  if (revolutions() <= rev_floor - cascade_bottom_backstop_rev) return true;
-
-  if (cascade_limit_installed) return false;  // the switch is the whole answer
-
-  // ----- Pre-switch bottom. Delete this once the switch is on the robot. -----
-  //
-  // The lidar decides when it can see the lift, because the fused height has
-  // read 0.43" with the lift 4.96" up and stopped a descent four inches short.
-  double lh = lidarHeight();
-  if (lh >= 0) return lh <= cascade_bottom_stop_lidar_in;
-  return height() <= cascade_bottom_stop_in;  // blind: nothing better to go on
+static void sampleHeight() {
+  double raw = readLidar();
+  if (raw >= 0) {
+    height_in = raw;
+    sensor_ok = true;
+  } else {
+    sensor_ok = false;  // out of the band: height_in holds, nobody may use it
+  }
 }
+
+double height() { return height_in; }
+bool sensorValid() { return sensor_ok; }
+
+double lidarInches() { return readLidar(); }  // -1 = out of range
+
+// ============================================================================
+// The bottom, and the one path to the motors
+//
+// Nothing outside this section may spin left_cascade / right_cascade. Every
+// claimant -- the move worker, dropToPin(), manualControl() -- commands the lift
+// through driveLift(), which refuses to drive down at the bottom.
+// ============================================================================
+
+/*
+ * atBottom
+ * The lift is on the floor. THE ONE THING THE SENSOR IS FOR.
+ *
+ * The lidar is at its best exactly here -- 0.04" with the lift on the ground,
+ * tracking smoothly up from there -- so cascade_bottom_stop_in is very nearly a
+ * plain height above the floor rather than a threshold that needs interpreting.
+ *
+ * There is no latch and nothing to reset: it is a live reading, so driving up
+ * clears it by itself, and it goes false the moment the lift leaves the band.
+ * That is correct -- "not near the floor" is exactly what the sensor is saying
+ * when it stops reporting.
+ *
+ * OUT OF THE BAND IS NOT THE BOTTOM. The lift is blind for most of its travel by
+ * design, and answering "yes" there would refuse every down command the moment
+ * the lift got more than three inches up.
+ */
+bool atBottom() { return sensor_ok && height_in <= cascade_bottom_stop_in; }
 
 /*
  * driveLift
  * The sole path to the cascade motors. Positive volts raise the lift, negative
  * lower it -- the caller does not need to know that up is spin(reverse).
+ *
+ * ONE refusal, and only on the way DOWN: the lift is on the floor. Nothing
+ * refuses an up command at any height, because nothing up there knows anything.
+ *
+ * This is not the catastrophe it used to guard. The string on the winch could
+ * once pay out its slack at the floor and re-wrap the other way around the
+ * spool, hauling the lift back up; the anti-backdrive string prevents that now.
+ * What the refusal buys is a lift that stops when it lands instead of grinding
+ * into the floor for the rest of a timed move -- which, with every descent now
+ * being a duration rather than a target, is the difference between a descent
+ * that is deliberately over-long and one that stalls the motors.
+ *
+ * If the sensor dies outright, atBottom() simply never fires and a descent runs
+ * for its full time. Raw mode (cascade_raw_mode) is the deliberate override.
  */
 static void driveLift(double volts) {
-  updateLimit();   // first: a press has to take effect on this tick
-  syncFromLidar();  // re-anchor the encoder while the motors are moving
-
-  // ----- The landing latch -----
-  if (bottom_pressed) landed = true;
-
-  // Any up command ends the landing. So does the lift sitting well above where
-  // the switch fired: that is somebody lifting it by hand, or the string having
-  // re-wrapped -- not an overshoot -- and creeping further up would be the exact
-  // wrong response.
-  if (volts > 0 || (landed && revolutions() > rev_floor + cascade_reseat_max_rise_rev)) {
-    landed = false;
-    reseat_since_ms = -1;
-  }
-
-  // ----- Re-seating -----
-  //
-  // The switch closed on the way down and has since opened again: the lift
-  // carried past the actuation point while the motors were being cut. Creep back
-  // UP until it closes. Note this deliberately runs in response to a DOWN
-  // command -- the driver holding L1, or a floor move still in its settle
-  // window -- because "go to the bottom" is the intent, and the bottom is where
-  // the switch is, not below it.
-  if (volts < 0 && landed && !bottom_pressed) {
-    double now = Brain.timer(msec);
-    if (reseat_since_ms < 0) reseat_since_ms = now;
-    if (now - reseat_since_ms <= cascade_reseat_timeout_msec) {
-      reseat_active = true;
-      left_cascade.spin(reverse, cascade_reseat_volts, volt);
-      right_cascade.spin(reverse, cascade_reseat_volts, volt);
-      return;
-    }
-    // Timed out -- the switch never came back. Fall through and hold rather
-    // than climb any further. reseat_since_ms stays set, so this does not
-    // restart on the next tick; only a fresh close or an up command clears it.
-  }
-  reseat_active = false;
+  sampleHeight();  // the reading everything below acts on has to be this tick's
 
   if (volts < 0 && atBottom()) {
-    // At the stop: swallow the down command. stop(hold) every tick is
-    // idempotent, so a driver leaning on L1 does not strobe the motors, and
-    // holding keeps the string taut instead of letting the lift settle and pay
-    // out slack.
+    // Swallow the down command. stop(hold) every tick is idempotent, so a
+    // driver leaning on L1 does not strobe the motors, and holding keeps the
+    // string taut rather than letting the lift settle onto it.
     left_cascade.stop(hold);
     right_cascade.stop(hold);
     return;
@@ -600,27 +279,93 @@ static void driveLift(double volts) {
   right_cascade.spin(reverse, volts, volt);
 }
 
-// (An earlier LIDAR-only implementation of this lived here. It is kept, with
-// the rest of the pre-encoder design, in the ARCHIVE section at the bottom of
-// this file.)
+/*
+ * driveLiftRaw
+ * The escape hatch, used only while cascade_raw_mode is set. Volts to the
+ * motors, nothing in between. Same sign convention as driveLift(): positive
+ * raises.
+ *
+ * Both of driveLift()'s refusals are gone here. That is the whole point: this
+ * is the path that still moves the lift when the sensor those refusals read has
+ * failed, and a gate reading a failed sensor is a lift that will not move. See
+ * cascade_raw_mode in config/tuning.cpp for what it costs.
+ *
+ * sampleHeight() still runs, because it cannot stop the motors -- it only keeps
+ * the height estimate alive, so the debug screen stays honest while raw mode is
+ * on and an auton afterwards starts from a height that tracked the lift.
+ */
+static void driveLiftRaw(double volts) {
+  sampleHeight();
+  left_cascade.spin(reverse, volts, volt);
+  right_cascade.spin(reverse, volts, volt);
+}
 
 // ============================================================================
 // Commanding a move
 // ============================================================================
 
-void moveTo(double heightIn, double timeLimitMsec, double maxVolts) {
+/*
+ * resolveVolts
+ * A move's speed is in VOLTS. -1 (the default on every move call) means
+ * "whatever cascade_move_volts says", which is 12, i.e. full speed -- the same
+ * sentinel dropToPin() uses for its height. Clamped to 12 so a caller cannot ask
+ * for volts the battery does not have.
+ */
+static double resolveVolts(double speedVolts) {
+  double v = (speedVolts < 0) ? cascade_move_volts : speedVolts;
+  return (v > 12) ? 12 : v;
+}
+
+void moveTo(double heightIn, double timeLimitMsec, double speedVolts) {
   if (heightIn < 0) heightIn = 0;
   if (heightIn > cascade_max_height_in) heightIn = cascade_max_height_in;
   target_in = heightIn;
   timeout_ms = timeLimitMsec;
-  max_volts = fabs(maxVolts);
+  move_volts = resolveVolts(speedVolts);
+  timed_move = false;
   cancelled = false;
   pid_active = true;  // set before the gen bump so callers can poll right away
   cmd_gen = cmd_gen + 1;
 }
 
-void moveBy(double deltaIn, double timeLimitMsec, double maxVolts) {
-  moveTo(height() + deltaIn, timeLimitMsec, maxVolts);
+void moveBy(double deltaIn, double timeLimitMsec, double speedVolts) {
+  moveTo(height() + deltaIn, timeLimitMsec, speedVolts);
+}
+
+/*
+ * moveFor
+ * Drive for a time instead of to a height. Positive raises, negative lowers,
+ * and the magnitude is how long in milliseconds. Speed is in VOLTS and
+ * defaults to full (12). moveFor(0) is a no-op that still supersedes whatever
+ * was running.
+ *
+ * THIS IS THE HONEST MOVE ON THIS ROBOT. The lidar can only see the lift for
+ * the first few inches of travel, so above that there is no height to aim at --
+ * a height move up there just drives at full volts until its timeout, which is
+ * this with the units hidden. Saying it out loud means the number in the auton
+ * is the number that decides what happens.
+ *
+ * WHAT IT COSTS: a duration is not a position. The same 2500 ms buys less travel
+ * on a sagging battery than a fresh one, less with a goal in the claw than
+ * without, and more going down than up. The two ENDS are still repeatable --
+ * over-run a descent and the lift just sits on the floor, over-run a raise and
+ * it sits against the hard stop -- so "all the way down" and "all the way up"
+ * hold up across a match, while a mid-travel stop is the part that drifts.
+ * Prefer to end a cycle at an end, and re-time the mid-travel ones if the lift
+ * starts landing in the wrong place late in a match.
+ *
+ * A descent still stops early on atBottom(), so the down times are deliberately
+ * generous: there is nothing to gain from timing them exactly.
+ */
+void moveFor(double msec, double speedVolts) {
+  drive_dir = (msec >= 0) ? 1 : -1;
+  timeout_ms = fabs(msec);
+  target_in = TIMED_TARGET;
+  move_volts = resolveVolts(speedVolts);
+  timed_move = true;
+  cancelled = false;
+  pid_active = true;
+  cmd_gen = cmd_gen + 1;
 }
 
 void cancelMove() {
@@ -635,14 +380,33 @@ double targetHeight() { return target_in; }
 double lastOutput() { return last_output; }
 
 // ============================================================================
-// The PID worker
+// The move worker
 // ============================================================================
 
 /*
  * pidTask
- * One persistent thread. Sleeps until a command generation it has not run yet
- * appears, then runs a fresh PID loop to that target and ends with stop(hold)
- * so the lift holds its height.
+ * One persistent thread. Samples the height every tick, and when a command
+ * generation it has not run yet appears, runs that move to its target and ends
+ * with stop(hold) so the lift holds its height.
+ *
+ * THREE KINDS OF MOVE, picked per command:
+ *
+ *   timed       moveFor(). Drive one direction at move_volts until the time is
+ *               up. No height in the loop at all -- the only thing that can end
+ *               it early is landing on the floor. THIS IS THE ONE AUTONS SHOULD
+ *               USE above the sensor's few inches of range.
+ *   bang-bang   moveTo(), the default. Drive at move_volts toward the target
+ *               until the height is inside cascade_move_tolerance_in or the
+ *               error changes sign. Only means anything inside the band.
+ *   PID         moveTo() while cascade_pid_moves is set. The original
+ *               closed-loop move, unchanged. Same caveat, more machinery.
+ *
+ * All three stop a descent on atBottom(), which is the whole of what the sensor
+ * is for.
+ *
+ * The name stayed pidTask because the ownership protocol around it did:
+ * isPidActive() / cancelMove() / pid_active mean the same thing whichever of
+ * the two is running, and every caller and screen already speaks it.
  *
  * It gives up the motors silently -- no final command -- if cmd_gen changes or
  * cancelled goes true, because in both of those cases somebody else is about
@@ -655,8 +419,15 @@ static void pidTask() {
       int my_gen = cmd_gen;
       run_gen = my_gen;
 
+      // Latched for the whole move, so neither the flag nor a newer command's
+      // kind can change the control law under a running loop.
+      bool use_pid = cascade_pid_moves;
+      bool timed = timed_move;
+      double dir = drive_dir;
+
       // Fresh PID per move: PID::arrived latches true once reached and
-      // setTarget never clears it.
+      // setTarget never clears it. Built either way -- it costs one stack
+      // object -- so the two paths below stay readable.
       PID pid = PID(cascade_kp, cascade_ki, cascade_kd);
       pid.setTarget(target_in);
       // The voltage needed to hold the lift grows with extension (~2.7 V low,
@@ -668,11 +439,13 @@ static void pidTask() {
       pid.setSmallBigErrorDuration(cascade_small_settle_msec, cascade_big_settle_msec);
       pid.setSettleRate(cascade_settle_rate_in_s);
 
-      // A move to the floor is not a PID move at all: full volts down until the
-      // limit switch says stop. The same thing the driver's L1 does, so an auton "go
-      // home" and a manual one are the same motion. There is nothing for a
-      // controller to do -- the target is not a height, it is a physical switch.
-      bool floor_move = (target_in <= cascade_floor_target_in);
+      // Which way a HEIGHT move has to go, fixed at the start. A bang-bang move
+      // ends when the error changes sign as well as when it lands in the band:
+      // at 12 V the lift covers ~0.16" per tick, so a band tight enough to be
+      // worth having can be stepped straight over between two samples, and
+      // without this the move would drive on past the target until it timed
+      // out. Meaningless for a timed move, which has no target.
+      double start_err = timed ? 0 : target_in - height();
 
       double start_time = Brain.timer(msec);
       while (Brain.timer(msec) - start_time <= timeout_ms &&
@@ -680,41 +453,51 @@ static void pidTask() {
         double h = height();
         double out;
 
-        if (floor_move) {
-          // Arrival is the settle test below, not pid.targetArrived(). Keep
-          // commanding down the whole time: driveLift() turns that into a hold
-          // once the switch is closed, and into a creep back up if an overshoot
-          // opened it again.
-          out = -max_volts;
-        } else {
+        if (timed) {
+          // ----- Timed -----
+          //
+          // Full speed in one direction until the loop's own time limit ends
+          // it. The elapsed-time test at the top of this loop IS the move: for
+          // a timed move that is the intent rather than a failure to arrive.
+          out = dir * move_volts;
+
+        } else if (use_pid) {
           if (pid.targetArrived()) break;
           out = pid.update(h);
           // Gravity feedforward (0 unless tuned in). Not while sitting on the
           // bottom stop -- there is no load to hold, and pushing up would only
           // lift off it.
           if (!atBottom()) out += cascade_kf;
-          if (out > max_volts) out = max_volts;
-          if (out < -max_volts) out = -max_volts;
+          if (out > move_volts) out = move_volts;
+          if (out < -move_volts) out = -move_volts;
+
+        } else {
+          // ----- Bang-bang -----
+          //
+          // Full speed at the target, and stop when we are there. There is no
+          // approach and no hold voltage: arriving hands the lift to
+          // stop(hold), which is what carries it afterwards, the same thing
+          // that ended every PID move.
+          double err = target_in - h;
+          if (fabs(err) <= cascade_move_tolerance_in) break;  // there
+          if (err * start_err < 0) break;                     // stepped past it
+          out = (err > 0) ? move_volts : -move_volts;
         }
         last_output = out;
 
         driveLift(out);
 
-        if (floor_move) {
-          // Finished only once the lift has held the switch for cascade_land_settle_msec.
-          // Ending on the first close instead would hand the motors back during
-          // exactly the window the overshoot happens in, and nothing would be
-          // left to notice the switch re-opening.
-          if (bottomSettled()) break;
-          // Stopped by something other than the switch -- the backstop, or the
-          // pre-switch sensor bottom while cascade_limit_installed is false.
-          // There is no switch close to settle, so waiting for one just burns
-          // the timeout at full volts.
-          if (!landed && atBottom()) break;
+        if (timed) {
+          // Landed. driveLift() has already cut the down command; ending here
+          // as well is what lets every descent be given a deliberately generous
+          // duration without stalling against the floor for the remainder.
+          if (dir < 0 && atBottom()) break;
 
         } else if (atBottom() && target_in <= h + cascade_bottom_arrive_in) {
-          // Bottomed out with nowhere lower to go: the move is finished.
-          // Without this the PID would push against the stop until the timeout.
+          // On the floor with nowhere lower to go: the move is finished. This
+          // is what ends a moveTo(0) -- driveLift() has already cut the down
+          // command, and without this the move would sit there pushing at the
+          // stop until its timeout.
           break;
         }
 
@@ -722,7 +505,8 @@ static void pidTask() {
       }
 
       if (cmd_gen == my_gen && !cancelled) {
-        // Arrived or timed out (not cancelled/superseded): hold height.
+        // Arrived, landed, or ran out of time (not cancelled/superseded): hold
+        // height. For a timed move running out of time is the normal ending.
         left_cascade.stop(hold);
         right_cascade.stop(hold);
         pid_active = false;
@@ -731,6 +515,11 @@ static void pidTask() {
     } else if (cmd_gen != run_gen) {
       run_gen = cmd_gen;  // command was cancelled before pickup
     }
+
+    // Idle tick. The height is sampled here too, not only inside driveLift(),
+    // so height(), the debug screen and the logs stay live with the lift parked
+    // and nothing commanding the motors.
+    sampleHeight();
     wait(motion_tick_msec, msec);
   }
 }
@@ -749,20 +538,21 @@ void start() {
  * dropToPin
  * Lower the claw onto the pin. Blocking.
  *
- * This is now an ordinary height move: the encoder knows exactly where the pin
- * height is, so there is nothing to detect. It used to drive down at a fixed
- * voltage and watch for the lidar height to stop changing, which is the one
- * thing the encoders genuinely cannot do -- when the claw lands, the lift stops
- * but the motors keep turning, paying string off the spool.
+ * An ordinary height move: the lidar knows exactly where the pin height is, so
+ * there is nothing to detect. It used to drive down at a fixed voltage and
+ * watch for the height to stop changing, which was the right idea for a sensor
+ * that measures the LIFT -- when the claw lands the lift stops but the motors
+ * keep turning, paying string off the spool. A measured height makes the
+ * detection unnecessary rather than impossible.
  *
  * Follows the same ownership protocol as everything else: it returns early,
  * without a final motor command, if a manual input cancels the move or a newer
  * moveTo supersedes it.
  */
-void dropToPin(double heightIn, double timeLimitMsec, double maxVolts) {
+void dropToPin(double heightIn, double timeLimitMsec, double speedVolts) {
   if (heightIn < 0) heightIn = cascade_pin_height_in;
 
-  moveTo(heightIn, timeLimitMsec, maxVolts);
+  moveTo(heightIn, timeLimitMsec, speedVolts);
   int my_gen = cmd_gen;
 
   // The worker enforces timeLimitMsec itself; the wall-clock ceiling here is a
@@ -774,46 +564,86 @@ void dropToPin(double heightIn, double timeLimitMsec, double maxVolts) {
   }
 }
 
-// (An earlier LIDAR-only implementation of this lived here. It is kept, with
-// the rest of the pre-encoder design, in the ARCHIVE section at the bottom of
-// this file.)
+// ============================================================================
+// Driver control
+// ============================================================================
+
+// What the driver's bumpers command. FULL POWER, ALWAYS, and deliberately not a
+// tunable: going up the motors fight gravity the whole way, and going down they
+// are chasing the floor, so there is nothing to ramp toward and nothing a
+// smaller number buys. The per-move speed on moveTo() is for auton moves and
+// never reaches here -- pressing a bumper cancels whatever move was running, at
+// whatever speed, and takes the motors at 12 V.
+static const double MANUAL_VOLTS = 12;
+
 /*
  * manualControl
  * THREAD. Runs the lift off the L1/L2 bumpers.
  *   L2 = cascade up at a fixed 12 V, all the way to the top. There is no
  *        software ceiling on a manual raise and there should not be one --
  *        driveLift() only ever refuses to go DOWN.
- *   L1 = cascade down at a fixed 12 V until the bottom limit switch closes.
+ *   L1 = cascade down at a fixed 12 V until the lidar says the lift is on the
+ *        floor, which is the same thing an auton moveTo(0) does.
  *
- * Both directions are open loop, and neither is a controller. Up, the motors
- * are fighting gravity the whole way and the lift only moves as fast as they
- * pull it. Down, the target is not a height -- it is a physical switch -- so
- * there is nothing to close a loop around. driveLift() cuts the down command
- * the tick the limit switch reads pressed, which is the same thing an auton
- * moveTo(0) does.
+ * Both directions are open loop, and neither is a controller: up the motors are
+ * fighting gravity the whole way and the lift only moves as fast as they pull
+ * it, and down there is nothing to close a loop around when the intent is
+ * simply "all the way".
  *
- * Manual input beats an active PID move: pressing either bumper cancels it, so
- * the driver can always override an auton-commanded height.
+ * Manual input beats an active move: pressing either bumper cancels it, so the
+ * driver can always override an auton-commanded height.
  *
- * L1 goes dead once the lift is on the limit switch -- holding it there would
- * otherwise pay out slack, re-wrap the string, and drive the lift back up.
+ * L1 goes dead once the lift is at the bottom -- see driveLift().
  *
- * The idle branch only stops the motors when no PID move owns them. Without
- * that guard this 10 ms stop() would strobe against the PID output and the
- * lift would stutter instead of holding.
+ * The idle branch only stops the motors when no move owns them. Without that
+ * guard this 10 ms stop() would strobe against the move's output and the lift
+ * would stutter instead of holding.
+ *
+ * RAW MODE. With cascade_raw_mode set in config/tuning.cpp, none of the above
+ * applies: both bumpers go straight to driveLiftRaw() and there is no bottom
+ * stop, no sensor check and no controller. It is a match-day escape hatch for a
+ * failed sensor, set before the match and left set -- there is no button for
+ * it. Read the block on the flag in tuning.cpp before turning it on.
  */
 void manualControl() {
   while (true) {
+    if (cascade_raw_mode) {
+      // ===== Raw mode =====
+      //
+      // Bumper to motor, and nothing else. Cancelling every tick rather than
+      // once on entry is what makes "no controller" true for the whole match:
+      // it costs nothing while idle (cancelMove() is guarded), and it means an
+      // auton move still running when driver control starts, or anything that
+      // commands a height later, hands the motors back on the next tick
+      // instead of fighting the driver for them.
+      if (pid_active) cancelMove();
+
+      if (controller_1.ButtonL2.pressing()) {
+        driveLiftRaw(MANUAL_VOLTS);
+      } else if (controller_1.ButtonL1.pressing()) {
+        // Down at full volts with nothing watching for the floor. The driver is
+        // the bottom stop here.
+        driveLiftRaw(-MANUAL_VOLTS);
+      } else {
+        // No move can own the motors in this mode, so the idle branch does not
+        // need the guard the normal one below has.
+        left_cascade.stop();
+        right_cascade.stop();
+      }
+      wait(motion_tick_msec, msec);
+      continue;
+    }
+
     if (controller_1.ButtonL2.pressing()) {
       if (pid_active) cancelMove();
-      driveLift(cascade_manual_volts);  // up, all the way to the top
+      driveLift(MANUAL_VOLTS);  // up, all the way to the top
 
     } else if (controller_1.ButtonL1.pressing()) {
       if (pid_active) cancelMove();
       // Down at full volts. driveLift() swallows it once atBottom(), and holds
       // rather than coasting, so a driver leaning on L1 at the floor does
       // nothing at all.
-      driveLift(-cascade_manual_volts);
+      driveLift(-MANUAL_VOLTS);
 
     } else if (!pid_active) {
       left_cascade.stop();
@@ -824,281 +654,3 @@ void manualControl() {
 }
 
 }  // namespace cascade
-
-// ============================================================================
-// ============================================================================
-//  ARCHIVE -- the pre-encoder, LIDAR-only design
-// ============================================================================
-// ============================================================================
-//
-// HISTORY, NOT CURRENT DESIGN. Everything below is commented out and none of it
-// runs. It is the implementation from when the lidar was the only height
-// source, kept because it records what each piece was for and why it was
-// replaced -- every one of these existed to guess what the lift was doing while
-// the sensor could not see it, and the encoders removed the need.
-//
-// Nothing here should be uncommented as-is; the fusion in syncFromLidar() and
-// the physical bottom switch replaced all of it. Read it to understand why the
-// current design is shaped the way it is, not to restore it.
-//
-// It was collected here from four places in the file so the live code reads in
-// one pass. Each of those places carries a one-line pointer back to this
-// section.
-//
-// ============================================================================
-
-// ----- Limits and thresholds -----
-
-// ============================================================================
-// LIDAR (disabled) -- limits
-//
-// HISTORY, not current design. These are from when the lidar was the only
-// height source, and every one of them exists to guess what the lift was doing
-// while the sensor could not see it. The encoders removed the need: the bottom
-// limit is now one comparison against cascade_bottom_stop_in, and a dropout anywhere
-// just falls through to dead reckoning.
-//
-// Note the "~3 inch bottom blind zone" these assume was never measured on this
-// robot -- a logged run showed the sensor tracking smoothly from 0.04" up. See
-// cascade_lidar_min_in.
-// ============================================================================
-
-// // Below this height, an invalid reading means the claw is sitting on top of
-// // the lidar (closer than its minimum range), i.e. the cascade is at 0 -- not
-// // that the sensor lost its target.
-// static const double BOTTOM_BLIND_IN = 3;
-//
-// // How long the sensor may stay lost, up high, before a PID move gives up
-// // rather than drive blind on a stale reading.
-// static const double SENSOR_LOST_LIMIT_MS = 1000;
-//
-// // How long the lidar may stay blind DURING A DESCENT before we call it the
-// // bottom. Its only blind spot on the way down is the bottom itself, so a
-// // sustained dropout while descending means we are on the floor. The main
-// // tunable: too high and the lift over-travels before stopping, too low and
-// // one dropped sample latches early.
-// static const double BOTTOM_CONFIRM_MS = 150;
-//
-// // A valid reading above this clears the latch -- comfortably above the ~3"
-// // blind zone, so a marginal reading at the floor cannot unlatch us.
-// static const double BOTTOM_CLEAR_IN = 4;
-//
-// // If the height climbs this much above the lowest point of a descent that
-// // has already reached the bottom region, the string is re-spooling. A
-// // backstop for the case the blind-time test above somehow misses.
-// static const double REWIND_RISE_IN = 0.75;
-//
-// // Only calibrate the encoder off lidar readings above this height: marginal
-// // readings from inside the blind zone must not be allowed to set the zero.
-// static const double ENC_CAL_MIN_IN = 4;
-//
-// // How much lidar-visible travel one live in/rev measurement needs. Long
-// // enough that sensor noise and one-tick timing skew don't dominate.
-// static const double ENC_SCALE_MOVE_IN = 3;
-//
-// // ----- Manual descent handoff -----
-// // Where the ramp handed off to an open-loop crawl. Closed-loop control could
-// // not survive the last few inches: below BOTTOM_BLIND_IN height() reported 0
-// // and the PID -- seeing no error, plus cascade_kf -- pushed the lift back UP
-// // off the floor, at which point a real reading returned and it dived again.
-// // That oscillation was the bounce. On encoders there is no blind zone to
-// // hand off to, so the ramp simply runs to 0.
-// static const double MANUAL_CRAWL_FROM_IN = 4;
-// static const double MANUAL_CRAWL_VOLTS = 4;
-//
-// // A nudge down after a floor move settled inside the PID's tolerance without
-// // the bottom latch firing, so "home" always ended latched. Deliberately gone:
-// // the bottom is now derived from the encoder rather than latched, and pushing
-// // into the floor to prove we are there is exactly what unspools the string.
-// static const double FLOOR_SETTLE_MS = 300;
-// static const double FLOOR_SETTLE_VOLTS = 2;
-
-// ----- The sensor-only height -----
-
-// ============================================================================
-// LIDAR (disabled) -- the sensor-only height
-//
-// The old height(), from before the encoder carried the signal: the raw lidar
-// reading, with the bottom blind zone faked to 0 and dropouts up high frozen on
-// the last good sample. Superseded -- a dropout now falls through to the
-// encoder, which is a real measurement rather than a stale one -- and kept only
-// to show what the sensor does on its own.
-// ============================================================================
-
-//
-// double height() {
-//   static double last_valid_in = 0;
-//   if (sensorValid()) {
-//     last_valid_in = cascade_height_sensor.objectDistance(distanceUnits::in);
-//     return last_valid_in;
-//   }
-//   if (last_valid_in <= BOTTOM_BLIND_IN) {
-//     // No reading and we were last near the bottom: the claw is on top of the
-//     // lidar, so the cascade is at 0.
-//     last_valid_in = 0;
-//     return 0;
-//   }
-//   // No reading while up high: genuine dropout. Hold the last good value so
-//   // one bad sample can't corrupt the PID or a relative moveBy() call.
-//   return last_valid_in;
-// }
-//
-// The encoder/lidar helpers that used to sit here -- encoderHeight(),
-// calibrateEncoder(), controlHeight() -- are gone rather than commented,
-// because syncFromLidar() above is the same idea done properly: a two-sided
-// trust band instead of a floor, and a rate limit so a correction cannot kick
-// a move in progress.
-
-// ----- The bottom latch -----
-
-// ============================================================================
-// LIDAR (disabled) -- the bottom latch
-//
-// The bottom used to be a latched flag maintained inside driveLift(), because
-// deciding whether we were on the floor took three separate rules, all of them
-// reading a sensor that goes blind exactly there. Kept for reference; the
-// encoder replaces all of it with `height() <= cascade_bottom_stop_in`.
-// ============================================================================
-
-// static volatile bool at_bottom = false;
-//
-// // A gap this long without a down command ends the current descent. Every
-// // owner commands on a 10 ms tick, so an uninterrupted descent never trips
-// // this, while releasing L1 or finishing a move always does -- which is what
-// // gave a stale latch a chance to be re-evaluated against a fresh reading.
-// static const double DESCENT_GAP_MS = 50;
-//
-// // Descent bookkeeping, only ever touched from driveLift().
-// static double last_down_ms = -DESCENT_GAP_MS;  // last tick a down command came
-// static double blind_since_ms = -1;  // when the current dropout began, -1 = none
-// static double descent_min_in = 0;   // lowest height seen during this descent
-//
-// bool atBottom() { return at_bottom; }
-//
-// static void driveLift(double volts) {
-//   double now = Brain.timer(msec);
-//   calibrateEncoder();  // keep the encoder's zero fresh while the motors move
-//   bool valid = sensorValid();
-//   double h = height();
-//
-//   if (volts < 0) {
-//     bool new_descent = (now - last_down_ms > DESCENT_GAP_MS);
-//     last_down_ms = now;
-//
-//     if (new_descent) {
-//       // A fresh down command from a height we can actually see starts clean,
-//       // so a latch left over from the last trip to the floor cannot block a
-//       // legitimate move -- including after somebody lifts the cascade by hand.
-//       descent_min_in = h;
-//       blind_since_ms = valid ? -1 : now;
-//       if (valid && h > BOTTOM_CLEAR_IN) at_bottom = false;
-//     }
-//
-//     if (h < descent_min_in) descent_min_in = h;
-//     if (valid) {
-//       blind_since_ms = -1;
-//     } else if (blind_since_ms < 0) {
-//       blind_since_ms = now;
-//     }
-//
-//     // The encoder says we have run out of travel.
-//     if (enc_ready && encoderHeight() <= 0) {
-//       at_bottom = true;
-//     }
-//
-//     // Blind for a while on the way down: the claw is on top of the lidar, so
-//     // we are on the floor. It also catches the case height() cannot: a
-//     // dropout whose last good sample was above BOTTOM_BLIND_IN, which freezes
-//     // height() at a stale value the PID then chases through the floor.
-//     if (blind_since_ms >= 0 && now - blind_since_ms >= BOTTOM_CONFIRM_MS) {
-//       // The floor is here, whatever the encoder believed. Re-zero it so it
-//       // agrees, and so the disagreement does not survive the next descent.
-//       if (!at_bottom) {
-//         enc_offset_in = -motorInches();
-//         enc_ready = true;
-//       }
-//       at_bottom = true;
-//     }
-//     // Climbing while we command down: the string is already re-spooling.
-//     // Armed only once this descent has actually reached the bottom region, so
-//     // a noisy sample partway down cannot abort a normal descent.
-//     if (valid && descent_min_in <= BOTTOM_CLEAR_IN &&
-//         h - descent_min_in > REWIND_RISE_IN) {
-//       at_bottom = true;
-//     }
-//
-//     // Deliberately no clear-while-descending: once the floor is found,
-//     // holding the command down keeps the latch on. Only easing off or driving
-//     // up releases it.
-//   } else {
-//     blind_since_ms = -1;
-//     if (volts > 0) {
-//       at_bottom = false;  // driving up always releases the latch
-//     } else if (valid && h > BOTTOM_CLEAR_IN) {
-//       at_bottom = false;
-//     }
-//   }
-//
-//   if (at_bottom && volts < 0) {
-//     left_cascade.stop(hold);
-//     right_cascade.stop(hold);
-//     return;
-//   }
-//
-//   left_cascade.spin(reverse, volts, volt);
-//   right_cascade.spin(reverse, volts, volt);
-// }
-
-// ----- Drop to pin by stall detection -----
-
-// ============================================================================
-// LIDAR (disabled) -- drop to pin by stall detection
-//
-// The original: drive down at a fixed voltage until the height stops changing.
-// It needs a height signal that reports the LIFT, not the spool, which is
-// exactly what the encoders are not -- hence the rewrite above.
-// ============================================================================
-
-// void dropToPin(double timeLimitMsec, double dropVolts) {
-//   cancelMove();
-//   wait(20, msec);  // one worker tick, so it abandons before we take the motors
-//   int my_gen = cmd_gen;
-//   pid_active = true;  // keeps manualControl()'s idle-stop off the motors
-//
-//   double start_time = Brain.timer(msec);
-//   // Stall detection from the height sensor: the height is checked in
-//   // STALL_WINDOW_MS windows (long enough to average out sensor noise); if it
-//   // changed less than STALL_MOVE_IN over a window, the cascade has stopped
-//   // falling -- it's on the pin.
-//   const double STALL_WINDOW_MS = 100;
-//   const double STALL_MOVE_IN = 0.15;
-//   double window_height = height();
-//   double window_time = start_time;
-//
-//   while (Brain.timer(msec) - start_time <= timeLimitMsec) {
-//     if (cmd_gen != my_gen || !pid_active) {
-//       return;  // cancelled or superseded: the new owner has the motors
-//     }
-//     driveLift(-fabs(dropVolts));  // negative = down
-//
-//     // Missed the pin and reached the floor. driveLift() has already cut the
-//     // motors; stop waiting on a stall window that will never come.
-//     if (atBottom()) break;
-//
-//     double now = Brain.timer(msec);
-//     // 150 ms grace so the standstill at spin-up doesn't read as the pin
-//     if (now - start_time > 150 && now - window_time >= STALL_WINDOW_MS) {
-//       double h = height();
-//       if (fabs(h - window_height) < STALL_MOVE_IN) break;  // on the pin
-//       window_height = h;
-//       window_time = now;
-//     }
-//     wait(10, msec);
-//   }
-//
-//   left_cascade.stop(hold);
-//   right_cascade.stop(hold);
-//   pid_active = false;
-// }
-
-

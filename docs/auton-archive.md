@@ -95,8 +95,10 @@ the corner work; everything below was the continuation.
 
 ## skills1 -- the earlier programming-skills route
 
-Sat at the top of `skills1()`, above the route that is live now. A different
-opening entirely: it starts at `(-4, -60)` on the other side of the field.
+Sat at the top of `skills1()`, above the route that was live then. (`skills1()`
+itself has since been deleted; the current programming-skills routine is
+`skills()`.) A different opening entirely: it starts at `(-4, -60)` on the other
+side of the field.
 
 ```cpp
      setPos(-4, -60, 0);

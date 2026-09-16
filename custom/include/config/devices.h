@@ -103,26 +103,34 @@ extern distance back_sensor;
 // Cascade height sensor
 // ============================================================================
 
-// Upward-facing lidar that measures how high the cascade is. The reference for
-// every lift height on this robot -- but only inside a band, because it has a
-// blind spot at each end. The motor encoders cover the rest; see the fusion
-// notes in subsystems/cascade.h.
+// Upward-facing lidar, aimed at the SECOND moving stage of the telescoping
+// cascade (the mechanism is a stationary section plus three moving stages). THE
+// height on this robot: there is no encoder reference and no bottom limit switch
+// behind it, so every lift height, and the bottom itself, is this reading.
+//
+// WHAT IT ACTUALLY MEASURES is that one stage's travel, not the claw's height.
+// The two are proportional -- each stage of a continuously-rigged cascade moves
+// a fixed multiple of the one below -- and everything in the code is written in
+// the sensor's units, so nothing converts. That is also why "lidar inches" do
+// not agree with a tape held against the claw, and why they are their own scale.
 //
 // Reads ~0 in at the bottom and grows as the lift rises, so the raw reading IS
-// the height -- no inversion needed. Note it does not agree with a tape measure
-// (it called the same travel 40.7 in that the tape calls 36), so "lidar inches"
-// are their own scale and everything in the code is expressed in them.
+// the height -- no inversion needed.
 //
-// Three failure modes, which together define the trusted band:
-//   1. At the very bottom the claw sits closer than the sensor's minimum
-//      range, so the raw reading jumps to ~9999 mm. That looks like "very
-//      high", not "very low". -> cascade_lidar_min_in
-//   2. Near full extension the cascade bends under its own weight and the beam
-//      wanders off its target, which reports a plausible WRONG height rather
-//      than no height -- the dangerous one, because no validity check catches
-//      it. -> cascade_lidar_max_in
-//   3. Anywhere, the sensor can briefly lose its target and report ~9999 mm.
-//      -> sensorValid(), which falls the height back onto the encoders.
+// RANGE: it loses the lift after about three inches of travel, because of where
+// it ended up mounted. That is why it is a BOTTOM DETECTOR and not a height
+// signal -- above cascade_lidar_max_in it reports nothing, cascade::sensorValid()
+// goes false, and the lift is driven on times instead (cascade::moveFor). The
+// one question it answers, "is the lift on the floor", is the one worth
+// answering, and it is answered where the sensor is at its best.
+//
+// If the mount improves, raise cascade_lidar_max_in and more of the travel comes
+// back under measurement -- nothing else has to change.
+//
+// Above that range it simply reports nothing, cascade::sensorValid() goes false,
+// and the lift is driven on times instead. Nothing treats that silence as a
+// fault, because it is not one.
+//
 // Never read this sensor directly for control decisions -- call
 // cascade::height().
 extern distance cascade_height_sensor;
@@ -144,18 +152,17 @@ extern optical pin_color;
 extern distance post_flip_sensor;
 
 // ============================================================================
-// Bottom limit switch (3-wire port)
+// Bottom limit switch (removed)
 // ============================================================================
-
-// Closes when the cascade lands on it. This IS the bottom -- every down command
-// is refused the moment it reads pressed, and nothing else gets a vote. Read it
-// through cascade::atBottom() rather than directly.
 //
-// A stuck-CLOSED switch means the lift can never be lowered, which is loud and
-// obvious. A stuck-OPEN one means no bottom limit at all, which is not -- so
-// cascade.cpp keeps a raw-encoder backstop underneath it. If the lift starts
-// unspooling at the floor, suspect the switch before the code.
-extern limit cascade_bottom;  // E
+// cascade_bottom used to live here, on 3-wire port E: a switch the lift landed
+// on, which WAS the bottom -- every down command refused the moment it read
+// pressed. It was there because the string on the winch could pay out its slack
+// at the floor and re-wrap the other way around the spool, hauling the lift
+// back up, and that is not a failure worth trusting a reading to catch.
+//
+// The anti-backdrive string prevents the re-spooling, so the bottom is a height
+// again and the lidar reads it (cascade_bottom_stop_in). Port E is free.
 
 // ============================================================================
 // Pneumatics (3-wire ports)

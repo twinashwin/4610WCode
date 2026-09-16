@@ -58,8 +58,8 @@ const char* name(Routine id);
 
 // ===== The routines themselves =====
 
-// Right-side qualification match auton. Starts at (63, 6.5) facing 90.
-void qualRight();
+// Programming skills run. Starts at (-66, -4) facing 270.
+void skills();
 
 // Autonomous win point. Starts at (12, -60) facing 180.
 void awpAuto();
@@ -72,9 +72,6 @@ void bottomCup();
 
 // One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
 void oneEach();
-
-// Programming skills run.
-void skills1();
 
 // Odometry sanity check: prints the pose to the console every 3 seconds,
 // forever. Push the robot around by hand and watch the numbers track.

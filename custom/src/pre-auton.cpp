@@ -15,6 +15,7 @@
 #include "vex.h"
 #include "motor-control.h"
 #include "robot.h"
+#include "sdimage.h"
 #include "selector.h"
 #include "telemetry.h"
 #include "subsystems/colorsort.h"
@@ -28,16 +29,35 @@ void runPreAutonomous() {
   // Initializing Robot Configuration. DO NOT REMOVE!
   vexcodeInit();
 
+  // Put the team splash up before anything slow happens. The inertial
+  // calibration below is a couple of seconds of the robot sitting still doing
+  // nothing visible, which is exactly the window this fills -- and a screen
+  // that is obviously doing something is a screen nobody power-cycles halfway
+  // through a calibration.
+  //
+  // A one-shot drawImageFromFile straight from the card: it happens once, the
+  // selector paints over it the moment it starts, and nothing here is in a
+  // loop. No card or no LOGO.BMP just means the old blank screen.
+  if (sd_images && sdimage::splash("LOGO.BMP")) {
+    Brain.Screen.setPenColor(vex::white);
+    Brain.Screen.printAt(8, 232, false, "calibrating...");
+    Brain.Screen.render();
+  }
+
   // Optical LEDs on, pin-swap piston retracted, intake power reset.
   colorsort::init();
   claw::down();
 
-  // THE CASCADE MUST BE RESTING ON THE FLOOR RIGHT NOW. This is the only time
-  // the lift's zero is established -- its height comes from the motor encoders,
-  // which are relative, and nothing re-zeroes them afterwards. Power on with
-  // the lift up and every cascade height is wrong for the rest of the match,
-  // including the bottom stop that keeps the string from unspooling.
-  cascade::zeroHeight();
+  // (cascade::zeroHeight() was called here, and the lift HAD to be resting on
+  // the floor at power-on for it to mean anything: the height came from the
+  // motor encoders, which are relative, and nothing re-zeroed them afterwards.
+  // The lidar is absolute, so there is no zero to establish and no wrong way to
+  // power the robot on.)
+  //
+  // The worker is started instead, so the lift's height is sampled and live on
+  // the debug screen while the selector is up. It commands nothing until a move
+  // is, and calling it again from autonomous or driver control is a no-op.
+  cascade::start();
 
   // Solve the LTV follower's gain table now, while the robot is sitting still
   // and nothing is timing us. It is a Riccati solve per speed and takes a few
@@ -70,10 +90,9 @@ void runPreAutonomous() {
   // tracker calls resetChassis() at startup), so we deliberately do NOT reset
   // them again here -- doing so mid-flight would jolt the live odom pose.
 
-  // Put something on the brain screen. Exactly one of these does anything,
-  // depending on `debug` in config/tuning.cpp: telemetry when debugging, the
-  // alliance + routine selector at a competition. Both return immediately.
-  telemetry::startDebugScreen();
+  // Put the touchscreen UI on the brain: the auton selector, device health,
+  // system status, and the live debug telemetry, all as tabs. Returns
+  // immediately (it spawns a thread).
   selector::start();
 
   // Seed the color sorter. Returns the configured default until somebody taps

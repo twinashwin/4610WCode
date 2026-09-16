@@ -13,7 +13,7 @@ There are four loops:
 | ↳ point-move D | `point_distance_kd` | inches | volts | `moveToPoint` and `boomerang` use this **instead of** `distance_kd` |
 | Turn in place | `turn_kp/ki/kd` | degrees | volts | `turnToAngle`, `swing` |
 | Heading hold | `heading_correction_kp/ki/kd` | degrees | volts, added to one side and subtracted from the other | inside every straight move, and inside `curveCircle` |
-| Cascade height | `cascade_kp/ki/kd`, `cascade_kf` | inches | volts | [subsystems/cascade.cpp](../custom/src/subsystems/cascade.cpp) |
+| Cascade height | `cascade_kp/ki/kd`, `cascade_kf` | inches | volts | [subsystems/cascade.cpp](../custom/src/subsystems/cascade.cpp) — **off unless `cascade_pid_moves`** |
 
 `curveCircle` has no gains of its own — it runs the drive-straight loop against
 arc length and the heading-hold loop against where along the arc it should be
@@ -186,124 +186,132 @@ This one runs *inside* straight moves, so tune it last, after the drive PID.
 
 ---
 
-## 7. Cascade lift — `cascade_kp/ki/kd`, `cascade_kf`, `cascade_in_per_rev`
+## 7. Cascade lift — times, not gains
 
-The lift runs on **both** sensors, because neither is good everywhere:
+> **The lift is not on a controller at all.** The lidar can only see it for the
+> first ~3 in of travel, so above that there is no height to close a loop
+> around. Autons drive it with **`cascade::moveFor(msec)`** — positive up,
+> negative down, full speed — and the only thing to tune is the duration.
+> **§7b is the whole of it.** §7c covers the PID, which is still in the file
+> behind `cascade_pid_moves` and only means anything near the floor.
 
-| | Good for | Blind / wrong |
-| --- | --- | --- |
-| **Lidar** | absolute height, no drift ever | below ~3" (claw inside its minimum range); near full extension (the cascade bends and the beam wanders off target) |
-| **Encoders** | never blind, never drop out | relative — the zero comes from pre-auton and drifts on any slip |
+### 7a. One sensor, and what that means
 
-The **encoders carry** the height and the **lidar re-anchors** them whenever its
-reading falls inside `cascade_lidar_min_in .. cascade_lidar_max_in`. Outside
-that band the lift is dead-reckoned until it comes back into it. Heights are in
-**lidar inches** — the scale the auton numbers were always written against, and
-*not* what a tape measure reads.
+The lift has **one** sensor: `cascade_height_sensor`, an upward-facing lidar,
+read straight. No encoder behind it, no limit switch under it — both used to
+exist and both are gone (§19.7 of [overview.md](overview.md) has the record).
 
-**The beam gets blocked by the lift itself.** Above ~13.5" the cascade's own
-intermediate stage rises into the beam path and the sensor starts ranging on
-*that* — reported as perfectly valid, at a plausible height, moving at **half**
-the right speed. Measured: over one stretch the lidar moved 4.97" while the
-encoder moved 8.6" of lift, a ratio of 0.58. The sensor never drops out doing
-this (`drops=0` across two full captures), so nothing about validity catches it.
+**And it is a bottom detector, not a height signal.** Where it ended up mounted
+the beam loses the lift after about three inches of travel. Inside that band the
+reading is good and answers the one question worth asking — *is the lift on the
+floor* — and above it the sensor reports nothing and `sensorValid()` goes false.
+That is normal, not a fault, and nothing in the code treats it as one.
 
-Three independent checks reject it, and all three earned their place:
+**The beam is aimed at the second moving stage** of the telescopic lift
+(stationary section, then three moving stages). A reading is that stage's
+travel, not the claw's height — proportional to it, but not equal. Every auton
+target and every constant here is already in the sensor's units, so nothing
+converts, and nothing should start to.
 
-| Check | Constant | Catches it by |
-|---|---|---|
-| Height band | `cascade_lidar_max_in` = 13 | staying out of the region entirely |
-| Signal strength | `cascade_lidar_min_size` = 35 | real target returns 47–62, the stage 3–23 |
-| Agreement with the encoder | `LIDAR_JUMP_IN` = 1.5 | the lift can't teleport between ticks |
-
-The jump gate alone was tried at 3" and **failed**: one false reading 3.1" off
-slipped through, dragged the offset 3" toward the wrong target, and from there
-the wrong target was inside the gate and the right one outside it. The rest of
-that run used a corrupted offset, and the bottom stop fired 3.4" early, leaving
-the lift hanging in the air with L1 dead. Hence a tight gate *plus* two checks
-that don't depend on the height estimate being right.
-
-`rej` in the log counts everything thrown out — expect it to climb whenever the
-lift is above the band. If the *encoder* is the wrong one (slipped string, bad
-zero), a disagreement persisting 3 s with self-consistent readings re-anchors
-anyway; the false target can't fake that, since the real one keeps interrupting
-it.
-
-Test: **Tune: Lift** (`calibratePID(3)`). It runs up 6", down 2", relative +3",
-up to 28", then home to 0, streaming a line per 50 ms to the console:
+To go between the two by hand:
 
 ```
-up 6 t=350 tgt=6.00 ht=4.82 err=1.18 out=5.30 lidar=4.79 rev=3.19 src=LIDAR
+claw height (real in)  ~=  1.5 * lidar + 1.3
+lidar reading          ~=  (claw height - 1.3) / 1.5
 ```
 
-The lift is not like the drive: **gravity is always pulling one way**, so up-moves
-and down-moves behave differently with the same gains. Tune the up-move first,
-then check that down-moves are not slamming.
+Measured: **the claw at 38 in reads 24.5**. The 1.5 is the stage ratio, the 1.3
+is the sensor's offset at the bottom. So a `moveTo(15)` puts the claw near
+24 in, and `moveTo(25)` near 39 in.
 
-**Before anything else: power on with the lift resting on the floor.** Pre-auton
-is inside the lidar's bottom blind zone, so `cascade::zeroHeight()` is the only
-thing that can seed the encoder there. Unlike the encoder-only build, a bad zero
-is no longer permanent — the lidar corrects it on the first pass through its
-band — but the bottom stop is wrong until it does.
+What that buys: an absolute measurement, no zero to establish at power-on, and
+nothing that drifts. **What it costs: a dropout is not a degraded height, it is
+no height at all.**
 
-### 7a. Calibrate `cascade_in_per_rev` first
+| on the debug screen | what it means |
+| --- | --- |
+| `Sens: SEES` | the lift is inside the sensor's range — i.e. near the floor |
+| `Sens: -` | out of range. **Normal for most of the travel** |
+| `Lift: -- (up)` | same thing: there is no height to show up there |
+| `Btm: BOTTOM` | on the floor. Down commands refused, and a timed descent ends here |
+| `Tgt: TIMED` | a `moveFor()` is running, which has no height target |
 
-It converts motor revolutions into **lidar** inches. Get it right and the
-handoff between sensors is invisible; get it wrong and the height steps every
-time the lift crosses the ceiling, which `cascade_kd = 18` turns into a kick.
+Heights are in **lidar inches**, which is not a tape held against the claw —
+see above, and note the sensor also reads ~1.3 in low (0 with the lift about
+1.3 in up, saturating at 0.04 for the first ~0.7 in). That offset is part of the
+scale. Every auton height was written in it, so leave it alone.
 
-1. Power on with the lift on the floor.
-2. Raise and lower the lift a few times through the middle of the range — inside
-   the lidar's band, where the measurement is taken.
-3. Read **in/rev** on the debug screen and copy it into `tuning.cpp`. It is
-   computed live (lidar inches travelled ÷ motor revolutions turned) and does
-   **not** depend on the current value, so it stays honest while that value is
-   wrong.
+**The check that matters, and it takes one minute.** Turn on `debug`, run the
+lift up and down on L1/L2, and watch the debug screen:
 
-Currently **1.47**, measured off two clean stretches of a logged run (1.441
-climbing, 1.502 descending). The tape says 1.525 over the full travel, so lidar
-inches and real inches agree to within a few percent — the 4.368 the estimator
-once reported was the false target above, dividing a 20" jump by a fraction of a
-revolution. Only trust `in/rev` now that those readings are gated out.
+1. `Lift` reads ~0 with the cascade on the floor, and `Btm` shows `BOTTOM`.
+2. Raise it: `Sens` goes `-` a few inches up. That is the range, and it is fine.
+3. **Lower it: `Btm` comes back on, every time.**
 
-Then set the band:
+(3) is the one that matters. It is the only thing stopping a timed descent, so a
+landing that does not set `BOTTOM` means the next descent runs its full duration
+with the lift already on the floor. If it is unreliable, raise
+`cascade_bottom_stop_in` — the reading at the moment of landing is what it has to
+sit above.
 
-- **`cascade_lidar_max_in`** — raise the lift slowly and watch `Src` and `Valid`.
-  Take whichever comes first: the reading where dropouts start, or ~30 real
-  inches converted through the scale you just measured.
-- **`cascade_lidar_min_in`** — ~3, a property of the sensor. Should not need
-  changing.
+Note where `Sens` drops out while you are there: that is `cascade_lidar_max_in`
+(3.0), and it should sit a little **below** the real edge so a marginal reading
+at the limit of the beam's reach is never mistaken for the floor.
 
-If **Rev** goes *negative* as the lift rises, the motors' reported direction is
-flipped from what `cascade.cpp` assumes (up = `spin(reverse)`) — fix the reverse
-flags on `left_cascade`/`right_cascade` in `config/devices.cpp` rather than
-putting a negative number in `tuning.cpp`.
+Also measure **`cascade_pin_height_in`** once: raise the lift until the claw
+sits on the pin and read `Lift` off the screen.
 
-**Verify the handoff.** Run the lift slowly up through `cascade_lidar_max_in`
-and back down, watching `Lift` as `Src` flips LIDAR↔ENC. It must not jump. A
-visible step is `cascade_in_per_rev` still being wrong, and it is much easier to
-see here than in a move log.
+### 7b. Tuning a timed lift
 
-**It is not perfectly linear**, and that is fine. A 0.25" core is small enough
-that wrap layers grow the effective spool diameter as string winds on, so travel
-per revolution is larger near the top than at the floor, and one constant can
-only be the average. That is exactly why the lidar re-anchoring matters: the
-accumulated error gets corrected on every pass through the band instead of
-riding along.
+There is one knob per call — the duration — and two globals under it:
 
-Also measure **`cascade_pin_height_in`** once, the same way: raise the lift until
-the claw is on the pin and read `Lift`. That is where `dropToPin()` now goes — it
-is an ordinary height move, because when the claw lands the lift stops but the
-motors keep turning, so there is nothing for an encoder to detect.
+| knob | default | what it does |
+| --- | ---: | --- |
+| `cascade_move_volts` | 12 V | default speed. `moveFor(ms, volts)` overrides it per call |
+| `cascade_bottom_stop_in` | 0.75 in | the floor: down commands refused at or below it, and where a timed descent ends |
 
-### 7b. The gains
+```cpp
+cascade::moveFor(2500);       // up, 2.5 s, full speed (12 V)
+cascade::moveFor(-1200);      // down, 1.2 s — or until it lands, whichever first
+cascade::moveFor(800, 6);     // up, 0.8 s at 6 V — a gentle set-down
+```
+
+**Speed is in volts, 0–12, and defaults to full.** Turning it down for one call
+is how you make one move gentle; lowering `cascade_move_volts` slows *every*
+move that doesn't name a speed. To convert a percentage: volts = % × 12 / 100
+(50% → 6, 75% → 9).
+
+**Time the raises; be generous with the descents.** A descent ends on the floor,
+so over-running one costs nothing — that is why every descent in `skills` is
+`-1000` and nobody has to measure it. A raise has nothing to end it but the
+clock, so its number is the number that decides where the lift stops.
+
+**Both ends are repeatable; the middle is not.** Over-run a descent and the lift
+sits on the floor. Over-run a raise and it sits against the hard stop. Either
+way the next cycle starts from a known place, and that is what keeps a timed
+lift honest across a match. A stop *part-way* — setting a goal down on a stack —
+is the one that drifts as the battery sags, so:
+
+- prefer to end each cycle at an end,
+- give a deliberate stall into the hard stop a lower voltage (`moveFor(t, 5)`),
+  since 12 V into a stop just heats the motors,
+- re-time any mid-travel stop that starts landing wrong late in a match.
+
+**Where the drift comes from**, worst first: battery voltage (a raise is slower
+on a flat pack), load in the claw, and direction (down is gravity-assisted and
+covers more ground per second than up).
+
+### 7c. The gains — only with `cascade_pid_moves` set
+
+Everything below applies once `cascade_pid_moves = true` in `tuning.cpp`. The
+PID closes on the same lidar height; only the control law changes.
 
 1. `cascade_kd = 0`, `cascade_ki = 0`, `cascade_kf = 0`. Raise `cascade_kp`
    until a `moveTo(28)` gets up there briskly with at most one small overshoot.
    Because of gravity, the honest test is the *up*-move; a down-move will look
    fast at any `kp`.
 2. Add `cascade_kd` (start ~`5 * kp`) until the overshoot damps. Jitter here is
-   the D term amplifying encoder quantization — back it off.
+   the D term amplifying sensor noise — back it off.
 3. **Now `cascade_kf`, before `ki`.** This is a constant voltage added to every
    output to hold the lift's weight. If up-moves settle short, `kf` is the right
    fix and the integral is the wrong one: `kf` responds instantly and does not
@@ -312,122 +320,29 @@ motors keep turning, so there is nothing for an encoder to detect.
    real holding voltage grows with extension (~2.7 V low, ~6+ V near the top),
    which is what the integral is left to cover.
 4. `cascade_ki` last, for the residual. It is allowed to wind up to 8 V and only
-   accumulates inside 5" of error (`setIntegralMax(8)` / `setIntegralRange(5)` in
-   `pidTask`), because that is the up-move stall zone.
+   accumulates inside 5" of error (`cascade_integral_max_volts` /
+   `cascade_integral_range_in`), because that is the up-move stall zone.
 
-### 7c. Checking the bottom
+`TuneCascade` on the selector automates the search. It refuses to run if
+`cascade_pid_moves` is false, if `pidtune_cascade_low_in` is low enough to end
+on the bottom stop (it would score the floor, not the gains), or if
+`pidtune_cascade_high_in` reaches `cascade_lidar_max_in`, where readings are
+thrown out as implausible.
 
-**This is the test that matters most.** The lift hangs from a string on a winch:
-drive down after it is already on the ground and the string pays out its slack,
-re-wraps the other way, and hauls the lift back up. The lidar re-anchors the
-height on the next pass through its band, so this is no longer permanent — but
-it is still a wrecked spool and a lift that climbs when you asked it to stop.
+### 7d. Feel knobs for the driver (not gains)
 
-From ~10", run `moveTo(0)` (or hold L1) and watch the *spool*, not the screen.
-The lift comes down at **full volts with no deceleration** and is stopped by the
-switch closing.
+The driver's bumpers are **12 V in both directions, always**, and that is not a
+tunable — `MANUAL_VOLTS` in `cascade.cpp`. `cascade_manual_volts` was removed
+rather than left at 12: there is nothing to ramp toward in either direction, so
+all a knob could do is quietly slow the driver's lift for a match. The per-move
+speed on `moveTo()` is for autons and never touches the bumpers.
 
-**Right:** it lands, `Btm:` shows `BOTTOM` (possibly flickering `RESEAT` first),
-`lim` in the log goes 1, holding L1 does nothing more, and no slack appears on
-the spool.
-
-### Overshoot and the reseat
-
-Stopping at full speed is not instant. The motors are cut the tick the switch
-closes, but the lift and the spool carry on and can push straight **past** the
-actuation point — at which point the switch re-opens. That is worse than it
-sounds: with the switch open the down command is no longer refused, so the next
-tick drives it further past. The overshoot feeds itself.
-
-So a landing **latches** (`landed`), and while it is latched but the switch is
-open, the lift creeps back **up** at `RESEAT_VOLTS` until the switch closes
-again. Every descent therefore finishes on the switch's own actuation point
-rather than wherever momentum left it, which also makes the encoder re-zero
-repeatable.
-
-Three constants in `cascade.cpp`, none of which normally need touching:
-
-- `RESEAT_VOLTS` (4 V) — the creep. Must **exceed the holding voltage** (~2.7 V
-  near the bottom) or it does not move at all. Raise it if a reseat visibly
-  stalls; lower it toward 3 V if the reseat itself overshoots upward.
-- `RESEAT_TIMEOUT_MS` (1500) — give up if the switch never comes back, so a
-  broken switch cannot have the lift climbing indefinitely.
-- `LAND_SETTLE_MS` (250) — how long the switch must stay closed before a floor
-  move is allowed to finish. This is the window the overshoot happens in; ending
-  on the first close would hand back the motors with nothing left watching.
-
-`RESEAT_MAX_RISE_REV` (1.0) drops the latch if the lift ends up that far *above*
-where the switch fired — that is somebody lifting it by hand, not an overshoot,
-and creeping further up would be exactly wrong.
-
-### The stops, in order
-
-1. **The limit switch** — `cascade_bottom` on port E. This is the bottom, both
-   while closed and while latched through a reseat. It re-zeroes `floorRev()` on
-   every close, which is what stops the encoder drift accumulating.
-2. `BOTTOM_BACKSTOP_REV` — the raw encoder, well below the known floor. Only
-   fires if the switch didn't, i.e. it is stuck open or unwired. `rev` running
-   past it in a log means the switch failed.
-
-Until **`cascade_limit_installed`** is set true in `tuning.cpp`, neither is in
-charge and the older sensor-based bottom still runs — an unwired switch reads
-"not pressed" forever, and trusting it early would leave descents with nothing
-but the backstop. Check `lim` in the log actually goes 1 when the lift lands
-*before* flipping the flag.
-
-Why the switch replaced everything else: the fused height read 0.43" with the
-lift 4.96" up and stopped a descent four inches short; the encoder floor drifted
-five revolutions in one cycle and left the lift stopping 8.8" high; the lidar
-ranges on an intermediate stage above 13". Each was a proxy for a question a
-switch answers directly.
-
-There used to be a slack detector here — motor current collapsing while
-commanding down — meant to catch a stage binding *mid-travel*, where the lift
-never reaches the switch at all. It is **gone**: measured, the motors drew
-~0.45 A lowering the lift and ~0.68 A holding station, i.e. less current under
-load than without, so no threshold separated the two and it was never enabled.
-That failure mode is now covered only by `BOTTOM_BACKSTOP_REV`, which catches it
-0.75 rev late. If binding comes back, current is still the right signal — it
-needs a sensor that can actually resolve it.
-- **Stops visibly high:** check `lim` in the log. If it is 1, the switch is
-  closing early — that is mounting, not code. If it is 0, the backstop stopped
-  the descent instead; compare `rev` against `floor` in the same row.
-- **`rsl` stuck at 1:** the reseat is running and never finding the switch. The
-  lift climbs for `RESEAT_TIMEOUT_MS` and then holds. Either the switch is not
-  closing at all, or `RESEAT_VOLTS` is too low to lift it.
-- **`Lift` is not ~0.00 with the lift on the ground:** the robot was powered on
-  with the lift up, or something moved it without the motors turning. Raise the
-  lift into the lidar's band and it will re-anchor itself; restart with the lift
-  down if you want it right immediately.
-
-### 7d. Feel knobs for the driver (not PID gains)
-
-Descents have **nothing to tune** beyond the reseat constants in 7c. Auton
-`moveTo(0)` and the driver's L1 are the same motion: full volts down until the
-limit switch closes, then stop — with a slow creep back up if the landing
-overshot past it. There is no approach ramp and no controller; the target is a
-switch, not a height.
-
-That is a deliberate trade. The lift free-falls at ~16 in/s and the motors barely
-slow it (measured 654 rpm against a 600 rpm free speed), so the switch takes that
-impact every single descent. If the switch or its mounting starts suffering, the
-fix is an approach ramp, not a softer stop.
-
-In `cascade.cpp`:
-
-- `MAX_HEIGHT_IN` — the software ceiling on **commanded moves only**. L2 is
-  open-loop 12 V and is deliberately *not* bounded: a manual raise goes to the
-  top at full power and is never blocked at any height.
-- `BOTTOM_BACKSTOP_REV` — how far below the known floor the raw-encoder backstop
-  sits. Generous on purpose; it must never be what stops a normal descent.
-- `LIMIT_RELEASE_MS` — how long the switch must read open before we believe it.
-  The press is instant; only the release is debounced, because a bounce read as
-  "released" would let a down command through with the lift already on the floor.
-
-And in `tuning.cpp`, the sensor band: `cascade_lidar_min_in` /
-`cascade_lidar_max_in` (§7a). Lowering the ceiling makes the lift trust the
-encoders sooner — the safe direction if the beam is unreliable, at the cost of
-dead-reckoning more of the travel.
+- L2 is deliberately **unbounded**: `cascade_max_height_in` is a ceiling on
+  commanded moves only, and a manual raise is never blocked at any height.
+- L1 stops at `cascade_bottom_stop_in`, the same place `moveTo(0)` does.
+- `cascade_raw_mode` sends both bumpers straight to the motors with the bottom
+  stop and the sensor check off. It is the match-day answer to a dead lidar, and
+  in it **the driver is the bottom stop.**
 
 ---
 
@@ -441,7 +356,7 @@ Check these before adding another decimal place to a gain:
 - **Sensors.** Is the inertial drifting when the robot sits still? Does `Lift`
   read 0.00 with the cascade on the floor? Tune the sensor, not the gain.
 - **Scale factors.** `wheel_distance_in`, `distance_between_wheels`, tracker
-  diameters, `cascade_in_per_rev`. A wrong scale is a fixed percentage error that
+  diameters. A wrong scale is a fixed percentage error that
   looks exactly like a badly tuned P term but cannot be fixed by one.
 - **Loop rate.** Anything blocking a control thread (a screen redraw, a `printf`
   per tick) skews the dt-less D term.
