@@ -27,10 +27,12 @@
 #include "motor-control.h"
 #include "motion/internal.h"
 #include "motion/mcl.h"
+#include "motion/replay.h"
 #include "telemetry.h"
 #include <cmath>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace mcl {
 
@@ -103,7 +105,15 @@ static int particleCount() {
   return n;
 }
 
-void initialize(double x, double y, double spread_in) {
+// The cloud scatter itself. Split out from initialize() only so that every
+// re-seed can say WHY in the replay capture -- "the pose jumped" and "the
+// cloud got lost" produce identical particle clouds and completely different
+// conclusions about what went wrong.
+static void seedCloud(double x, double y, double spread_in, const char* why) {
+  // Captured before the first draw: the offline replay in tools/replay-mcl.py
+  // reproduces this exact scatter from it.
+  uint32_t rng_before = rng_state;
+
   int n = particleCount();
   for (int i = 0; i < n; i++) {
     px[i] = x + spread_in * grand();
@@ -127,14 +137,63 @@ void initialize(double x, double y, double spread_in) {
   beams_used = 0;
   bad_updates = 0;
   seeded = true;
+
+  replay::logSeed(x, y, spread_in, rng_before, why);
+}
+
+void initialize(double x, double y, double spread_in) {
+  seedCloud(x, y, spread_in, "initialize");
 }
 
 // ============================================================================
 // One filter update
 // ============================================================================
 
+// Fill in the half of a replay sample that describes what the filter DID, and
+// write the row. Every exit from updateOnce() goes through here, including the
+// ones that bail out early -- an update the firmware abandoned is exactly the
+// one the offline replay must also abandon, and the event code is how it knows.
+static void finishSample(replay::Sample& rs, int event, double fix_dx,
+                         double fix_dy) {
+  rs.est_x = est_x;
+  rs.est_y = est_y;
+  rs.neff = n_eff;
+  rs.beams = beams_used;
+  rs.fix_dx = fix_dx;
+  rs.fix_dy = fix_dy;
+  rs.event = event;
+  replay::logUpdate(rs);
+}
+
 static void updateOnce(double dt_s) {
   int n = particleCount();
+
+  // ---- Replay capture ------------------------------------------------------
+  // Gathered before anything is touched. `rng` in particular has to be the
+  // state before the first draw of the update, or the offline port starts one
+  // update out of step and never recovers. See motion/replay.h.
+  bool cap = replay::active();
+  replay::Sample rs;
+  if (cap) {
+    // Zeroed, not merely filled in: the early-exit paths below return before
+    // the sensor block runs, and a row of uninitialized stack in the capture
+    // would read as four sensors that saw something.
+    memset(&rs, 0, sizeof(rs));
+    rs.t_ms = Brain.timer(vex::msec);
+    rs.dt_s = dt_s;
+    rs.rng = rng_state;
+    // The raw odometry inputs. The filter never looks at these; they are here
+    // so the pose itself can be re-integrated offline and compared against the
+    // pose the robot actually believed.
+    rs.vert_deg = vertical_tracker.position(vex::degrees);
+    rs.horiz_deg = horizontal_tracker.position(vex::degrees);
+    rs.left_deg = getLeftRotationDegree();
+    rs.right_deg = getRightRotationDegree();
+    rs.imu_rot_deg = inertial_sensor.rotation(vex::degrees);
+    // Provisional: overwritten below with the value the filter actually uses.
+    // It stands only on the early-exit paths, which never look at omega.
+    rs.omega_deg_s = robot_omega_deg_s;
+  }
 
   // ---- Motion update, with the correction ledger --------------------------
   // The odometry delta since last update contains (a) real robot motion,
@@ -159,14 +218,30 @@ static void updateOnce(double dt_s) {
   last_x = cur_x;
   last_y = cur_y;
 
+  if (cap) {
+    rs.motion_dx = motion_dx;
+    rs.motion_dy = motion_dy;
+    rs.pose_x = cur_x;
+    rs.pose_y = cur_y;
+    rs.heading_deg = getInertialHeading();
+  }
+
   // A jump no robot can drive is a setPos(): re-seed around it, don't chase it.
   double dist = sqrt(motion_dx * motion_dx + motion_dy * motion_dy);
   if (dist > mcl_reseed_jump_in) {
-    initialize(cur_x, cur_y, mcl_seed_spread_in);
+    // Logged BEFORE the re-seed, so the capture reads in execution order: the
+    // update that saw the jump, then the seed it caused.
+    if (cap) finishSample(rs, replay::EV_JUMP, 0, 0);
+    seedCloud(cur_x, cur_y, mcl_seed_spread_in, "pose jump");
     return;
   }
 
-  double rot = fabs(robot_omega_deg_s) * dt_s;
+  // Read once and used for both the noise term and the capture. Read twice, the
+  // odometry thread can move it in between and the log would record a turn rate
+  // the filter never saw -- which is precisely the divergence --verify hunts.
+  double omega = robot_omega_deg_s;
+  if (cap) rs.omega_deg_s = omega;
+  double rot = fabs(omega) * dt_s;
   double noise = mcl_noise_floor_in + mcl_noise_per_in * dist + mcl_noise_per_deg * rot;
   for (int i = 0; i < n; i++) {
     px[i] += motion_dx + noise * grand();
@@ -175,6 +250,10 @@ static void updateOnce(double dt_s) {
 
   // ---- Per-update shared work: one heading, all the trig ------------------
   double h = getInertialHeading();
+  // Overwrite the heading recorded above with the one the filter is actually
+  // about to use. They are a few hundred microseconds apart and the IMU moves
+  // in between; the log has to hold the value that produced the result.
+  if (cap) rs.heading_deg = h;
   double th = degToRad(h);
   double cos_th = cos(th), sin_th = sin(th);
 
@@ -186,6 +265,22 @@ static void updateOnce(double dt_s) {
   double s_meas_perp[motion::WS_COUNT], s_inv_2sig2[motion::WS_COUNT];
   int n_valid = 0;
 
+  // Each device is read exactly ONCE per update, here, and both the filter and
+  // the replay capture use that one reading. Reading it again for the log
+  // would record a different number from the one the filter acted on, which is
+  // the one bug a replay capture must not have.
+  int raw_det[motion::WS_COUNT];
+  double raw_dist[motion::WS_COUNT];
+  for (int s = 0; s < motion::WS_COUNT; s++) {
+    motion::WallSensorConfig c = motion::wallSensorConfig(s);
+    raw_det[s] = c.dev->isObjectDetected() ? 1 : 0;
+    raw_dist[s] = c.dev->objectDistance(vex::inches);
+    if (cap) {
+      rs.det[s] = raw_det[s];
+      rs.dist_in[s] = raw_dist[s];
+    }
+  }
+
   for (int s = 0; s < motion::WS_COUNT; s++) {
     motion::WallSensorConfig c = motion::wallSensorConfig(s);
 
@@ -195,9 +290,9 @@ static void updateOnce(double dt_s) {
     double beam = degToRad(h + c.angle_offset_deg);
     double dir_x = sin(beam), dir_y = cos(beam);
 
-    // The reading. Same call the wall resets use -- inches, never mm.
-    if (!c.dev->isObjectDetected()) continue;
-    double r = c.dev->objectDistance(vex::inches);
+    // The reading, from the single sample taken above -- inches, never mm.
+    if (!raw_det[s]) continue;
+    double r = raw_dist[s];
     if (r <= 0 || r > mcl_max_range_in) continue;
 
     // Reference ray-cast from the current fused pose: which wall SHOULD this
@@ -241,6 +336,7 @@ static void updateOnce(double dt_s) {
   if (n_valid == 0) {
     est_x = cur_x;
     est_y = cur_y;
+    if (cap) finishSample(rs, replay::EV_NO_BEAMS, 0, 0);
     return;
   }
 
@@ -278,7 +374,8 @@ static void updateOnce(double dt_s) {
     bad_updates++;
     if (bad_updates >= mcl_bad_updates_reseed) {
       telemetry::motionMark("MCL lost the cloud, re-seeding wide");
-      initialize(cur_x, cur_y, mcl_inject_spread_in);
+      if (cap) finishSample(rs, replay::EV_LOST, 0, 0);
+      seedCloud(cur_x, cur_y, mcl_inject_spread_in, "lost cloud");
       return;
     }
   } else {
@@ -290,7 +387,8 @@ static void updateOnce(double dt_s) {
   if (sum < 1e-300) {
     // Total weight collapse: every particle disagrees with every beam. Start
     // over around the pose, wide.
-    initialize(cur_x, cur_y, mcl_inject_spread_in);
+    if (cap) finishSample(rs, replay::EV_COLLAPSE, 0, 0);
+    seedCloud(cur_x, cur_y, mcl_inject_spread_in, "weight collapse");
     return;
   }
   double inv_sum = 1.0 / sum;
@@ -350,6 +448,7 @@ static void updateOnce(double dt_s) {
       telemetry::motionMark(buf);
     }
   }
+  double fix_dx = 0, fix_dy = 0;
   if (ledger_clear && !motion::mcl_fix_pending && mcl_gain > 0) {
     double cx = mcl_gain * err_x;
     double cy = mcl_gain * err_y;
@@ -363,8 +462,12 @@ static void updateOnce(double dt_s) {
       motion::mcl_fix_pending = true;
       posted_dx = cx;
       posted_dy = cy;
+      fix_dx = cx;
+      fix_dy = cy;
     }
   }
+
+  if (cap) finishSample(rs, replay::EV_UPDATE, fix_dx, fix_dy);
 }
 
 // ============================================================================
@@ -408,10 +511,16 @@ void start() {
 void setEnabled(bool on) {
   if (on) {
     start();
-    if (!seeded) initialize(x_pos, y_pos, mcl_seed_spread_in);
+    // The capture opens BEFORE the seed, so the seed line is in the file. A
+    // replay that does not know where the cloud started cannot start.
+    replay::begin("mcl");
+    if (!seeded) seedCloud(x_pos, y_pos, mcl_seed_spread_in, "enable");
   }
   enabled = on;
   telemetry::motionMark(on ? "MCL enabled" : "MCL disabled");
+  // Closed on the way out so the last few KB reach the card even if the
+  // program is stopped straight afterwards, which is how a skills run ends.
+  if (!on) replay::end();
 }
 
 bool isEnabled() { return enabled; }

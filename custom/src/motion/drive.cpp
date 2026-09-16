@@ -7,9 +7,9 @@
 /*                                                                            */
 /*  The only movement in this library that does NOT steer by odometry. It is   */
 /*  the right tool when you want "go forward 12 inches from wherever I am"     */
-/*  rather than "go to this coordinate" -- and it is what the wall slams at    */
-/*  the top of most autons use, because it does not care that the pose is      */
-/*  wrong yet.                                                                 */
+/*  rather than "go to this coordinate" -- and it is what the toggle-mech hits */
+/*  at the top of most autons use, because it does not care that the pose is   */
+/*  wrong yet. (Those hits trip the toggle; they are not a pose correction.)   */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 

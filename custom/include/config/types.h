@@ -48,12 +48,11 @@ enum class Follower {
 // here, write the function in autons.cpp, and add one row to the routine table
 // at the top of that file -- nothing else needs to change.
 enum class Routine {
-  QualRight,      // right-side qualification match auton
+  Skills,         // programming skills run
   AWP,            // autonomous win point
   TopCup,         // top-side cup auton
   BottomCup,      // bottom-side cup auton
   OneEach,        // one goal on each cup
-  Skills,         // programming skills run
   TrackingTest,   // odometry sanity check: prints pose forever
   TuneDrive,      // PID tuning: drive forward 48"
   TuneTurn,       // PID tuning: turn / moveToPoint accuracy

@@ -34,6 +34,7 @@
 #include "motor-control.h"
 #include "utils.h"
 #include "tuner/sysid.h"
+#include "sdcard.h"
 #include <cmath>
 #include <cstdio>
 
@@ -176,6 +177,118 @@ static bool ringCentral(double& v_mid, double& a_mid) {
   return true;
 }
 
+// ============================================================================
+// SD sample capture
+// ============================================================================
+//
+// Every sample this test takes, written to the card, so the fit can be redone
+// on a laptop. The on-brain Regression above is O(1) memory by design and
+// throws each sample away the instant it has been added to the sums; that is
+// the right trade for a V5, and it is also why a question that occurs to you
+// after the run ("what does kV look like below the knee?") costs another two
+// minutes of field time and a different battery.
+//
+// REJECTED SAMPLES ARE LOGGED TOO, with the gate that rejected them. A fit
+// built on a quarter of the data it should have had looks exactly like a good
+// fit, and the only way to see that is to see what was thrown away.
+//
+// WHAT THE FLUSHES COST. Writer batches ~2 KB, which at these row widths is a
+// card write every ~35 samples, i.e. roughly three per second, inside a loop
+// that waits 10 ms. A flush that takes a few milliseconds costs that iteration
+// its slot -- so a captured run takes slightly FEWER samples than an
+// uncaptured one. It does not take WRONG ones: ringCentral() differentiates
+// against real timestamps rather than an assumed tick, and robot_vel_in_s is
+// maintained by the odometry thread, which is not the thread that stalls.
+//
+// The on-brain fit runs identically whether or not this is on, so if you
+// suspect the capture perturbed a run, re-run with sysid_sd_capture false and
+// compare the two printed fits directly.
+
+static sd::Writer cap_w;
+static bool cap_on = false;
+static const char* cap_test = "-";     // which sub-test is running
+static const char* cap_kind = "lin";   // "lin" (in/s) or "ang" (rad/s)
+static double cap_t0 = 0;
+
+static void captureBegin() {
+  cap_on = false;
+  if (!sysid_sd_capture) return;
+  int idx = sd::runIndex();
+  if (idx <= 0) return;   // no card
+
+  char fname[16];
+  snprintf(fname, sizeof(fname), "SYSID%03d.CSV", idx % 1000);
+  if (!cap_w.open(fname)) return;
+  cap_on = true;
+  cap_t0 = Brain.timer(msec);
+
+  // Self-describing, same contract as motion/replay.cpp: "#p name value" for
+  // anything the offline fit needs to know, then a named column header.
+  cap_w.line("#p battery_start %.3f", Brain.Battery.voltage(volt));
+  cap_w.line("#p wheel_distance_in %.6g", wheel_distance_in);
+  cap_w.line("#p distance_between_wheels %.6g", distance_between_wheels);
+  cap_w.line("#p vel_filter_alpha %.6g", vel_filter_alpha);
+  cap_w.line("#p sysid_quasi_ramp_v_s %.6g", sysid_quasi_ramp_v_s);
+  cap_w.line("#p sysid_quasi_ramp_ang_v_s %.6g", sysid_quasi_ramp_ang_v_s);
+  cap_w.line("#p sysid_step_volts %.6g", sysid_step_volts);
+  cap_w.line("#p sysid_max_travel_in %.6g", sysid_max_travel_in);
+  cap_w.line("#p sysid_band_width_in_s %.6g", sysid_band_width_in_s);
+  cap_w.line("#p ring_samples %d", RING);
+  cap_w.line("test,kind,t_ms,volts,v_raw,v_mid,a_mid,batt,used,reason");
+}
+
+// Name the sub-test the following samples belong to. `kind` decides the units
+// of the velocity columns, which are NOT the same for the two halves of the
+// sequence -- in/s for the linear tests, rad/s for the angular ones -- and the
+// offline fit has to know which it is holding.
+static void captureTest(const char* name, const char* kind) {
+  cap_test = name;
+  cap_kind = kind;
+  if (cap_on) cap_w.line("#test %s %s", name, kind);
+}
+
+/*
+ * captureSample
+ * One loop iteration of a test. v_raw is the live filtered velocity; v_mid and
+ * a_mid are the ring's central-difference values, which do not exist until the
+ * ring has filled (reason "warmup"). `used` says whether the on-brain fit
+ * accepted this one, and `reason` says which gate stopped it if not.
+ */
+static void captureSample(double volts, double v_raw, double v_mid,
+                          double a_mid, bool used, const char* reason) {
+  if (!cap_on) return;
+  cap_w.line("%s,%s,%.0f,%.4f,%.4f,%.4f,%.4f,%.3f,%d,%s", cap_test, cap_kind,
+             Brain.timer(msec) - cap_t0, volts, v_raw, v_mid, a_mid,
+             Brain.Battery.voltage(volt), used ? 1 : 0, reason);
+}
+
+// The brain's own answer, recorded alongside the data it came from -- so the
+// offline fit can be checked against it before anything is believed.
+static void captureFit(const char* which, const FeedforwardFit& f, bool ok) {
+  if (!cap_on) return;
+  if (!ok) {
+    cap_w.line("#fit %s FAILED n=%d", which, f.samples);
+    return;
+  }
+  // More digits than the console printout, and deliberately so: kA is around
+  // 0.005, so the %.5f the results block prints is three significant figures.
+  // `fit-sysid.py --verify` re-fits these same samples and checks it lands on
+  // the same numbers, and it cannot check past the precision it was given.
+  cap_w.line("#fit %s kS %.6f kV %.7f kA %.9f r2 %.6f rms %.6f n %d vmax %.4f",
+             which, f.kS, f.kV, f.kA, f.r2, f.rms_resid, f.samples,
+             f.v_max_seen);
+}
+
+static void captureEnd(const char* abort_reason) {
+  if (!cap_on) return;
+  cap_w.line("#p battery_end %.3f", Brain.Battery.voltage(volt));
+  if (abort_reason) cap_w.line("#abort %s", abort_reason);
+  cap_w.close();
+  cap_on = false;
+  printf("# sysid capture: %s, %ld bytes\n", cap_w.filename(),
+         (long)cap_w.written());
+}
+
 // ---------------------------------------------------------------------------
 // Knee diagnostic
 // ---------------------------------------------------------------------------
@@ -280,6 +393,11 @@ static void restBetweenTests(const char* next) {
   prev_right_output = 0;
   controller_1.rumble(".");
   printf("# --- %s ---\n", next);
+  // The robot is stopped and nothing is being measured for the next second and
+  // a half, which makes this the one place a card write is free. Flushing here
+  // means a brownout or a yanked card costs the test in progress, not the
+  // whole two-minute sequence.
+  if (cap_on) cap_w.flush();
   wait(1500, msec);
 }
 
@@ -318,7 +436,7 @@ static void linearQuasistatic(Regression& all, int sign, double& v_max_seen) {
     driveChassis(volts, volts);
     ringPush(robot_vel_in_s, Brain.timer(msec) / 1000.0);
 
-    double v_mid, a_mid;
+    double v_mid = 0, a_mid = 0;
     if (ringCentral(v_mid, a_mid)) {
       // The gates, all of which must hold:
       //  - at least 250 ms of settled command, so the velocity filter has
@@ -331,11 +449,19 @@ static void linearQuasistatic(Regression& all, int sign, double& v_max_seen) {
       bool settled = (Brain.timer(msec) - volts_since) > 250;
       bool moving = fabs(v_mid) > 2.0;
       bool unsaturated = fabs(volts) < Brain.Battery.voltage(volt) - 0.5;
-      if (settled && moving && unsaturated) {
+      bool used = settled && moving && unsaturated;
+      if (used) {
         all.add(v_mid, a_mid, volts);
         bandAdd(v_mid, volts);
         if (fabs(v_mid) > v_max_seen) v_max_seen = fabs(v_mid);
       }
+      captureSample(volts, robot_vel_in_s, v_mid, a_mid, used,
+                    used          ? "ok"
+                    : !settled    ? "settle"
+                    : !moving     ? "slow"
+                                  : "sat");
+    } else {
+      captureSample(volts, robot_vel_in_s, 0, 0, false, "warmup");
     }
     wait(10, msec);
   }
@@ -358,7 +484,7 @@ static void linearDynamic(Regression& all, int sign, double step_v,
     driveChassis(volts, volts);
     ringPush(robot_vel_in_s, Brain.timer(msec) / 1000.0);
 
-    double v_mid, a_mid;
+    double v_mid = 0, a_mid = 0;
     if (ringCentral(v_mid, a_mid)) {
       // Once acceleration has died away this is just a slower quasistatic test
       // with less data, so stop and give the time back to a test that is
@@ -373,10 +499,15 @@ static void linearDynamic(Regression& all, int sign, double step_v,
       bool unsaturated = fabs(volts) < Brain.Battery.voltage(volt) - 0.5;
       // No settle gate here: the transient IS the measurement. The ring's
       // three-sample warm-up already covers the step edge itself.
-      if (moving && unsaturated) {
+      bool used = moving && unsaturated;
+      if (used) {
         all.add(v_mid, a_mid, volts);
         if (fabs(v_mid) > v_max_seen) v_max_seen = fabs(v_mid);
       }
+      captureSample(volts, robot_vel_in_s, v_mid, a_mid, used,
+                    used ? "ok" : !moving ? "slow" : "sat");
+    } else {
+      captureSample(volts, robot_vel_in_s, 0, 0, false, "warmup");
     }
     wait(10, msec);
   }
@@ -417,7 +548,7 @@ static void angularTest(Regression& reg, int sign, bool dynamic, double& w_max_s
     // consistent frame with the voltage sign, so convert here.
     ringPush(-degToRad(robot_omega_deg_s), Brain.timer(msec) / 1000.0);
 
-    double w_mid, alpha_mid;
+    double w_mid = 0, alpha_mid = 0;
     if (ringCentral(w_mid, alpha_mid)) {
       if (dynamic) {
         if (fabs(alpha_mid) < 0.5) {
@@ -429,12 +560,19 @@ static void angularTest(Regression& reg, int sign, bool dynamic, double& w_max_s
       }
       bool moving = fabs(w_mid) > 0.15;
       bool unsaturated = fabs(volts) < Brain.Battery.voltage(volt) - 0.5;
-      if (moving && unsaturated) {
+      bool used = moving && unsaturated;
+      if (used) {
         // The voltage that drives the rotation is the DIFFERENTIAL half of the
         // command, which is what `volts` is here -- each side gets +/- it.
         reg.add(w_mid, alpha_mid, volts);
         if (fabs(w_mid) > w_max_seen) w_max_seen = fabs(w_mid);
       }
+      // The velocity columns are RAD/S for these tests, in the same sign
+      // convention the model is fitted in -- see the ringPush above.
+      captureSample(volts, -degToRad(robot_omega_deg_s), w_mid, alpha_mid, used,
+                    used ? "ok" : !moving ? "slow" : "sat");
+    } else {
+      captureSample(volts, -degToRad(robot_omega_deg_s), 0, 0, false, "warmup");
     }
     wait(10, msec);
   }
@@ -461,40 +599,51 @@ void characterize() {
   Regression lin_all, ang;
   double v_max = 0, w_max = 0;
   bandReset();
+  captureBegin();
+  if (cap_on) printf("# capturing every sample to %s\n", cap_w.filename());
 
   restBetweenTests("linear quasistatic forward");
+  captureTest("linQF", "lin");
   linearQuasistatic(lin_all, +1, v_max);
 
   if (!abort_why) {
     restBetweenTests("linear quasistatic reverse");
+    captureTest("linQR", "lin");
     linearQuasistatic(lin_all, -1, v_max);
   }
   if (!abort_why) {
     restBetweenTests("linear dynamic step forward");
+    captureTest("linDF6", "lin");
     linearDynamic(lin_all, +1, sysid_step_volts, v_max);
   }
   if (!abort_why) {
     restBetweenTests("linear dynamic step reverse");
+    captureTest("linDR6", "lin");
     linearDynamic(lin_all, -1, sysid_step_volts, v_max);
   }
   if (!abort_why) {
     restBetweenTests("linear dynamic step forward (9 V)");
+    captureTest("linDF9", "lin");
     linearDynamic(lin_all, +1, 9.0, v_max);
   }
   if (!abort_why) {
     restBetweenTests("angular quasistatic CW");
+    captureTest("angQCW", "ang");
     angularTest(ang, +1, false, w_max);
   }
   if (!abort_why) {
     restBetweenTests("angular quasistatic CCW");
+    captureTest("angQCCW", "ang");
     angularTest(ang, -1, false, w_max);
   }
   if (!abort_why) {
     restBetweenTests("angular dynamic CW");
+    captureTest("angDCW", "ang");
     angularTest(ang, +1, true, w_max);
   }
   if (!abort_why) {
     restBetweenTests("angular dynamic CCW");
+    captureTest("angDCCW", "ang");
     angularTest(ang, -1, true, w_max);
   }
 
@@ -553,6 +702,10 @@ void characterize() {
     printf("# SUGGESTED (0.85 of what was actually reached):\n");
     printf("double path_max_vel = %.1f;\n", 0.85 * v_max);
   }
+  captureFit("linear", fl, ok_l);
+  captureFit("angular", fa, ok_a);
+  captureEnd(abort_why);
+
   printf("# ================================\n\n");
 
   motion_log = saved_log;

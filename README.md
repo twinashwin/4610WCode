@@ -197,7 +197,7 @@ Field coordinates are inches from field center, +Y toward the far side, +X to th
 
 The `resetPosition*()` snaps do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
 
-**Skills runs additionally get MCL** — a particle filter that fuses all four wall sensors into the pose continuously instead of once per call, correcting both axes rather than one. `skills1()` turns it on; nothing else does, and match autons are unaffected. It has **not been run on the robot yet**: validate it in shadow mode (`mcl_gain = 0`, which reports without correcting) before trusting it. Everything about it is in `docs/overview.md` §14, and its knobs are in `config/tuning.cpp` under "Monte Carlo Localization".
+**MCL is available but currently off** — a particle filter that fuses all four wall sensors into the pose continuously instead of once per call, correcting both axes rather than one. The old `skills1()` was the only routine that turned it on, and it has been deleted; the `skills` routine does not enable it. It has **not been run on the robot yet**: validate it in shadow mode (`mcl_gain = 0`, which reports without correcting) before trusting it. Everything about it is in `docs/overview.md` §14, and its knobs are in `config/tuning.cpp` under "Monte Carlo Localization".
 
 To capture waypoints: drive the robot where you want it by hand, tap **X**, and copy the printed `(x, y, heading)` out of the terminal.
 
@@ -209,7 +209,7 @@ To capture waypoints: drive the robot where you want it by hand, tap **X**, and 
 
 `config/tuning.cpp`. Every constant has its units and which direction to move it. You should not have to open an implementation file to tune the robot.
 
-For PID specifically, the selector has three tuning routines — **Tune: Drive**, **Tune: Turn**, **Tune: Lift** — that run a fixed test move and report where the robot actually ended up. The step-by-step lift procedure is in the comment above `cascade_kp`.
+For PID specifically, the selector has three tuning routines — **Tune: Drive**, **Tune: Turn**, **Tune: Lift** — that run a fixed test move and report where the robot actually ended up. Note the lift is **not on a PID by default**: the lift runs on timed moves and the only knob is the speed, in volts, defaulting to full (`cascade::moveFor(ms, volts)`). Set `cascade_pid_moves` to run the gains; the step-by-step procedure is in the comment above `cascade_kp`.
 
 **Every PID on the robot has a fully automated tuner** (debug-only — set `debug = true` and `default_routine`). Put the robot down, start it, walk away. Each runs the same move over and over, scores it by **ITAE** (the integral of time × |error| over a fixed window, so lingering error costs more than early error), and searches the gains by coordinate descent. Results go to the console *and* the brain screen, so a tune is readable off the robot without a laptop.
 
@@ -220,7 +220,7 @@ For PID specifically, the selector has three tuning routines — **Tune: Drive**
 | 1 | `TunePidTurn` | `turn_kp/ki/kd` | nothing — `turnToAngle` runs one PID | 
 | 2 | `TunePidHeading` | `heading_correction_kp/ki/kd` | a clear lane; good turn gains |
 | 3 | `TunePidDrive` | `distance_kp/ki/kd` | a clear lane; good heading gains |
-| 4 | `TunePidCascade` | `cascade_kp/kf/ki/kd` | clear space around the lift |
+| 4 | `TunePidCascade` | `cascade_kp/kf/ki/kd` | clear space around the lift; needs `cascade_pid_moves = true` |
 
 The heading trial deliberately starts the robot a few degrees **off** its heading before driving — a drive that starts square gives the heading loop nothing to reject, and every candidate would score the same near-zero number.
 
@@ -251,9 +251,9 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Things that will catch you out
 
-**The cascade height sensor lies at the bottom.** The lidar reads ~9999 mm when the claw sits inside its minimum range — which is exactly where the lift rests. That reads as *very high*, not *very low*. **Always call `cascade::height()`** (inches, blind zone handled), never `cascade_height_sensor` directly. This has already caused one real bug: several macros compared the raw millimetre reading against thresholds like `< 15`, so at the bottom `9999 < 15` was false, their raise loop never ran, and they carried on with the lift still down.
+**The cascade lift has no height feedback above ~3 inches.** The lidar is aimed at the second moving stage of the telescopic cascade and loses it a few inches up, so it is a **bottom detector**, not a height signal — no encoder behind it, no limit switch under it. Autons drive the lift with **`cascade::moveFor(msec)`** (positive up, negative down, full speed): a descent ends early on the floor, a raise ends on the clock. `cascade::moveTo(height)` still exists for the bottom few inches, but above the band it can only end on its own timeout. Never read `cascade_height_sensor` directly — it reports ~9999 mm when it sees nothing, which reads as *very high*, not *very low*, and that has already caused one real bug: macros comparing raw millimetres against `< 15` never ran their raise loop.
 
-**Only one thing may drive the cascade motors at a time.** The PID worker, `dropToPin()`, and the driver's L1/L2 loop all coordinate through `cascade::isPidActive()` / `cascade::cancelMove()`. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
+**Only one thing may drive the cascade motors at a time.** The move worker, `dropToPin()`, and the driver's L1/L2 loop all coordinate through `cascade::isPidActive()` / `cascade::cancelMove()`. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
 
 **Some names are load-bearing.** The drivetrain devices, odometry sensors, and drive tuning constants are referenced by name from the motion library in `custom/src/motion/`. They're marked `LIBRARY-REFERENCED NAMES, DO NOT RENAME` in `config/devices.h` and `config/tuning.h`. Everything else in `custom/` is ours and safe to rename.
 
@@ -274,11 +274,11 @@ Both controllers are live at once and either can drive any path. The choice is m
 | `inertial_sensor` | 12 | |
 | `horizontal_tracker` / `vertical_tracker` | 17 / 19 | odometry tracking wheels |
 | `front` / `left` / `right` / `back_sensor` | 16 / 21 / 14 / 5 | wall distance sensors for pose resets |
-| `cascade_height_sensor` | 11 | lift height lidar — read via `cascade::height()` |
+| `cascade_height_sensor` | 11 | lift bottom detector, aimed at the 2nd moving stage — good for ~3 in |
 | `pin_color` | 2 | optical — reads both ends of a pin as it crosses |
 | `post_flip_sensor` | 20 | gates the intake during a color flip |
 
-**3-wire:** `pin_swap` D · `cascade_bottom` E · `claw_piston` F · `claw_position` G · `wing` A
+**3-wire:** `pin_swap` D · `claw_piston` F · `claw_position` G · `wing` A  *(E is free — the lift's limit switch came off with the anti-backdrive string)*
 
 The pistons keep their suffix — the bare names `claw` and `cascade` are already subsystem namespaces, and a global of the same name will not compile.
 

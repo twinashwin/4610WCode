@@ -27,7 +27,7 @@ controller controller_1 = controller();
 
 // Left side is reversed (third argument true) so that positive voltage drives
 // the robot forward on both sides.
-motor left_chassis1 = motor(PORT13, ratio6_1, true);
+motor left_chassis1 = motor(PORT14, ratio6_1, true);
 motor left_chassis2 = motor(PORT4, ratio18_1, true);
 motor left_chassis3 = motor(PORT8, ratio6_1, true);
 
@@ -44,7 +44,7 @@ motor_group right_chassis = motor_group(right_chassis1, right_chassis2, right_ch
 
 // right_cascade is reversed so both lift motors raise the cascade on the same
 // command.
-motor left_cascade = motor(PORT9, ratio6_1, false);
+motor left_cascade = motor(PORT21, ratio6_1, false);
 motor right_cascade = motor(PORT10, ratio6_1, true);
 
 // ============================================================================
@@ -59,15 +59,15 @@ motor intake_motor = motor(PORT1, ratio6_1, true);
 // Odometry sensors
 // ============================================================================
 
-inertial inertial_sensor = inertial(PORT12);
+inertial inertial_sensor = inertial(PORT2);
 
 rotation horizontal_tracker = rotation(PORT17, false);
-rotation vertical_tracker = rotation(PORT19, false);
+rotation vertical_tracker = rotation(PORT9, false);
 
 distance front_sensor = distance(PORT16);
-distance left_sensor = distance(PORT21);
-distance right_sensor = distance(PORT14);
-distance back_sensor = distance(PORT5);
+distance left_sensor = distance(PORT5);
+distance right_sensor = distance(PORT12);
+distance back_sensor = distance(PORT13);
 
 // ============================================================================
 // Cascade height sensor
@@ -75,30 +75,25 @@ distance back_sensor = distance(PORT5);
 
 // Read this through cascade::height() rather than directly -- see the warning
 // in config/devices.h about its two blind zones and the trusted band.
-distance cascade_height_sensor = distance(PORT11);
+distance cascade_height_sensor = distance(PORT20);
 
 // ============================================================================
 // Color sort
 // ============================================================================
 
-optical pin_color = optical(PORT2);
+optical pin_color = optical(PORT3);
 
-distance post_flip_sensor = distance(PORT20);
+distance post_flip_sensor = distance(PORT15);
 
 // ============================================================================
 // Pneumatics (3-wire ports)
 // ============================================================================
 
-// Bottom-of-travel limit switch. Closes when the cascade lands on it, and that
-// is the definition of the bottom -- see subsystems/cascade.h.
-//
-// PLACEHOLDER until the switch is actually on the robot. Confirm the port
-// matches how it gets wired, then set cascade_limit_installed = true in
-// config/tuning.cpp -- until that flag is set nothing reads this, and the lift
-// keeps its old sensor-based bottom.
-limit cascade_bottom = limit(Brain.ThreeWirePort.E);
+// (cascade_bottom, the lift's bottom-of-travel limit switch, was on port E. It
+// came off with the anti-backdrive string that made it unnecessary -- see the
+// note in config/devices.h. E is free.)
 
-digital_out claw_piston = digital_out(Brain.ThreeWirePort.F);
+digital_out claw_piston = digital_out(Brain.ThreeWirePort.H);
 digital_out claw_position = digital_out(Brain.ThreeWirePort.G);
 digital_out pin_swap = digital_out(Brain.ThreeWirePort.D);
 digital_out wing = digital_out(Brain.ThreeWirePort.A);
