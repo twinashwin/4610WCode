@@ -6156,9 +6156,12 @@ tile grid; the route itself is a 2 px `ACCENT` polyline, **green filled dot = st
 end**.
 
 The routes are `previews[]`: per-routine arrays of `RoutePt {int8_t x, y}` waypoints,
-**hand-digested from each routine's motion calls** — sketches that say "this is the top-side
-auton and it ends in the far corner", not simulations. The wall-hit jogs are deliberately kept in
-them, because the toggle-mech hits are part of what the routine does (§25.5). Two consequences:
+**worked out by stepping each routine's motion calls through ideal kinematics** — straight moves
+end on their targets, swings pivot on the held wheel, wall resets change nothing, and a move into
+a wall stops where the robot's front (4.25 in) or back (10.25 in) meets it. They are sketches that
+say "this is the top-side auton and it ends in the far corner", not a record of a real run. The
+wall-hit jogs are deliberately kept in them, because the toggle-mech hits are part of what the
+routine does (§25.5). Two consequences:
 
 - **When a routine changes shape, its preview list must be updated by hand** — nothing checks.
 - A routine with no entry (or an empty one) draws as **"no drive path"** — correct for
@@ -7349,9 +7352,10 @@ struct Entry {
 const Entry table[] = {
     {Routine::Skills,       "Skills",       skills},
     {Routine::AWP,          "AWP",          awpAuto},
-    {Routine::TopCup,       "Top Cup",      topCup},
-    {Routine::BottomCup,    "Bottom Cup",   bottomCup},
+    {Routine::TwoWallCups,  "Two Wall Cups", twoWallCups},
+    {Routine::OtherQuadrant, "Other Quadrant", otherQuadrant},
     {Routine::OneEach,      "One Each",     oneEach},
+    {Routine::DoubleWall,   "Double Wall",  doubleWall},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
     {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
@@ -7478,7 +7482,7 @@ static void startFromBackWall(const char* label, double start_y, double start_he
 }
 ```
 
-Shared verbatim by `topCup`, `bottomCup` and `oneEach`; they differ only in starting Y and heading.
+Used by `oneEach`. `topCup` and `bottomCup` used to share it too; the routines differed only in starting Y and heading.
 
 **Two idioms worth naming:**
 
@@ -7515,9 +7519,10 @@ burning its full time limit pushing on the goal.
 | --- | --- | --- |
 | `skills` | (−66, −4) h=270 | programming skills: preload onto the first goal, swings round to the match loader, then **six pin cups** (four to goals, two to the center), each marked `// pin cup #N`. Lift runs on timed moves (§19.6). **The current `default_routine`.** |
 | `awpAuto` | (60, 4) h=90 | autonomous win point; front-sensor seed, opposite-direction toggle-mech hits, intake running through the opening |
-| `topCup` | (60, −4) h=90 | shared opening → corner work → back out for a second goal |
-| `bottomCup` | (60, 4) h=270 | shared opening → corner work → stop |
+| `twoWallCups` | (−66, −4) h=270 | a copy of `awpAuto`; took `topCup`'s selector slot |
+| `otherQuadrant` | (−4, −66) h=180 | the other quadrant; took `bottomCup`'s selector slot |
 | `oneEach` | (60, 4) h=270 | shared opening → cross for the second cup |
+| `doubleWall` | (−66, −4) h=270 | double wall auton; fills the tenth selector cell |
 | `trackingTest` | (0, 48) h=0 | prints the pose every 3 s forever — push the robot by hand and watch it track |
 | `calibratePID(1..3)` | (0,0,0) | fixed test move + a pose readout |
 | `pathTest` | (0, −60) h=0 | build, print and follow one demo S-curve |
@@ -8135,7 +8140,6 @@ independent and would compound.)
 | `docs/pid-tuning.md` §2 | *"`setIntegralMax(0)` means no limit, not no integral"* | **Inverted.** 0 now means **no integral at all** (§6.6). |
 | `docs/curve-circle.md` | *"implemented in `src/motor-control.cpp`"* | That file is deleted; `curveCircle` lives in `custom/src/motion/curve.cpp`. |
 | `custom/include/autons.h` | *"`awpAuto` — starts at (12, −60) facing 180"* | The implementation seeds `setPos(60, 4, 90)`. |
-| `custom/include/autons.h` | *"`topCup` — starts at (60, 4) facing 270"* | The implementation calls `startFromBackWall("topCup", -4, 90)`. |
 | `custom/src/config/tuning.cpp` | comment block listing the routine table | Duplicated from `autons.cpp`; a second copy that can drift. |
 | **this document** | §16–18 describe the follower as `ramsete.cpp` / `ltv.cpp` only | `custom/src/path/follower.cpp` and `follower.h` exist and are built (the makefile globs), but predate no section here and are **undocumented**. They were also missing from the `.v5code` manifest until the MCL change added them. |
 

@@ -50,10 +50,11 @@ enum class Follower {
 enum class Routine {
   Skills,         // programming skills run
   AWP,            // autonomous win point
-  TopCup,         // top-side cup auton
-  BottomCup,      // bottom-side cup auton
+  TwoWallCups,    // two wall cups auton
+  OtherQuadrant,  // the other quadrant of the field
   OneEach,        // one goal on each cup
-  TrackingTest,   // odometry sanity check: prints pose forever
+  DoubleWall,     // double wall auton
+  TrackingTest,  // odometry sanity check: prints pose forever
   TuneDrive,      // PID tuning: drive forward 48"
   TuneTurn,       // PID tuning: turn / moveToPoint accuracy
   TuneCascade,    // PID tuning: cascade lift up/down/relative sequence

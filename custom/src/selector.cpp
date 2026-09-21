@@ -121,11 +121,18 @@ static void setAlliance(Alliance a) {
 // ============================================================================
 // Route previews
 //
-// Hand-digested waypoint lists for the minimap, in FIELD INCHES (the same
-// frame the routines drive in: +Y far side, +X right, origin at field center).
-// They are sketches of each routine's path -- enough to tell at a glance that
-// the right auton is selected and which side of the field it wants -- not a
-// simulation. When a routine changes shape, update its list here.
+// Waypoint lists for the minimap, in FIELD INCHES (the same frame the
+// routines drive in: +Y far side, +X right, origin at field center). They are
+// sketches of each routine's path -- enough to tell at a glance that the right
+// auton is selected and which side of the field it wants.
+//
+// Each list comes from stepping the routine's motion calls through ideal
+// kinematics: straight drives and point moves end on their targets, swings
+// pivot on the held wheel, wall resets change nothing, and a move into a wall
+// stops where the robot's front (4.25 in) or back (10.25 in) meets it. So a
+// point move aimed past a wall -- moveToPoint(-70, ...) into the loader --
+// draws where the robot actually stops, not the number in the call. When a
+// routine changes shape, update its list here.
 //
 // An empty list draws as "no drive path" (the lift tuners); a single point
 // draws as just the start dot.
@@ -134,21 +141,32 @@ static void setAlliance(Alliance a) {
 struct RoutePt { int8_t x, y; };
 
 static const RoutePt kSkills[] = {
-  {-66, -4}, {-71, -4}, {-66, -4}, {-50, -20}, {-60, -45}, {-60, -58},
-  {-68, -58}, {-60, -58}, {-48, -26}, {-52, -60}, {-64, -60}, {-48, -26},
-  {-52, -60}, {-64, -60}, {-48, -26}};
+  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-46, -24},
+  {-54, -16}, {-37, -20}, {-33, -22}, {-32, -25}, {-32, -40}, {-46, -56},
+  {-52, -59}, {-60, -59}, {-53, -59}, {-48, -26}, {-52, -60}, {-60, -60},
+  {-53, -60}, {-48, -26}, {-52, -60}, {-60, -60}, {-53, -60}, {-48, -26},
+  {-52, -60}, {-60, -60}, {-53, -60}, {-48, -26}, {-52, -60}, {-60, -60},
+  {-53, -60}, {-48, -26}, {-52, -60}, {-60, -61}, {-53, -60}, {-24, -24},
+  {0, 0}};
 static const RoutePt kAwp[] = {
-  {60, 4}, {71, 4}, {60, 4}, {50, 20}, {50, 8}, {56, 13}, {61, 14},
-  {53, 2}, {47, 22}, {47, 4}};
-static const RoutePt kTopCup[] = {
-  {60, -4}, {71, -4}, {60, -4}, {46, 21}, {46, 9}, {51, 14}, {57, 16},
-  {51, 3}, {47, 22}, {40, 15}, {26, 20}, {34, 8}, {47, -20}};
-static const RoutePt kBottomCup[] = {
-  {60, 4}, {71, 4}, {60, 4}, {46, 21}, {46, 9}, {51, 14}, {57, 16},
-  {51, 3}, {47, 22}};
+  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
+  {-54, -16}, {-61, -20}, {-47, -22}, {-55, -21}, {-58, -19}, {-55, -23},
+  {-51, -40}, {-56, -34}, {-51, -12}, {-49, 18}};
+static const RoutePt kTwoWallCups[] = {
+  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
+  {-54, -16}, {-61, -20}, {-47, -22}, {-55, -21}, {-58, 10}, {-64, 18},
+  {-59, 15}, {-47, 23}};
+static const RoutePt kOtherQuadrant[] = {
+  {-4, -66}, {-4, -64}, {-4, -66}, {-4, -62}, {-4, -66}, {-24, -45},
+  {-16, -54}, {-20, -61}, {-19, -58}, {-22, -47}, {-20, -55}, {-25, -49},
+  {-40, -51}, {-36, -55}, {-39, -53}, {-42, -53}, {-23, -48}, {18, -49}};
 static const RoutePt kOneEach[] = {
-  {60, 4}, {71, 4}, {60, 4}, {46, 21}, {42, 10}, {31, 15}, {40, 0},
-  {47, -20}};
+  {60, 4}, {56, 4}, {60, 4}, {56, 4}, {60, 4}, {45, 22}, {53, 13}, {31, 15},
+  {34, 13}, {33, 15}, {39, -8}, {47, -20}};
+static const RoutePt kDoubleWall[] = {
+  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
+  {-54, -16}, {-62, -21}, {-47, -22}, {-52, -22}, {-47, -19}, {-46, -16},
+  {-55, 7}, {-64, 18}, {-60, 20}};
 static const RoutePt kTracking[]  = {{0, 48}};
 static const RoutePt kTuneDrive[] = {{0, 0}, {0, 48}};
 static const RoutePt kTuneTurn[]  = {{24, -24}, {48, -48}};
@@ -156,14 +174,15 @@ static const RoutePt kTuneTurn[]  = {{24, -24}, {48, -48}};
 struct RoutePreview { Routine id; const RoutePt* pts; int n; };
 
 static const RoutePreview previews[] = {
-  {Routine::Skills,    kSkills,    sizeof(kSkills) / sizeof(RoutePt)},
-  {Routine::AWP,       kAwp,       sizeof(kAwp) / sizeof(RoutePt)},
-  {Routine::TopCup,    kTopCup,    sizeof(kTopCup) / sizeof(RoutePt)},
-  {Routine::BottomCup, kBottomCup, sizeof(kBottomCup) / sizeof(RoutePt)},
-  {Routine::OneEach,   kOneEach,   sizeof(kOneEach) / sizeof(RoutePt)},
-  {Routine::TrackingTest, kTracking,  1},
-  {Routine::TuneDrive,    kTuneDrive, 2},
-  {Routine::TuneTurn,     kTuneTurn,  2},
+  {Routine::Skills,        kSkills,        sizeof(kSkills) / sizeof(RoutePt)},
+  {Routine::AWP,           kAwp,           sizeof(kAwp) / sizeof(RoutePt)},
+  {Routine::TwoWallCups,   kTwoWallCups,   sizeof(kTwoWallCups) / sizeof(RoutePt)},
+  {Routine::OtherQuadrant, kOtherQuadrant, sizeof(kOtherQuadrant) / sizeof(RoutePt)},
+  {Routine::OneEach,       kOneEach,       sizeof(kOneEach) / sizeof(RoutePt)},
+  {Routine::DoubleWall,    kDoubleWall,    sizeof(kDoubleWall) / sizeof(RoutePt)},
+  {Routine::TrackingTest,  kTracking,      1},
+  {Routine::TuneDrive,     kTuneDrive,     2},
+  {Routine::TuneTurn,      kTuneTurn,      2},
 };
 
 static const RoutePreview* previewFor(Routine id) {

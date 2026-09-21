@@ -1122,6 +1122,66 @@ double cascade_settle_rate_in_s = 2.8;
 // speed added alongside it is for AUTON moves -- cascade::moveFor(ms, volts)
 // -- and never touches the bumpers.)
 
+// ----- The Y macro: park the lift at a height -----
+//
+// Y is the one driver control that is CLOSED LOOP ON THE LIDAR. PRESS it -- not
+// hold -- and the lift drives to cascade_seek_height_in and stops there, done.
+// It does not correct afterwards; the bumpers move the lift from then on. They
+// stay what they have always been, open loop in whichever direction.
+//
+// This only works because the target sits inside the band the sensor can see
+// (cascade_lidar_max_in, 3.0"). Raise the target past that and the macro has
+// nothing to close a loop around and will never arrive -- if the height you
+// want is up there, it is a cascade::moveFor() on a time, like every other
+// height above the band.
+double cascade_seek_height_in = 0.5;
+
+// Arrival band, in inches. Inside this the macro stops and holds.
+//
+// Tight on purpose: the point of the macro is a repeatable height, and the
+// bang-bang band a moveTo() uses (cascade_move_tolerance_in, 0.5") would accept
+// anywhere from 2.0" to 3.0".
+//
+// IT IS NOT WHAT ENDS THE MOVE, so tightening it does not cause hunting the way
+// it would on a plain bang-bang loop. A tick of travel can be wider than this
+// whole band, so the macro also ends on stepping PAST the target and usually
+// finishes that way. This only decides how close counts as close enough when
+// the lift does happen to land inside it. What governs where it actually parks
+// is cascade_seek_slow_volts.
+double cascade_seek_band_in = 0.1;
+
+// How close to the target the macro slows down, in inches. Inside this it
+// drives at cascade_seek_slow_volts rather than the full 12 V.
+double cascade_seek_slow_in = 0.0;
+
+// The crawl, in volts: what the macro drives at inside cascade_seek_slow_in,
+// and what it lets the lift down at while it is feeling for the band from
+// above.
+//
+// THIS IS THE KNOB THAT DECIDES WHERE THE LIFT ACTUALLY PARKS. The macro stops
+// on the tick it reaches or crosses 2.5", so however far the lift travels in
+// that one tick is how far past the target it ends up: 0.16" at 12 V, a
+// fraction of that here. Lower it if the lift parks consistently past the
+// target; raise it if the last stretch drags, or if friction stalls the lift
+// short of arriving.
+double cascade_seek_slow_volts = 12;
+
+// How long the macro will drive DOWN blind before giving up, in ms.
+//
+// Above cascade_lidar_max_in the sensor reports nothing, so a macro started
+// with the lift up high has to come down to find a reading at all. That descent
+// is safe while the sensor works -- the bottom stop in driveLift() catches it,
+// and the bottom is exactly where the lidar is at its best -- but if the sensor
+// is dead rather than merely out of range, nothing ends it. This does: the
+// macro quits and hands the lift back.
+//
+// THIS IS THE ONLY THING THAT ENDS A BLIND DESCENT. Y is a press, so the driver
+// letting go of the button is not a second line of defence the way it was when
+// Y was a hold. Do not raise it past the time a full-travel descent takes.
+//
+// Long enough to fall the full travel, and no longer.
+double cascade_seek_blind_msec = 2000;
+
 // ----- Raw mode -----
 //
 // When true, the driver's L1/L2 bypass EVERY check the lift has: no controller,
@@ -1497,22 +1557,22 @@ double pidtune_kf_lo = 0.0,  pidtune_kf_hi = 8.0;
 
 // What runs if nobody taps a routine on the selector screen. Set this to
 // whatever auton you would want by default at a competition.
-Routine default_routine = Routine::AWP;
+Routine default_routine = Routine::OtherQuadrant;
 
 //Options:
 /*
 const Entry table[] = {
     {Routine::Skills,       "Skills",       skills},
     {Routine::AWP,          "AWP",          awpAuto},
-    {Routine::TopCup,       "Top Cup",      topCup},
-    {Routine::BottomCup,    "Bottom Cup",   bottomCup},
+    {Routine::TwoWallCups,  "Two Wall Cups", twoWallCups},
+    {Routine::OtherQuadrant, "Other Quadrant", otherQuadrant},
     {Routine::OneEach,      "One Each",     oneEach},
+    {Routine::DoubleWall,   "Double Wall",  doubleWall},
     {Routine::TrackingTest, "Tracking",     trackingTest},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
     {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
     {Routine::TuneCascade,  "Tune: Lift",   tuneCascade},
 };
-
 */
 //Routine default_routine = Routine::TuneCascade;
 

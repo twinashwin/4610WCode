@@ -215,10 +215,30 @@ void dropToPin(double heightIn = -1, double timeLimitMsec = 1500,
 //         driveLift() only ever refuses to go DOWN.
 //   L1 -> full volts down until the lift is on the floor. The same motion an
 //         auton gets from moveFor(-t) or moveTo(0). Goes dead at the bottom.
-//   neither -> stop, unless a move currently owns the motors
-// Manual input always wins: pressing either bumper cancels an active move. Both
-// bumpers are 12 V and nothing scales them -- the per-move speed on moveTo() is
-// for auton moves and never reaches here.
+//   Y  -> A PRESS, not a hold. One press drives the lift to
+//         cascade_seek_height_in (2.5") and STOPS it there; the driver's thumb
+//         is off the button for all of it. It stays stopped -- the macro is
+//         over on arrival and does not correct afterwards. The bumpers are what
+//         move the lift next; pressing Y again while it is still on its way
+//         calls it off.
+//
+//         THE ONE DRIVER CONTROL THAT CLOSES A LOOP ON THE SENSOR, and it only
+//         works because that height is inside the few inches the lidar can see.
+//         Started from higher up it feels its way down until it finds a
+//         reading, capped by cascade_seek_blind_msec so a dead sensor cannot
+//         turn that into a descent into the floor.
+//
+//         It arrives EITHER inside the band OR by stepping past the target --
+//         the second is what usually ends it, because a tick of travel can be
+//         wider than the band. Without that test the lift hunts around 2.5"
+//         instead of stopping on it.
+//
+//         Once parked the idle branch below holds rather than coasts, so the
+//         lift keeps the height the macro left it at. A bumper ends the park.
+//   none of them -> stop, unless a move currently owns the motors
+// Manual input always wins: a bumper or Y cancels an active move. Both bumpers
+// are 12 V and nothing scales them -- the per-move speed on moveTo() is for
+// auton moves and never reaches here.
 void manualControl();
 
 // ===== Tuning telemetry =====

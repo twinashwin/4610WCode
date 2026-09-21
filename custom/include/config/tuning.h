@@ -355,6 +355,15 @@ extern double cascade_settle_rate_in_s;   // in/s below which the lift is settle
 // that 12 lives in manualControl() now. See tuning.cpp.)
 extern double cascade_drop_grace_msec;   // dropToPin's wall-clock safety margin
 
+// The Y macro: hold Y and the lift parks at cascade_seek_height_in, closed loop
+// on the lidar. The only driver control that reads the sensor -- which is also
+// why the target has to stay inside cascade_lidar_max_in. See tuning.cpp.
+extern double cascade_seek_height_in;     // in, where Y parks the lift
+extern double cascade_seek_band_in;       // in, arrival band -- stop and hold
+extern double cascade_seek_slow_in;       // in, how close before it crawls
+extern double cascade_seek_slow_volts;    // V, the crawl
+extern double cascade_seek_blind_msec;    // ms, cap on a blind descent
+
 // Raw mode: L1/L2 drive the motors directly, with every lift check off. Set for
 // the whole match, not bound to a button. See tuning.cpp before using it -- in
 // raw mode the driver is the only bottom stop there is.

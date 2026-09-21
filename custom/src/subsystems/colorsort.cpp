@@ -653,11 +653,19 @@ static void sortTask() {
             (int)colorsort_flip_trigger_mm);
     }
     power = colorsort_default_power_pct;
-
+    // testing a macro rn
+    if (pieceAtFlip()) {
+      wait(100, msec);
+      power = -25;
+      wait(250, msec);
+    }
     // Don't re-arm until this piece has cleared the color sensor
     while (isNear()) {
       wait(colorsort_tick_msec, msec);
     }
+
+
+    
     CSLOG("done   sensor clear, re-armed");
   }
 }

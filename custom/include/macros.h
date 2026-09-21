@@ -11,7 +11,8 @@
 /*    X      printPoint    log the current odom pose to the console            */
 /*                                                                            */
 /*  The rest of the driver controls are their own subsystems, not macros:      */
-/*  R1/Y/Down intake (subsystems/intake.h), L1/L2 lift (subsystems/cascade.h), */
+/*  R1/Down intake (subsystems/intake.h), L1/L2/Y lift (subsystems/cascade.h,  */
+/*  where Y is a press that parks the lift at 2.5"),                           */
 /*  R2/B claw (subsystems/claw.h), left stick drive (subsystems/chassis.h).    */
 /*                                                                            */
 /*  Right and Up are unbound.                                                  */

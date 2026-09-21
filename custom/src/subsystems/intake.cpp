@@ -25,7 +25,6 @@ bool isRunning() { return running; }
 void manualControl() {
   while (true) {
     bool alliance_button = controller_1.ButtonR1.pressing();
-    bool neutral_button = controller_1.ButtonY.pressing();
     bool reverse_button = controller_1.ButtonDown.pressing();
 
     if (reverse_button) {
@@ -37,15 +36,13 @@ void manualControl() {
       intake_motor.spin(reverse, intake_reverse_power_pct, pct);
       running = true;
 
-    } else if (alliance_button || neutral_button) {
-      // Pick what the sorter keeps. R1 wins if somehow both are held, because
-      // "our alliance color" is the safer default -- keeping a neutral pin we
-      // did not mean to keep costs less than flipping out one of ours.
-      if (alliance_button) {
-        colorsort::useAllianceColor();
-      } else {
-        colorsort::setExpected(PieceColor::Yellow);
-      }
+    } else if (alliance_button) {
+      // Our alliance color, always. (Y used to sit alongside this and set the
+      // sorter to neutral/yellow instead; it belongs to the cascade's 2.5"
+      // macro now -- see subsystems/cascade.h. Nothing else ever called
+      // colorsort::setExpected(Yellow), so with Y gone the driver keeps our
+      // color and the sorter flips everything else out.)
+      colorsort::useAllianceColor();
 
       // The sorter owns the speed: normally full, but it drops to a crawl,
       // zero, or negative while it works a wrong-color pin through the flip.

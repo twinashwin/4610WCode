@@ -98,6 +98,10 @@ void runPreAutonomous() {
   // Seed the color sorter. Returns the configured default until somebody taps
   // an alliance on the selector, which calls this again with their choice.
   colorsort::setAlliance(selector::alliance());
+  intake_motor.setStopping(hold);
+  left_cascade.setStopping(hold);
+  right_cascade.setStopping(hold);
+
    controller_1.rumble(".");  // short rumble to say calibration is done
 
 }

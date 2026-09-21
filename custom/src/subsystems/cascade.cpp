@@ -576,6 +576,124 @@ void dropToPin(double heightIn, double timeLimitMsec, double speedVolts) {
 // whatever speed, and takes the motors at 12 V.
 static const double MANUAL_VOLTS = 12;
 
+// What one tick of the Y macro decided.
+enum SeekResult {
+  SEEK_RUNNING,  // still on its way
+  SEEK_PARKED,   // arrived: stopped, holding, and DONE
+  SEEK_LOST      // no reading to work from; hand the lift back
+};
+
+// The macro's state across ticks. Reset by each fresh press of Y.
+struct SeekState {
+  double blind_msec;  // how long it has driven down without a reading
+  double start_err;   // the error it set off with; 0 = no reading yet
+};
+
+/*
+ * seekTick
+ * One tick of the Y macro: drive the lift to heightIn, as the LIDAR reads it,
+ * and stop there.
+ *
+ * ARRIVING ENDS THE MACRO. It stops, holds, returns SEEK_PARKED, and does not
+ * run again until Y is pressed again -- the bumpers are what move the lift
+ * after that. It does not stay and correct: a loop that keeps re-deciding on a
+ * sensor with any jitter in it will twitch the motors forever on a band this
+ * narrow, and a height that is done being reached should be done.
+ *
+ * TWO WAYS TO ARRIVE, AND THE SECOND IS THE IMPORTANT ONE. Inside the band is
+ * the obvious one. Having STEPPED PAST the target is the one that actually ends
+ * most moves: the band is 0.2" wide and a tick of travel can be most or all of
+ * that, so a move that could only finish by landing inside it would sail
+ * through, turn around, sail through the other way, and hunt like that forever.
+ * That is what the first cut of this did on the field. Comparing the error
+ * against the one it set off with catches the crossing whether or not any tick
+ * happened to land in the band -- the same test pidTask() ends a bang-bang move
+ * on, for the same reason.
+ *
+ * This is the one driver control that closes a loop on the sensor, and it can
+ * only exist because cascade_seek_height_in sits inside the three inches the
+ * beam can see. Everything else the driver does is open loop for the reason in
+ * the header: above the band there is no reading to aim at.
+ *
+ * WHY IT STOPS RATHER THAN COASTING. spin() latches -- a tick that issues no
+ * command leaves the motors doing whatever they were doing last. So arriving
+ * has to be an explicit stop(hold). The hold is what keeps the parked height
+ * once the macro is done with it: manualControl()'s idle branch goes on
+ * holding, rather than coasting as it does after a bumper, for exactly as long
+ * as the lift is parked.
+ *
+ * FULL VOLTS, THEN A CRAWL. At 12 V the lift moves about 0.16" per tick, more
+ * than the whole arrival band. The crossing test above means that no longer
+ * costs the macro its ending, but it still costs ACCURACY -- whatever the lift
+ * travels in the tick it crosses on is how far past 2.5" it parks. The crawl is
+ * what keeps that small: inside cascade_seek_slow_in it backs off to
+ * cascade_seek_slow_volts, so the last step is a fraction of a full-speed one.
+ * If the lift parks consistently past the target, that is the number to lower.
+ *
+ * BLIND FROM ABOVE. Started with the lift higher than the beam can see, the
+ * macro knows only "not in the band", and the only direction that can get a
+ * reading back is down. blind_msec is the caller's, zeroed by a fresh press:
+ * it caps that descent so a dead sensor -- indistinguishable from out-of-range
+ * here -- cannot drive the lift into the floor. That cap matters more now than
+ * it did when Y was a hold, because letting go of the button is no longer what
+ * ends the descent.
+ *
+ * Drives through driveLift(), NOT driveLiftRaw(), in raw mode as well. The
+ * bottom stop is what makes the blind descent safe, and a macro that reads the
+ * lidar has nothing to gain from a path that exists for when the lidar is gone.
+ */
+static SeekResult seekTick(double heightIn, SeekState& s) {
+  double h = readLidar();  // -1 = out of the band
+
+  if (h < 0) {
+    if (s.blind_msec >= cascade_seek_blind_msec) {
+      left_cascade.stop(hold);
+      right_cascade.stop(hold);
+      return SEEK_LOST;  // the sensor is not coming back; give the lift up
+    }
+    s.blind_msec += motion_tick_msec;
+    driveLift(-cascade_seek_slow_volts);  // feel for the band from above
+    return SEEK_RUNNING;
+  }
+
+  s.blind_msec = 0;  // the sensor has the lift
+
+  double err = heightIn - h;  // + = the target is above us
+
+  // Which way the approach set off, latched on its FIRST READING rather than on
+  // the press -- a press from above the band has no reading to take a direction
+  // from until the blind descent finds one.
+  if (s.start_err == 0) s.start_err = err;
+
+  // There: inside the band, or stepped past the target. See the two-ways-to-
+  // arrive block above for why the second test is the one that matters.
+  if (fabs(err) <= cascade_seek_band_in || err * s.start_err < 0) {
+    left_cascade.stop(hold);
+    right_cascade.stop(hold);
+    return SEEK_PARKED;
+  }
+
+  double volts = (fabs(err) <= cascade_seek_slow_in) ? cascade_seek_slow_volts
+                                                     : MANUAL_VOLTS;
+  driveLift(err > 0 ? volts : -volts);
+  return SEEK_RUNNING;
+}
+
+/*
+ * idleStop
+ * What manualControl() does with the motors when nothing is commanding them.
+ *
+ * HOLD ONLY IF THE Y MACRO PARKED THE LIFT. Everywhere else this coasts, which
+ * is what releasing a bumper has always done and is not changing. But a parked
+ * lift coasting is a macro that drives to 2.5" and then lets the lift leave
+ * it -- so for as long as the park stands, the idle branch keeps the hold the
+ * macro finished on. A bumper, or another press of Y, ends it.
+ */
+static void idleStop(bool parked) {
+  left_cascade.stop(parked ? hold : coast);
+  right_cascade.stop(parked ? hold : coast);
+}
+
 /*
  * manualControl
  * THREAD. Runs the lift off the L1/L2 bumpers.
@@ -606,7 +724,41 @@ static const double MANUAL_VOLTS = 12;
  * it. Read the block on the flag in tuning.cpp before turning it on.
  */
 void manualControl() {
+  // The Y macro's state. seeking is the macro owning the lift; it survives the
+  // button being released, which is the whole point of a press rather than a
+  // hold. parked outlives the macro itself: it is what keeps the idle branch
+  // holding 2.5" after the macro has stopped and gone away.
+  bool seeking = false;
+  bool parked = false;
+  SeekState seek = {0, 0};
+  bool y_was_down = false;
+
   while (true) {
+    // Y IS A PRESS, NOT A HOLD: a rising edge starts the macro, and the lift
+    // goes on seeking 2.5" with the button long since let go.
+    //
+    // Edge-detected here rather than with the waitForRelease() the wing and
+    // claw toggles use, because those threads have nothing to do while they
+    // block and this one does -- blocking until release would stop driving the
+    // lift for as long as the driver's thumb was down, in the middle of the
+    // move the press just asked for.
+    bool y_down = controller_1.ButtonY.pressing();
+    if (y_down && !y_was_down) {
+      // Pressing again while it runs cancels it. A macro that can only be
+      // called off by grabbing a bumper is one the driver cannot simply undo.
+      // Cancelling does not stop the motors here -- clearing the flag drops
+      // through to the idle branch below, which does it on this same tick.
+      //
+      // A press also ends any park: whether it is starting a fresh approach or
+      // calling one off, the lift is no longer sitting on a height the macro
+      // finished, so the idle branch goes back to coasting.
+      seeking = !seeking;
+      parked = false;
+      seek.blind_msec = 0;
+      seek.start_err = 0;
+    }
+    y_was_down = y_down;
+
     if (cascade_raw_mode) {
       // ===== Raw mode =====
       //
@@ -619,35 +771,57 @@ void manualControl() {
       if (pid_active) cancelMove();
 
       if (controller_1.ButtonL2.pressing()) {
+        seeking = parked = false;  // a bumper always takes the lift back
         driveLiftRaw(MANUAL_VOLTS);
       } else if (controller_1.ButtonL1.pressing()) {
         // Down at full volts with nothing watching for the floor. The driver is
         // the bottom stop here.
+        seeking = parked = false;
         driveLiftRaw(-MANUAL_VOLTS);
+      } else if (seeking) {
+        // The macro reads the lidar, so raw mode does not change it. Raw mode
+        // governs the two bumpers; a height this one cannot see is a height it
+        // cannot go to either way.
+        SeekResult r = seekTick(cascade_seek_height_in, seek);
+        if (r != SEEK_RUNNING) {
+          seeking = false;
+          parked = (r == SEEK_PARKED);  // hold 2.5"; a give-up holds nothing
+        }
+
       } else {
         // No move can own the motors in this mode, so the idle branch does not
         // need the guard the normal one below has.
-        left_cascade.stop();
-        right_cascade.stop();
+        idleStop(parked);
       }
       wait(motion_tick_msec, msec);
       continue;
     }
 
     if (controller_1.ButtonL2.pressing()) {
+      seeking = parked = false;  // a bumper always takes the lift back
       if (pid_active) cancelMove();
       driveLift(MANUAL_VOLTS);  // up, all the way to the top
 
     } else if (controller_1.ButtonL1.pressing()) {
+      seeking = parked = false;
       if (pid_active) cancelMove();
       // Down at full volts. driveLift() swallows it once atBottom(), and holds
       // rather than coasting, so a driver leaning on L1 at the floor does
       // nothing at all.
       driveLift(-MANUAL_VOLTS);
 
+    } else if (seeking) {
+      // Same as the bumpers: the driver's button beats whatever move owned the
+      // motors, or the two would fight for them tick by tick.
+      if (pid_active) cancelMove();
+      SeekResult r = seekTick(cascade_seek_height_in, seek);
+      if (r != SEEK_RUNNING) {
+        seeking = false;
+        parked = (r == SEEK_PARKED);  // hold 2.5"; a give-up holds nothing
+      }
+
     } else if (!pid_active) {
-      left_cascade.stop();
-      right_cascade.stop();
+      idleStop(parked);
     }
     wait(motion_tick_msec, msec);
   }

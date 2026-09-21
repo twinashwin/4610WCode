@@ -113,8 +113,8 @@ static void pathTest() {
 // The routine table
 //
 // This is the list the selector screen draws, in this order. The grid in
-// selector.cpp holds 10 cells and this table fills 9 of them -- there is room
-// for one more before the grid there has to grow.
+// selector.cpp holds 10 cells and this table fills all 10 -- the next routine
+// means growing GRID_ROWS there first.
 //
 // The fourth column is which path follower the routine drives its trajectories
 // with. Follower::Default means "whatever `path_follower` in config/tuning.cpp
@@ -127,9 +127,10 @@ static void pathTest() {
 const Entry table[] = {
     {Routine::Skills,       "Skills",       skills,       Follower::Default},
     {Routine::AWP,          "AWP",          awpAuto,      Follower::Default},
-    {Routine::TopCup,       "Top Cup",      topCup,       Follower::Default},
-    {Routine::BottomCup,    "Bottom Cup",   bottomCup,    Follower::Default},
+    {Routine::TwoWallCups,  "Two Wall Cups", twoWallCups, Follower::Default},
+    {Routine::OtherQuadrant, "Other Quadrant", otherQuadrant, Follower::Default},
     {Routine::OneEach,      "One Each",     oneEach,      Follower::Default},
+    {Routine::DoubleWall,   "Double Wall",  doubleWall,   Follower::Default},
     {Routine::TrackingTest, "Tracking",     trackingTest, Follower::Default},
     {Routine::TuneDrive,    "Tune: Drive",  tuneDrive,    Follower::Default},
     {Routine::TuneTurn,     "Tune: Turn",   tuneTurn,     Follower::Default},
@@ -199,7 +200,7 @@ const char* name(Routine id) {
 
 /*
  * startFromBackWall
- * The opening topCup, bottomCup and oneEach all share, verbatim: seed the pose,
+ * The opening oneEach uses: seed the pose,
  * snap it off the back wall, drive back into the toggle mech twice to trip it,
  * then drive onto the first goal and open the claw on it.
  *
@@ -210,8 +211,8 @@ const char* name(Routine id) {
  * them honest. Do not delete or shorten the hits on the theory that odometry
  * no longer needs them -- odometry never needed them.
  *
- * The three differed only in their starting Y and heading, which are the
- * arguments. awpAuto deliberately does NOT use this -- it seeds off the FRONT
+ * The routines that shared it differed only in their starting Y and heading,
+ * which are the arguments. awpAuto deliberately does NOT use this -- it seeds off the FRONT
  * sensor, hits the toggle on the opposite side, and runs the intake through
  * the opening, so folding it in here would mean four flags and a helper that
  * does nothing recognisable.
@@ -292,48 +293,53 @@ void skills() {
   resetPositionFront();
   resetPositionLeft();
   telemetry::printPos();
-  intake_motor.spin(fwd, 12, volt);
-  cascade::moveFor(300);         // preload
+  wing.set(true);
+  cascade::moveFor(500);         // preload
   driveTo(-2, 500, false);
   driveTo(15, 400, true, 12);
   intake_motor.stop();
   driveTo(-4, 700, false);
   driveTo(15, 400, true, 12);
-  turnToPoint(-46, -24, -1, 1000);
-  moveToPoint(-46, -24, -1, 1000, true, 5);
+   turnToPoint(-46, -24, -1, 1000);
+  moveToPoint(-46, -24, -1, 1000, true, 3);
  // moveToPoint(-50, -20, -1, 1500, trfalseue, 12);
-  wait(400, msec);
-  cascade::moveFor(-1000);       // preload
-  wait(1, sec);
+  wait(300, msec);
+  cascade::moveFor(-500);       // preload
+  wait(250, msec);
   claw::open();
-wait(1, sec);
+wait(250, msec);
+ // moveToPoint(-50, -20, -1, 1500, trfalseue, 12);
   telemetry::printPos();
 std::cout << "Goal pos ^" << std::endl;
-   driveTo(12, 1000, true);
+   driveTo(12, 1000, false);
   cascade::moveFor(-1000);       // preload
 
-  swing(280, left, -1, 2000, true);
+  swing(280, left, -1, 2000, false);
   driveTo(-15, 2000, true);
   swing(0, right, -1, 2000, true);
-  cascade::moveTo(1.5, 1000);
+  //cascade::moveTo(1.5, 1000);
   driveTo(-15, 1000, true);
   boomerang(-52, -59, -1, 90, 0.2, 3000, true, 9);
 
   turnToAngle(90, 1000);
     telemetry::printPos();
+    cascade::moveTo(2, 1000);
   std::cout << "Match loader pos ^" << std::endl;
 
   // pin cup #1
   moveToPoint(-70, -58, -1, 2000);
+
   driveTo(-12, 1000);
   claw::close();
+
   wait(500, msec);
   driveTo(7, 1000);
-  cascade::moveFor(600);        // pin cup #1
+  cascade::moveFor(1000);        // pin cup #1
+  wait(500, msec);
   resetPositionRight();
   resetPositionBack();
   turnToPoint(-48, -26, -1, 1000, 7);
-  moveToPoint(-48, -26, -1, 2000, true, 5);
+  moveToPoint(-48, -26, -1, 1500, true, 5);
   resetPositionRight();
   telemetry::printPos();
   std::cout << "Goal pos ^" << std::endl;
@@ -347,20 +353,24 @@ std::cout << "Goal pos ^" << std::endl;
   telemetry::printPos();
   cascade::moveFor(-1000);       // pin cup #2
   moveToPoint(-52, -60, 1, 2000);
-    cascade::moveTo(2, 1000);
+   cascade::moveTo(2, 1000);
   turnToAngle(90, 1000);
   driveTo(-12, 1000);
   claw::close();
+  driveTo(-3, 400);
   wait(500, msec);
+  
   driveTo(7, 1000);
   resetPositionRight();
   resetPositionBack();
-  cascade::moveFor(1000);        // pin cup #2
+  cascade::moveFor(1750);   
+    wait(1000, msec);
+     // pin cup #2
   turnToPoint(-48, -26, -1, 1000, 7);
   moveToPoint(-48, -26, -1, 2000, true, 5);
     telemetry::printPos();
   std::cout << "Goal pos ^" << std::endl;
-  cascade::moveFor(-500);       // pin cup #2
+  cascade::moveFor(-750);       // pin cup #2
   wait(1, sec);
   claw::open();
   
@@ -375,16 +385,20 @@ std::cout << "Goal pos ^" << std::endl;
   turnToAngle(90, 1000);
   driveTo(-12, 1000);
   claw::close();
+    driveTo(-3, 400);
+
   wait(500, msec);
   driveTo(7, 1000);
   resetPositionRight();
   resetPositionBack();
-  cascade::moveFor(1500);        // pin cup #3
+  cascade::moveFor(2000); 
+    wait(750, msec);
+       // pin cup #3
   turnToPoint(-48, -26, -1, 1000, 7);
   moveToPoint(-48, -26, -1, 2000, true, 5);
     telemetry::printPos();
   std::cout << "Goal pos ^" << std::endl;
-  cascade::moveFor(-300);       // pin cup #3
+  cascade::moveFor(-600);       // pin cup #3
   wait(1, sec);
   claw::open();
 
@@ -394,15 +408,21 @@ std::cout << "Goal pos ^" << std::endl;
     cascade::moveFor(-1000);       //
   telemetry::printPos();
   moveToPoint(-52, -60, 1, 2000);
-    cascade::moveTo(2, 1000);
+  wait(500, msec);
+      cascade::moveTo(2, 1000);
+
   turnToAngle(90, 1000);
   driveTo(-12, 1000);
   claw::close();
+    driveTo(-3, 400);
+
   wait(500, msec);
   driveTo(7, 1000);
   resetPositionRight();
   resetPositionBack();
-  cascade::moveFor(1750);        // pin cup #4
+  cascade::moveFor(2000);
+    wait(1250, msec);
+        // pin cup #4
   turnToPoint(-48, -26, -1, 1000, 7);
   moveToPoint(-48, -26, -1, 2000, true, 5);
     telemetry::printPos();
@@ -421,11 +441,14 @@ std::cout << "Goal pos ^" << std::endl;
   turnToAngle(90, 1000);
   driveTo(-12, 1000);
   claw::close();
+    driveTo(-3, 400);
+
   wait(500, msec);
   driveTo(7, 1000);
   resetPositionRight();
   resetPositionBack();
-  cascade::moveFor(2000);        // pin cup #4
+  cascade::moveFor(2500);        // pin cup #4
+  wait(1750, msec);
   turnToPoint(-48, -26, -1, 1000, 7);
   moveToPoint(-48, -26, -1, 2000, true, 5);
     telemetry::printPos();
@@ -433,30 +456,31 @@ std::cout << "Goal pos ^" << std::endl;
   cascade::moveFor(-300);       // pin cup #4
   wait(1, sec);
   claw::open();
-
-  // midgoal #1
+  driveTo(12, 1000);
+   cascade::moveFor(-1000);
+   turnToPoint(0, 0, -1, 1000);
+   moveToPoint(0, 0, -1, 1000, false, 12);
 // match load upsidedown
-   driveTo(5, 1000);
-  turnToAngle(180, 1000);
-  cascade::moveFor(-1000);       //
-  telemetry::printPos();
-  moveToPoint(-52, -60, 1, 2000);
-  turnToAngle(86, 1000);
-  driveTo(-12, 1000);
-  claw::close();
-  wait(500, msec);
-  driveTo(7, 1000);
-  resetPositionRight();
-  resetPositionBack();
-  cascade::moveFor(2000);        // mid goal #1
-  turnToPoint(0, 0, -1, 1000);
-  moveToPoint(-24, -24, -1, 2000, false);
-    turnToPoint(0, 0, -1, 1000);
-    moveToPoint(0, 0, -1, 2000, false);
+  //  driveTo(5, 1000);
+  // turnToAngle(180, 1000);
+  // cascade::moveFor(-1000);       //
+  // telemetry::printPos();
+  // moveToPoint(-52, -60, 1, 2000);
+  // turnToAngle(86, 1000);
+  // driveTo(-12, 1000);
+  // claw::close();
+  // wait(500, msec);
+  // driveTo(7, 1000, false, 12);
+  
+  // cascade::moveFor(1000);        // mid goal #1
+  // turnToPoint(0, 0, -1, 1000);
+  // moveToPoint(-24, -24, -1, 2000, false, 12);
+  //   turnToPoint(0, 0, -1, 1000);
+  //   moveToPoint(0, 0, -1, 2000, true, 6);
 
-  cascade::moveFor(-1000);       // mid goal #1
-  wait(1, sec);
-  claw::open();
+  // cascade::moveFor(-1000);       // mid goal #1
+  // wait(1, sec);
+  // claw::open();
 
 //   // mid goal #2
 //   turnToPoint(-48, -60, 1, 1000);
@@ -480,6 +504,86 @@ std::cout << "Goal pos ^" << std::endl;
 
 
 void awpAuto() {
+    setPos(-66, -4, 270);
+  resetPositionFront();
+  resetPositionLeft();
+  telemetry::printPos();
+  wing.set(true);
+
+  cascade::moveFor(300);         // preload
+  driveTo(-2, 500, false);
+  driveTo(15, 400, true, 12);
+  driveTo(-4, 700, false);
+  driveTo(15, 400, true, 12);
+  wing.set(false);
+  turnToPoint(-46, -24, -1, 1000);
+  moveToPoint(-46, -24, -1, 750);
+ // moveToPoint(-50, -20, -1, 1500, trfalseue, 12);
+  wait(300, msec);
+  cascade::moveFor(-500);       // preload
+  wait(250, msec);
+  claw::open();
+wait(250, msec);
+  telemetry::printPos();
+std::cout << "Goal pos ^" << std::endl;
+   driveTo(12, 1000, true);
+  cascade::moveFor(-1000);    
+  claw::open();
+   // swing(180, right, 1, 1000, false);
+   turnToPoint(-69, -24, -1, 1000);
+    moveToPoint(-69, -24, -1, 1000, false, 6);
+    swing(90, right, -1, 1000, true, 6);
+    //intake_motor.stop();
+  //   driveTo(-8, 1000, true, 8);
+  claw::close();
+  cascade::moveFor(700, 9);
+  telemetry::motionMark("across to the corner");
+
+    //swing(270, right, -1, 800, true, 12);
+turnToAngle(270, 1000, false, 6);
+  moveToPoint(-48, -22, -1, 1000, true, 6);
+  driveTo(-1, 500, false, 12);
+  cascade::moveFor(-500);
+  resetPositionFront();
+  resetPositionLeft();
+  claw::open();
+  wait(400, msec);
+  driveTo(8, 1000, false, 12);
+  swing(315, left, 1, 1000, false, 12);
+  cascade::moveFor(150);
+  driveTo(-5, 1000, true, 12);
+  turnToPoint(-51, -40, -1, 1000, 12);
+  moveToPoint(-51, -40, -1, 1000, true, 5);
+  //moveToPoint(-53, -42, -1, 4000, true, 4);
+  //driveTo(-5, 1000, true, 3);
+  claw::close();
+  wait(250, msec);
+
+  cascade::moveFor(1000);
+  turnToAngle(315, 1000, false, 12);
+  driveTo(5, 1000, false, 12);
+  swing(15, left, 1, 1000, false, 12);
+  driveTo(20, 1000, false, 12);
+  moveToPoint(-49, 18, -1, 2000, true, 8);
+  cascade::moveFor(-1000);
+  claw::open();
+
+
+    
+ //driveTo(3, 1000, false, 12);
+//resetPositionBack();
+//resetPositionLeft();
+telemetry::printPos();
+
+// (The rest of this routine -- a second-goal sequence and several earlier
+// attempts -- is in docs/auton-archive.md.)
+}
+/*
+ * twoWallCups
+ * Two wall cups auton. A copy of awpAuto: starts at (-66, -4) facing 270,
+ * seeded off the front and left walls.
+ */
+void twoWallCups() {
     setPos(-66, -4, 270);
   resetPositionFront();
   resetPositionLeft();
@@ -511,13 +615,13 @@ std::cout << "Goal pos ^" << std::endl;
     //intake_motor.stop();
   //   driveTo(-8, 1000, true, 8);
   claw::close();
-  cascade::moveFor(700, 9);
+  cascade::moveFor(1000);
   telemetry::motionMark("across to the corner");
 
     //swing(270, right, -1, 800, true, 12);
+    driveTo(-1, 500, false, 12);
 turnToAngle(270, 1000, false, 6);
-  moveToPoint(-48, -24, -1, 1000, true, 8);
-  wait(500, msec);
+  moveToPoint(-48, -24, -1, 750, true, 6);
   driveTo(-1, 500, false, 12);
   cascade::moveFor(-500);
   resetPositionFront();
@@ -525,24 +629,17 @@ turnToAngle(270, 1000, false, 6);
   claw::open();
   wait(400, msec);
   driveTo(8, 1000, false, 12);
-  swing(315, left, 1, 1000, false, 12);
-  cascade::moveFor(100);
-  driveTo(-5, 1000, true, 12);
-  turnToPoint(-52, -41, -1, 1000, 12);
-  moveToPoint(-52, -41, -1, 1000, true, 5);
-  //moveToPoint(-53, -42, -1, 4000, true, 4);
-  //driveTo(-5, 1000, true, 3);
-  claw::close();
-  wait(250, msec);
-
-  cascade::moveFor(1000);
-  turnToAngle(315, 1000, false, 12);
-  driveTo(5, 1000, false, 12);
-  swing(15, left, 1, 1000, false, 12);
-  driveTo(20, 1000, false, 12);
-  moveToPoint(-47, 18, -1, 2000, true, 8);
-  cascade::moveFor(-1000);
-  claw::open();
+turnToPoint(-58, 13, -1, 1000);
+moveToPoint(-58, 13, -1, 1000, true, 12);
+   turnToPoint(-69, 28, -1, 1000);
+    moveToPoint(-69, 28, -1, 1000, false, 6);
+    swing(90, right, -1, 1000, true, 6);
+    claw::close();
+  cascade::moveFor(800);
+  turnToAngle(270, 1000, false, 6);
+  moveToPoint(-55, 26, -1, 1000, true, 6);
+  driveTo(-1, 500, false, 12);
+  cascade::moveFor(-500);
 
 
     
@@ -550,108 +647,88 @@ turnToAngle(270, 1000, false, 6);
 //resetPositionBack();
 //resetPositionLeft();
 telemetry::printPos();
-
-// (The rest of this routine -- a second-goal sequence and several earlier
-// attempts -- is in docs/auton-archive.md.)
-}
-/*
- * topCup
- * Top cup auton. Starts at (60, -4) facing 90, backed against the wall. Shares
- * startFromBackWall()'s opening with bottomCup and oneEach, then works the goal
- * into the corner and goes back out for a second one.
- */
-void topCup() {
-  startFromBackWall("topCup", -4, 90);
-
-   telemetry::motionMark("turn and clear");
-   swing(180, right, 1, 1000, false);
-   driveTo(12, 1000);
-
-   //intake_motor.stop();
-  swing(210, right, -1, 1000);
-//   driveTo(-8, 1000, true, 8);
- //claw::close();
-
-telemetry::motionMark("across to the corner");
-
-driveTo(-7, 1000, false, 6);
-  swing(270, right, -1, 1000, true, 6);
-
- driveTo(-4, 1000, true, 6);
- wait(500, msec);
- claw::close();
- driveTo(1, 1000);
- wait(500, msec);
- cascade::moveTo(12, 1000);
-
-  turnToAngle(210, 1000);
- driveTo(14, 1000, false);
- boomerang(47, 22, -1, 135, 0.4, 4000, true, 8);
- driveTo(-1, 1000, true, 12);
- cascade::moveTo(0, 1000);
- wait(500, msec);
- claw::open();
- wait(500, msec);
- driveTo(10, 1000, false, 12);
- swing(110, left, -1, 1000);
- moveToPoint(26, 20, -1, 2000, true);
- swing(135, left, -1, 1000);
- driveTo(-2, 1000, true, 4);
- claw::close();
- wait(500, msec);
- cascade::moveTo(15, 1000);
- boomerang(47, -20, -1, -45, 0.4, 2000, true, 8);
- cascade::moveTo(0, 1000);
- claw::open();
-
- 
-
 }
 
 /*
- * bottomCup
- * Bottom cup auton. Starts at (60, 4) facing 270, backed against the wall.
- * Same opening as topCup (see startFromBackWall), through the first goal and
- * the corner, then stops.
+ * otherQuadrant
+ * Auton for the other quadrant of the field. Took bottomCup's slot on the
+ * selector. Starts at (-4, -66) facing 180, seeded off the front and right
+ * walls.
  */
-void bottomCup() {
-  startFromBackWall("bottomCup", 4, 270);
+void otherQuadrant() {
+  setPos(-4, -66, 180);
+  resetPositionRight();
+  resetPositionFront();
+  telemetry::printPos();
+  wing.set(true);
+  cascade::moveFor(300);         // preload
+driveTo(-2, 500, false);
+  driveTo(15, 400, true, 12);
+  intake_motor.stop();
+  wing.set(false);
+  driveTo(-4, 700, false);
+  driveTo(15, 400, true, 12);
+  turnToPoint(-24, -48, -1, 1000);
+  moveToPoint(-24, -48, -1, 1000);
+ // moveToPoint(-50, -20, -1, 1500, trfalseue, 12);
+  wait(300, msec);
+  resetPositionRight();
+  cascade::moveFor(-500);       // preload
+  claw::open();
+wait(250, msec);
+  telemetry::printPos();
+std::cout << "Goal pos ^" << std::endl;
+   driveTo(12, 1000, true);
+  cascade::moveFor(-1000);    
+  claw::open();
+  
+  turnToPoint(-28, -72, -1, 1000);
+    moveToPoint(-28, -72, -1, 1000, false, 6);
+    swing(0, left, -1, 1000, true, 6);
+    //intake_motor.stop();
+  //   driveTo(-8, 1000, true, 8);
+  claw::close();
+  cascade::moveFor(1250);
+  telemetry::motionMark("across to the corner");
 
-   telemetry::motionMark("turn and clear");
-   swing(180, right, 1, 1000, false);
-   driveTo(12, 1000);
+    //swing(270, right, -1, 800, true, 12);
+    driveTo(-1, 500, false, 12);
+turnToAngle(180, 1000, false, 6);
+  moveToPoint(-24, -48, -1, 750, true, 6);
+  driveTo(-1, 500, false, 12);
+  cascade::moveFor(-750, 8);
+  resetPositionFront();
+  resetPositionLeft();
+  claw::open();
+  wait(400, msec);
 
-   //intake_motor.stop();
-  swing(210, right, -1, 1000);
-//   driveTo(-8, 1000, true, 8);
- //claw::close();
+  driveTo(8, 1000, false, 12);
+  cascade::moveFor(-500);
+turnToPoint(12, -58, -1, 600);
+moveToPoint(12, -58, -1, 1000, true, 12);
+resetPositionRight();
+   turnToPoint(26, -69, -1, 600);
+    moveToPoint(26, -69, -1, 1000, false, 6);
+    swing(0, right, -1, 500, true, 6);
+    claw::close();
+  cascade::moveFor(1000);
+  turnToAngle(180, 1000, false, 6);
+  moveToPoint(24, -55, -1, 750, true, 6);
+  driveTo(-1, 500, false, 12);
+  cascade::moveFor(-500);
 
-telemetry::motionMark("across to the corner");
 
-driveTo(-7, 1000, false, 6);
-  swing(270, right, -1, 1000, true, 6);
-
- driveTo(-4, 1000, true, 6);
- wait(500, msec);
- claw::close();
- driveTo(1, 1000);
- wait(500, msec);
- cascade::moveTo(12, 1000);
-
-  turnToAngle(210, 1000);
- driveTo(14, 1000, false);
- boomerang(47, 22, -1, 135, 0.4, 4000, true, 8);
- driveTo(-1, 1000, true, 12);
- cascade::moveTo(0, 1000);
- wait(500, msec);
- claw::open();
- wait(500, msec);
-
+    
+ //driveTo(3, 1000, false, 12);
+//resetPositionBack();
+//resetPositionLeft();
+telemetry::printPos();
 }
+
 /*
  * oneEach
  * One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
- * Same opening as topCup (see startFromBackWall), then crosses for the second.
+ * Opens with startFromBackWall(), then crosses for the second.
  */
 void oneEach() {
   startFromBackWall("oneEach", 4, 270);
@@ -666,6 +743,68 @@ void oneEach() {
   boomerang(47, -20, -1, -45, 0.4, 2000);
   cascade::moveTo(0, 1000);
 
+}
+
+/*
+ * doubleWall
+ * Double wall auton. Starts at (-66, -4) facing 270, seeded off the front and
+ * left walls.
+ */
+void doubleWall() {
+  setPos(-66, -4, 270);
+  resetPositionFront();
+  resetPositionLeft();
+  telemetry::printPos();
+wing.set(true);
+  cascade::moveFor(300);         // preload
+  driveTo(-2, 500, false);
+  driveTo(15, 400, true, 12);
+  intake_motor.stop();
+  driveTo(-4, 700, false);
+  driveTo(15, 400, true, 12);
+  turnToPoint(-46, -24, -1, 1000);
+  moveToPoint(-46, -24, -1, 750);
+ // moveToPoint(-50, -20, -1, 1500, trfalseue, 12);
+  wait(300, msec);
+  cascade::moveFor(-500);       // preload
+  wait(250, msec);
+  claw::open();
+  wait(250, msec);
+  telemetry::printPos();
+std::cout << "Goal pos ^" << std::endl;
+   driveTo(12, 1000, true);
+  cascade::moveFor(-1000);    
+  claw::open();
+   // swing(180, right, 1, 1000, false);
+   turnToPoint(-67, -24, -1, 1000);
+   cascade::moveFor(100);
+    moveToPoint(-67, -24, -1, 1000, false, 6);
+    swing(90, right, -1, 1000, true, 6);
+    //intake_motor.stop();
+  //   driveTo(-8, 1000, true, 8);
+  claw::close();
+  cascade::moveFor(700, 9);
+  telemetry::motionMark("across to the corner");
+
+    //swing(270, right, -1, 800, true, 12);
+turnToAngle(270, 1000, false, 6);
+  moveToPoint(-48, -22, -1, 1000, true, 6);
+  driveTo(-1, 500, false, 12);
+  cascade::moveFor(-500);
+  resetPositionFront();
+  resetPositionLeft();
+  claw::open();
+  wait(100, msec);
+  driveTo(5, 1000, false, 12);
+  swing(180, left, 1, 1000, false, 12);
+  moveToPoint(-55, 7, -1, 2000, true, 12);
+  wait(100, msec);
+  resetPositionFront();
+  turnToPoint(-69, 24, -1, 1000);
+  moveToPoint(-69, 24, -1, 1000, false, 6);
+  swing(90, left, -1, 1000, true, 6);
+  claw::close();
+  cascade::moveFor(1000);
 }
 
 // ============================================================================

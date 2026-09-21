@@ -28,14 +28,19 @@ namespace intake {
 
 // THREAD. The driver's intake loop:
 //   R1   -> intake, sorting for our alliance color
-//   Y    -> intake, sorting for neutral (yellow) pins
 //   Down -> reverse the roller at full power, no sorting
 //   none -> stop
-// R1 and Y run the roller the same way; they differ only in what the color
-// sorter keeps. Holding R1 always means "our color", so it is correct on either
-// alliance without the driver thinking about it.
+// R1 always means "our color", so it is correct on either alliance without the
+// driver thinking about it.
 //
-// Down wins over both, and does not go through colorsort::intakePower() at all.
+// THE DRIVER HAS NO NEUTRAL-PIN BUTTON. Y was it -- the same roller, the sorter
+// set to yellow instead -- and Y is the cascade's 2.5" macro now. It was the
+// only caller of colorsort::setExpected(Yellow) anywhere, so what the driver
+// gives up is the ability to KEEP a yellow pin: R1 intakes it and the sorter
+// flips it straight back out. Right and Up are still unbound if this wants a
+// button again.
+//
+// Down wins over R1, and does not go through colorsort::intakePower() at all.
 // It is the eject/unjam command: the driver is overriding the sorter, so the
 // sorter does not get a say in the speed.
 void manualControl();

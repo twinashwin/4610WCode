@@ -64,14 +64,17 @@ void skills();
 // Autonomous win point. Starts at (12, -60) facing 180.
 void awpAuto();
 
-// Top cup auton. Starts at (60, 4) facing 270, backed against the wall.
-void topCup();
+// Two wall cups auton. A copy of awpAuto; starts at (-66, -4) facing 270.
+void twoWallCups();
 
-// Bottom cup auton. Starts at (60, 4) facing 270, backed against the wall.
-void bottomCup();
+// Auton for the other quadrant of the field. Starts at (-4, -66) facing 180.
+void otherQuadrant();
 
 // One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
 void oneEach();
+
+// Double wall auton. Starts at (-66, -4) facing 270.
+void doubleWall();
 
 // Odometry sanity check: prints the pose to the console every 3 seconds,
 // forever. Push the robot around by hand and watch the numbers track.
