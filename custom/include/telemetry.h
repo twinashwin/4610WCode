@@ -2,9 +2,8 @@
 /*                                                                            */
 /*  telemetry.h                                                               */
 /*                                                                            */
-/*  Everything that exists purely to tell you what the robot thinks it is      */
-/*  doing: the live debug screen, pose printing, and the cascade move watcher  */
-/*  used while tuning the lift PID.                                           */
+/*  Everything that exists purely to tell you what the robot thinks it is     */
+/*  doing: pose printing and the motion log.                                  */
 /*                                                                            */
 /*  None of this affects how the robot behaves. It is safe to comment any of   */
 /*  it out.                                                                   */
@@ -26,24 +25,6 @@ void printPos();
 // diagnostics used when checking odometry against a tape measure.
 void printPosController();
 
-// Watch an active cascade move: streams target / height / error / output to the
-// brain screen and the console every 50 ms until the move finishes, then
-// settles and logs the final error. Blocking; used by the cascade tuning
-// routine. `label` tags the console lines so a sequence of moves can be told
-// apart.
-void watchCascadeMove(const char* label);
-
-// Start streaming EVERYTHING about the lift to the console as CSV, 20 lines a
-// second, as a background thread. For diagnosing THE SENSOR rather than the
-// gains: the lidar raw, what the subsystem accepted of it, and the dropout and
-// reject counters. The lift has one height source, so a dropout is not a
-// degraded reading, it is no reading -- which is what this is for finding.
-//
-// Only runs when `debug` is true. Drive the lift up and down on L1/L2 and copy
-// the whole capture out of the terminal -- one run over the full travel shows
-// any dropout pattern there is.
-void startCascadeLog();
-
 // ----------------------------------------------------------------------------
 // Drive motion log
 //
@@ -57,7 +38,7 @@ void startCascadeLog();
 // implementation in telemetry.cpp for what every column means.
 // ----------------------------------------------------------------------------
 
-// Print a run banner -- battery, alliance, and every gain the drive uses --
+// Print a run banner -- battery and every gain the drive uses --
 // and restart the move numbering, so a capture says which robot state produced
 // it and two runs of the same auton can be read side by side. Call it once at
 // the top of an auton.
@@ -68,6 +49,14 @@ void startMotionRun(const char* name);
 // the pose going into them, which is what says whether a bad landing was the
 // move's fault or the fault of whatever put the robot there.
 void motionMark(const char* label);
+
+// claw::grabOnSight() just closed the claw on a piece claw_sensor saw at
+// dist_in (armed for within_in). Called from the move's own thread, so it lands
+// inside that move's capture, stamped with the move's t -- the CSV's first
+// column -- and the pose where the piece was seen. ends_move says whether the
+// move stops here (grabOnSight(true)) or carries on to its target. The one
+// call in this section that prints whether or not `motion_log` is on.
+void clawGrab(double dist_in, double within_in, bool ends_move);
 
 // Open a capture. `kind` names the motion function. For point moves pass the
 // target coordinate, its final angle, and point_target = true; for driveTo /
@@ -87,6 +76,36 @@ void motionTick(double err, double out, double head_target, double hout,
 // When `exit` is true this waits 150 ms first so the final pose is read after
 // the robot has stopped rolling.
 void motionEnd(const char* reason, bool exit);
+
+// ----------------------------------------------------------------------------
+// turnToPoint log
+//
+// turnToPoint() has its own capture instead of the drive columns above,
+// because the question it has to answer is different: when the robot ends up
+// not facing the point, was it the TURN (overshoot, coasting, timing out) or
+// the POSE (odometry aiming it at the wrong place)? So it logs the live target,
+// the PID split into P/I/D, the motors' real speed, how far odometry thinks the
+// robot slid during an in-place turn, and what the tracking wheels imply about
+// their offsets. The summary splits the final aim error into those causes.
+//
+// Same switch as the rest: no-ops unless `motion_log` is true. Not scored --
+// nothing tunes against turnToPoint, so lastMove() is left alone. See the block
+// comment over the implementation in telemetry.cpp for every column.
+// ----------------------------------------------------------------------------
+
+// Open the capture. `target_deg` is the heading turnToPoint is about to aim at.
+void turnPointBegin(double px, double py, int dir, double target_deg,
+                    double max_output, double time_limit_msec);
+
+// One control tick. `target_deg` is this tick's (live) target, `heading` the
+// sample the PID used; `out` is the PID's volts before the clamp, `cmd` after.
+void turnPointTick(double target_deg, double heading, double err_rate,
+                   double p, double i, double d, double out, double cmd);
+
+// Close the capture and print the summary. Call AFTER stopping the chassis and
+// BEFORE releasing is_turning: it waits 150 ms to measure the coast with nothing
+// else driving, then reads the target off the settled pose.
+void turnPointEnd(const char* reason);
 
 // ----------------------------------------------------------------------------
 // Per-move scoring

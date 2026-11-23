@@ -19,9 +19,8 @@
 /*    Odometry internals .............. velocity filter, epsilons, timeouts    */
 /*    The live heading graph .......... the diagnostic trace turns draw        */
 /*    Path following .................. feedforward, profile, Ramsete, LTV     */
-/*    Cascade lift .................... gains, the lidar band, the bottom stop */
-/*    Color sort ...................... hue bands and the flip sequence        */
-/*    Intake .......................... roller powers and the auto-load        */
+/*    Cascade lift .................... the in/deg scale, the bottom, the band */
+/*    Claw ............................ jaw and roller run times              */
 /*    Driver control .................. stick scaling, poll rate, start pose   */
 /*    Path follower internals ......... kS bands, battery comp, table solve    */
 /*    Match-day defaults .............. what runs if nobody taps the selector  */
@@ -37,11 +36,13 @@
 // Distance between the middles of the left and right drive wheels, in inches.
 // Used to convert a turn angle into wheel travel. If turns consistently
 // overshoot or undershoot by a fixed percentage, measure this again.
-double distance_between_wheels = 11.5;
+double distance_between_wheels = 9.75;
 
 // Inches of robot travel per one motor revolution:
 //   (motor-to-wheel gear ratio) * (wheel diameter) * pi
-// 36:48 gearing on a 2.75" wheel here. If driveTo(24) consistently travels a
+// Blue 600 rpm motors geared 36:48 to 450 rpm at the wheel, on a 2.75" wheel.
+// Every drive motor is on this gearing, so the group encoder average driveTo()
+// reads is on a true inches scale. If driveTo(24) consistently travels a
 // different distance, this is the number to correct.
 double wheel_distance_in = (36.0 / 48.0) * 2.75 * M_PI;
 
@@ -56,6 +57,12 @@ double wheel_distance_in = (36.0 / 48.0) * 2.75 * M_PI;
 // whole job is to break static friction at the end of a move. Without it a
 // stopped robot with an inch of error is asked for 1.1 V and simply does not
 // move -- logged doing exactly that on a driveTo(-1), which travelled 0.00".
+//
+// REBUILD NOTE: these were tuned on the previous six-motor mixed-cartridge
+// drive, whose group encoder read about 22% short of true inches, so a real
+// inch of error used to reach this loop as 0.78 in. The rebuilt four-motor
+// all-blue drive reports true inches and has less torque, so the effective
+// stiffness and the plant have both changed. Re-run TunePidDrive.
 double distance_kp = 1.1, distance_ki = 0.05, distance_kd = 8;
 
 // Derivative for the POINT moves (moveToPoint, boomerang) only. driveTo and
@@ -76,8 +83,8 @@ double distance_kp = 1.1, distance_ki = 0.05, distance_kd = 8;
 double point_distance_kd = 2;
 
 // PID for turning in place. Error is in degrees, output is in volts.
-double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
-
+//double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
+double turn_kp = 0.8, turn_ki = 0.01, turn_kd = 2.8755;
 // PID that keeps the heading steady during a straight move, and holds heading
 // while stationary when heading_correction is true.
 double heading_correction_kp = 0.6, heading_correction_ki = 0,
@@ -94,19 +101,28 @@ bool using_horizontal_tracker = true;
 bool using_vertical_tracker = true;
 
 // Tracker positions, in inches, from a top-down view of the robot facing
-// straight up the field.
+// straight up the field ("front" = the end positive drive volts drive toward).
 // Vertical distance from robot center to the horizontal tracker
 // (positive = the wheel is behind center).
-double horizontal_tracker_dist_from_center = 3;
+//
+// SIGN-FLIPPED 2026-11-16, with the two pods' reversed flags in
+// config/devices.cpp: Tune: Odom measured -3.8775 and +0.6781 under the old
+// flags, and a pod's offset changes sign with its flag. Same magnitudes, so
+// re-run Tune: Odom (default_routine = Routine::TuneTrackers) to confirm.
+double horizontal_tracker_dist_from_center = 3.8775;   // ~3.9" behind center
 // Horizontal distance from robot center to the vertical tracker
 // (positive = the wheel is right of center).
-double vertical_tracker_dist_from_center = 0;
+double vertical_tracker_dist_from_center = -0.6781;    // ~0.7" left of center
 
 // Tracking wheel diameters, in inches. Wrong values here scale odometry
 // linearly -- if the pose drifts by a constant percentage over a long drive,
 // measure these.
-double horizontal_tracker_diameter = 2.059;
-double vertical_tracker_diameter = 2.059;
+//
+// Measured 2026-10-02: pushed 72 in along a straight edge on the tiles, the
+// vertical tracker turned 11.39 rev, so 72 / (11.39 * pi) = 2.012. The
+// horizontal wheel is the same wheel and takes the same value.
+double horizontal_tracker_diameter = 2.012;
+double vertical_tracker_diameter = 2.012;
 
 // ============================================================================
 // Distance-sensor mounting offsets
@@ -120,19 +136,34 @@ double vertical_tracker_diameter = 2.059;
 // Example: a sensor dead-center but 6.5" forward of robot center would be
 //   offsetX = 0.0, offsetY = 6.5
 //
+// ONE NUMBER PER SENSOR CARRIES THE RESET: the one along its beam -- X for left
+// and right, Y for front and back. Square to a wall, the robot's center is the
+// reading plus that offset from the wall, so an error in it is the same error
+// in the reset. The other number only matters when the robot is angled to the
+// wall (an inch of it is ~0.2 in at 10 degrees). To measure the beam one: put
+// the robot square to a wall, measure wall to robot center, read the sensor
+// ("Dist" rows, DEVICES tab, in mm), and subtract.
+//
 // Set both offsets of any sensor you are not using to 0.
 
-double front_sensor_offsetX = 4.3;   // 7 7/16" right of center
-double front_sensor_offsetY = -1.0;    // 1/4" behind center
+// PLACEHOLDERS: not measured. resetPositionFront() / resetPositionBack() put
+// the robot center ON the sensor's face until these are set, so do not call
+// them before then. (The values that were here were for the old mounting.)
+double front_sensor_offsetX = 0;
+double front_sensor_offsetY = 0;
 
-double left_sensor_offsetX = -5;     // 1 1/4" left of center
-double left_sensor_offsetY = -1.5;   // 1 11/16" behind center
+// Measured 2026-11-16: square to a wall on the robot's right, center 6.5 in
+// from it, the right sensor read 2.1 in -- so its face is 4.4 in right of
+// center. The left is mounted as its mirror image. Y not measured (0).
+double left_sensor_offsetX = -4.4;
+double left_sensor_offsetY = 0;
 
-double right_sensor_offsetX = 5.0;     // 1 1/4" right of center
-double right_sensor_offsetY = -1.5;  // 1 13/16" behind center
+double right_sensor_offsetX = 4.4;
+double right_sensor_offsetY = 0;
 
-double back_sensor_offsetX = -4.3;   // 7 9/16" left of center
-double back_sensor_offsetY = -3.0;     // 6 1/4" behind center
+// PLACEHOLDERS, as front above.
+double back_sensor_offsetX = 0;
+double back_sensor_offsetY = 0;
 
 // ============================================================================
 // Field geometry
@@ -415,7 +446,7 @@ double stall_timeout_msec = 350;
 // exit = true) spends an extra 150 ms settling so the final error is measured
 // after the robot has actually stopped rolling rather than mid-coast. That is
 // 150 ms of auton time per move, and the printing itself costs loop time.
-bool motion_log = false;
+bool motion_log = true;
 
 // ============================================================================
 // Motion loop and slew
@@ -444,7 +475,7 @@ double chain_drive_volts = 24;
 //
 // See the units note at the top of include/pid.h. These shape HOW every loop
 // computes its terms; the gains themselves are elsewhere in this file.
-
+//
 // The tick ki and kd are expressed against, in seconds. Matches
 // motion_tick_msec, and should keep matching it.
 //
@@ -729,11 +760,13 @@ double vel_filter_alpha = 0.30;
 // tuner::characterize() (Routine::TuneSysId with debug = true) and paste its
 // output over them.
 //
-// Where they come from: the blue motors free-run at 600 rpm, which is
-// 600/60 * 6.4795 = 64.8 in/s, but the geared-up green middle motors cap the
-// drivetrain nearer 48 in/s, so kV ~= (12 - kS)/48 ~= 0.23. For kA, roughly
-// 15 lb accelerating at 60 in/s^2 needs about 0.26 V across the drive, so
-// 0.26/60 ~= 0.004.
+// Where they came from: the previous six-motor drive's geared-up green middle
+// motors capped it nearer 48 in/s, so kV ~= (12 - kS)/48 ~= 0.23; for kA,
+// roughly 15 lb accelerating at 60 in/s^2 needs about 0.26 V across the drive,
+// so 0.26/60 ~= 0.004. The rebuilt drive is four blue motors geared to 450 rpm,
+// free-running at 600/60 * 6.4795 = 64.8 in/s with no slower cartridge holding
+// it back, so the real kV is likely lower than this and kA, with four motors
+// moving the robot instead of six, higher. Characterize; do not guess.
 double drive_kS = 1.0, drive_kV = 0.220, drive_kA = 0.0045;
 
 // The same model for rotation. A tank drive SCRUBS its wheels when it turns,
@@ -743,8 +776,8 @@ double drive_kS = 1.0, drive_kV = 0.220, drive_kA = 0.0045;
 double drive_kS_ang = 1.5, drive_kV_ang = 1.35, drive_kA_ang = 0.070;
 
 // Proportional gain on per-side wheel velocity error, in volts per (in/s).
-// This is the follower's inner loop: it is what absorbs battery sag and the
-// green motors' speed knee, both of which make the feedforward optimistic.
+// This is the follower's inner loop: it is what absorbs battery sag and
+// whatever else makes the straight-line feedforward optimistic.
 // Raise it if the logged velocity sits consistently under the profile; lower
 // it if the drive buzzes at a steady speed.
 double drive_kP_vel = 0.15;
@@ -755,7 +788,7 @@ double drive_kP_vel = 0.15;
 // budget numbers, not capability numbers: leave headroom, because a profile the
 // robot cannot actually achieve makes the follower fall behind its reference
 // and every correction it then applies is chasing a phantom.
-double path_max_vel = 40;        // in/s -- deliberately below the greens' knee
+double path_max_vel = 40;        // in/s -- a budget, well under the 64.8 in/s free speed
 double path_max_accel = 55;      // in/s^2
 double path_max_decel = 65;      // in/s^2 magnitude; brakes beat accelerates
 
@@ -888,510 +921,228 @@ double sysid_min_wall_in = 20;
 bool sysid_sd_capture = true;
 
 // ============================================================================
-// Cascade height moves
+// Cascade lift
 // ============================================================================
+//
+// THE HEIGHT IS THE FOUR CASCADE MOTORS' OWN ENCODERS -- the winch rotation
+// sensor is gone. pre-auton zeroes all four once, with the lift on the floor.
+// Each motor's degrees become inches through its own number below, and the
+// height is the MEDIAN of the motors that are plugged in, so one motor that
+// reads wrong cannot move it (a motor that loses power and comes back restarts
+// its count at 0). Every move is bang-bang on that height, at 12 V unless the
+// call passes fewer volts; there is no PID and no lidar. See
+// subsystems/cascade.h.
 
-// How a moveTo gets to its height: bang-bang on the lidar, or the PID below.
+// The calibration: how many degrees each motor turned while the lift rose
+// cascade_ref_in inches from the floor.
 //
-// FALSE, the default, means a height move is as simple as it can be -- full
-// cascade_move_volts toward the target until the height lands inside
-// cascade_move_tolerance_in, then stop(hold). No gains, no integral, no
-// derivative, nothing to tune but the two numbers under this one. It is worth
-// having because the lidar reads the height directly: with an absolute
-// measurement the only question a move has to answer is "am I there yet", and
-// that does not need a controller.
+// Measured 2026-11-08: at 44 in the brain's device screen read 1662 on port 5,
+// -1655 on 18, 1723 on 21, and -575 on 2 (the 5.5 W). Entered WITHOUT the sign
+// -- the device screen ignores the reversed flags, the program does not, and
+// in the program all four count the same way going up.
 //
-// What it costs: the lift arrives at whatever speed it was asked for and stops
-// dead, so it overshoots by however far the momentum carries it -- roughly one
-// tick of travel, about 0.16" at 12 V. Pass a lower speed to a height that has
-// to be precise rather than slowing every move down.
+// To re-measure: power on with the lift down, raise it on L2 to a height you
+// can put a tape on (the claw, not a stage), and read each motor's degrees
+// off the brain's device screen. Put the height in cascade_ref_in and the
+// four readings, signs dropped, here.
 //
-// TRUE restores the closed-loop move: cascade_kp/ki/kd, the integral and
-// tolerance envelope below, and the cascade_kf feedforward. That code is all
-// still here and still compiled -- this flag only picks which loop
-// cascade.cpp's worker runs. Targets, units and the non-blocking protocol are
-// identical either way. TuneCascade only measures anything with it set.
-bool cascade_pid_moves = false;
+// A reading too SMALL fails safe: that motor says the lift is higher than it
+// is, so moves stop short. Too large over-drives, bounded only by the move's
+// time limit and, going up, cascade_top_deg.
+double cascade_ref_in = 44;
+double cascade_left_ref_deg = 1655;   // left_cascade,  PORT18
+double cascade_mid_ref_deg = 1723;    // mid_cascade,   PORT21
+double cascade_right_ref_deg = 1662;  // right_cascade, PORT5
+double cascade_half_ref_deg = 575;    // half_cascade,  PORT2 (5.5 W)
 
-// Default speed of a lift move, in volts: what a move runs at when its call
-// does not say. Any call can override it -- cascade::moveFor(ms, volts),
-// cascade::moveTo(h, ms, volts) -- and the subsystem clamps to 12.
+// LIFT DEGREES -- the unit of cascade_bottom_deg, cascade_top_deg, the
+// toggle_*_deg values below and "Deg" on the DEBUG tab -- are degrees of a
+// blue cascade motor: the height in inches over the three blue motors' mean
+// inches-per-degree. Up is positive, so "Deg" reads about what ports 5 and 21
+// show on the device screen (port 18 shows it negative).
 //
-// Full speed, because the lift spends most of an auton in a hurry. To make ONE
-// move gentler, pass volts to that call; lowering this slows every move that
-// does not name a speed.
-double cascade_move_volts = 12;
+// These were WINCH-SENSOR degrees until 2026-11-08. The motors turn about 1.49
+// lift degrees per old winch degree (44 in / 1680 deg now, against 45 in /
+// 1150 deg measured on the sensor), so cascade_top_deg and the toggle's
+// degree values were multiplied by that to keep the same travel.
 
-// Arrival band of a bang-bang move, in inches. Inside it the move is done.
+// THE BOTTOM, in lift degrees. At or below this every down command is refused
+// and the lift holds -- a move, a moveFor(-t) descent, and the driver's L1
+// alike. This is the anti-backdrive: once the winch turns past the point where
+// the lift is resting on the floor, the string goes slack, re-wraps the other
+// way round the spool, and the next "down" hauls the lift UP with the motors
+// reading ever more negative. Nothing below this line can be trusted, so
+// nothing is allowed to go there -- except the toggle macro's stroke, which
+// the user wants past it (toggle_stroke_deg, below). toggle_stroke_deg is
+// absolute, not measured from this value.
 //
-// Deliberately wider than the PID's cascade_tolerance_in: this band gets
-// CROSSED, not settled into. At 12 V the lift covers roughly 0.16" per 10 ms
-// tick, so a much tighter band can be stepped straight over between two
-// samples. The move still ends when that happens -- the worker also stops the
-// moment the error changes sign -- but it ends further past the target than the
-// band alone suggests.
+// 0 is exactly where pre-auton zeroed it. RAISE it (to +5..+20) if the winch
+// keeps turning after the lift has visibly landed -- string stretch means the
+// motors read a few degrees above 0 with the lift already on the floor. LOWER
+// it only if a descent stops visibly short of the ground. Never negative.
+double cascade_bottom_deg = -INFINITY;
+
+// THE TOP, in lift degrees. At or above this every up command is refused and
+// the lift holds -- a move, a moveFor(+t) raise, and the driver's L2 alike --
+// so nothing drives the lift into its hard stop. moveTo() targets are clamped
+// to it too (1940 deg is about 50.8 in at the calibration above; it was 1300
+// winch-sensor degrees). At 12 V the lift carries a tick or two of travel past
+// this before hold catches it, so keep it at least that far under the hard
+// stop.
+double cascade_top_deg = 1940;
+
+// Arrival band of a height move, in inches. Inside it the move is done.
+//
+// Gets CROSSED, not settled into: the worker also ends a move the moment the
+// error changes sign, so the band only decides how close counts as close when
+// a tick happens to land inside it. At 12 V the lift covers a tick's worth of
+// travel per 10 ms, and that -- not this -- is what sets the overshoot. Must
+// stay above zero.
 double cascade_move_tolerance_in = 0.5;
 
-// ============================================================================
-// Cascade lift PID gains
-// ============================================================================
-//
-// Read only while cascade_pid_moves is set. See it above.
 
-// Height PID for the cascade: error in inches (the lidar's, see below), output
-// in volts.
-//
-// Tune with the TuneCascade routine on the selector:
-//   1. Start with kd = 0, ki = 0. If the lift crawls or stops short, raise
-//      cascade_kp ~50% per run; if it overshoots or oscillates, back off ~25%.
-//      Goal: a fast approach with at most one small overshoot.
-//   2. Add cascade_kd (start around 5x kp, step +5) until the overshoot damps
-//      out. Jitter means the derivative is amplifying sensor noise -- lower kd,
-//      or loosen the tolerances further down.
-//   3. Only if up-moves consistently settle short: try cascade_kf = 1.0 V
-//      first, otherwise ki = 0.02-0.05. The lift holds its height with
-//      stop(hold) after arrival, so a small steady-state error is not fatal.
-double cascade_kp = 3.0, cascade_ki = 0.05, cascade_kd = 18;
-
-// Constant gravity feedforward in volts, added to every PID output. Positive
-// pushes the lift up. Compensates for the lift's weight so the PID does not
-// have to build the whole holding voltage out of error.
-double cascade_kf = 1.0;
 
 // ============================================================================
-// The lidar
+// Claw
 // ============================================================================
 //
-// ONE SENSOR, READ STRAIGHT. cascade_height_sensor is the height and the
-// bottom, and nothing dead-reckons behind it.
-//
-// WHAT IT MEASURES: the SECOND moving stage of the telescoping cascade, which
-// is what the beam is aimed at. That stage's travel is proportional to the
-// claw's height, not equal to it, and every number in this section is in the
-// sensor's units -- so is every auton target. Nothing converts, and nothing
-// should start to.
-//
-// ----- The conversion, for reading numbers off the robot -----
-//
-//     claw height (real inches) ~= 1.5 * lidar + 1.3
-//     lidar reading             ~= (claw height - 1.3) / 1.5
-//
-// MEASURED: the claw at 38" reads 24.5 on the sensor. The 1.5 is the stage
-// ratio -- the third stage moves three units for every two of the second, which
-// is what a continuously-rigged cascade does -- and the 1.3 is the sensor
-// offset already documented below (it shows 0 with the lift about 1.3" up). One
-// measurement, but it lands exactly on the number the mechanism's geometry
-// predicts (1.5 * 24.5 + 1.3 = 38.05), which is what makes one enough.
-//
-// THIS IS FOR HUMANS, not for the code. It exists so a height measured with a
-// tape can be turned into a target and vice versa. Do not add a converter: the
-// whole point of writing everything in the sensor's units is that there is one
-// scale in the system.
-//
-// (The encoder fusion that used to live here is gone: cascade_in_per_rev, the
-// trust band's floor cascade_lidar_min_in, the jump gate cascade_lidar_jump_in
-// with its re-sync timer and stability window, the cascade_sync_* rate limits,
-// the cascade_scale_* live in/rev estimator, and cascade_encoder_only. All of
-// them existed because the beam had no one stage it could hold onto: above ~13"
-// a DIFFERENT stage crossed it and got ranged instead, at half the right speed.
-// The mount was rebuilt to track the second stage through the whole travel. See
-// the block at the top of subsystems/cascade.cpp.)
-//
-// (So are the limit switch's numbers: cascade_limit_installed,
-// cascade_limit_release_msec, cascade_bottom_backstop_rev, the
-// cascade_reseat_* creep and cascade_land_settle_msec. The switch was there
-// because the string could pay out its slack at the floor and re-wrap the other
-// way around the spool; the anti-backdrive string prevents that, so the bottom
-// is a height again -- cascade_bottom_stop_in below.)
+// The ratchet claw: one 5.5 W motor at 12 V. Forward opens it; reverse closes
+// it and, once it is shut, runs the rollers. Driver control holds it closing
+// (rollers in) except while R2 is held, which opens it. See subsystems/claw.h.
 
-// The V5 distance sensor reports ~9999 mm when it sees no object, which would
-// look like a 390" height. At or above this, the reading is treated as "nothing
-// there" rather than as a measurement.
-double cascade_lidar_invalid_mm = 9000;
+// A piece closer than this to the claw lidar, in inches, stops the rollers --
+// and ends a move claw::grabOnSight() armed. Measured from the sensor's face,
+// not the claw: hold a piece where the rollers should stop and read "Piece" in
+// the CLAW column of the DEBUG tab. The sensor is only good to about half an
+// inch this close, so leave that much margin.
+double claw_piece_in = 5;
 
-// THE SENSOR'S RANGE, in inches: how far up the lift the beam can still see it.
-//
-// Where the lidar ended up mounted it loses the lift after about three inches of
-// travel, and that is the whole reason the lift is driven on TIMES rather than
-// heights (cascade::moveFor). Inside this band the reading is good and it
-// answers the one question worth asking -- is the lift on the floor. Outside it
-// there is no reading, cascade::sensorValid() goes false, and nothing pretends
-// otherwise.
-//
-// This is not a gate protecting a height signal any more; it is a statement
-// about the hardware. Set it a little BELOW where the reading actually stops
-// being trustworthy, so a marginal reading at the edge of the beam's reach
-// cannot be mistaken for the floor. Raise it if the mount improves.
-double cascade_lidar_max_in = 3.0;
+// A pincup this close to the claw lidar, in inches, stops the claw motor
+// whenever it would spin closed -- before it is fully shut, or with the rollers
+// running -- and holds. Not while opening. Inside claw_piece_in, which only
+// stops the rollers once the claw is shut.
+double claw_stop_in = 1;
 
-// Minimum objectRawSize() a reading must have to be believed, or 0 to disable.
-//
-// The sensor's own signal strength separates the lift from anything else the
-// beam might catch: across a full capture the lift returned 47-62 and every
-// false reading returned 3-23, with nothing in between. It keys on the
-// reflection itself rather than on where the lift is supposed to be, which is
-// what makes it worth keeping now that nothing else can second-guess a reading.
-//
-// Readings that report size -1 (unknown, seen only within a couple of inches of
-// the sensor) are NOT rejected: no false target has ever reported one.
-double cascade_lidar_min_size = 35;
-
-// (cascade_sensor_lost_msec lived here: how long the sensor could stay blind
-// before the height stopped being believed, after which a move gave up and down
-// commands were refused. Removed, because being blind is now the NORMAL state --
-// the lift spends all but the bottom three inches of its travel out of the
-// sensor's range. A timer measuring that would fire on every single cycle, and
-// refusing down commands on it would mean the lift could never be lowered.)
-
-// ----- Travel limits -----
-
-// Ceiling on a moveTo() target, in lidar inches. Vestigial: the sensor cannot
-// see past cascade_lidar_max_in, so any target above that is already a timed
-// move in disguise and this clamp changes nothing about what the lift does. It
-// is left in so a wild number cannot be handed to the height loop.
-//
-// The real ceiling is the hard stop, and the thing that respects it is the
-// DURATION in a moveFor() call. See the note on moveFor in subsystems/cascade.h.
-double cascade_max_height_in = 50;
-
-// Height the claw is lowered to by cascade::dropToPin(). Measure it once: raise
-// the lift until the claw sits on the pin and read "Lift" off the debug screen.
-// Pass an argument to dropToPin() to override it for one call.
-double cascade_pin_height_in = 3.0;
-
-// ----- The bottom -----
-//
-// THE BOTTOM IS A HEIGHT AGAIN, and the lidar is at its best reading it: with
-// the lift on the ground the sensor reads 0.04" and tracks smoothly up from
-// there, so this is very nearly a plain height above the floor.
-//
-// It used to be a limit switch, because the string on the winch could pay out
-// its slack at the floor and re-wrap the other way around the spool, hauling
-// the lift back up and taking the height reference with it -- a failure worth
-// answering with a physical contact rather than a reading. The anti-backdrive
-// string prevents the re-spooling, so what is left for this to do is stop the
-// lift when it has arrived instead of grinding it into the floor.
-//
-// Every down command is refused at or below this: a move, dropToPin, and the
-// driver's L1 alike. Raise it if the lift lands hard; lower it if a descent
-// stops visibly short of the ground.
-double cascade_bottom_stop_in = 0.75;
-
-// How much slack to allow when deciding a move has bottomed out with nowhere
-// lower to go, in inches. This is what ends a moveTo(0): the down command is
-// already refused, and without this the move would sit at the stop until its
-// timeout.
-double cascade_bottom_arrive_in = 0.5;
-
-// ----- The height PID's envelope -----
-//
-// Read only while cascade_pid_moves is set. The gains are cascade_kp/ki/kd
-// above; these are what "arrived" means and how much authority the integral
-// gets.
-//
-// The voltage needed to hold the lift grows with extension (~2.7 V low, ~6+ V
-// near the top), so the integral must be allowed to wind up to ~8 V and to
-// accumulate from ~5" out, which is the up-move stall zone.
-double cascade_integral_max_volts = 8;
-double cascade_integral_range_in = 5;
-
-// Arrival tolerances in inches, and how long the height has to hold inside each
-// one, in ms.
-double cascade_tolerance_in = 0.25;
-double cascade_big_tolerance_in = 0.75;
-double cascade_small_settle_msec = 50;
-double cascade_big_settle_msec = 250;
-
-// How slowly the lift must be moving to count as arrived, in INCHES PER SECOND.
-//
-// Replaced cascade_derivative_tolerance, which compared the gain-scaled
-// derivative: at 0.5 against cascade_kd = 18 it implied 2.8 in/s, which on a
-// lift that free-falls at ~16 in/s was a real and fairly tight gate. This is
-// that same 2.8, said in units that do not move when cascade_kd does.
-double cascade_settle_rate_in_s = 2.8;
-
-// ----- Driver control -----
-
-// (cascade_manual_volts lived here: what the L1/L2 bumpers commanded, in volts.
-// Removed rather than left at 12. THE DRIVER'S LIFT IS FULL POWER, ALWAYS --
-// going up the motors fight gravity the whole way, and going down they are
-// chasing the floor, so there is nothing to ramp toward and nothing a smaller
-// number buys. Leaving it as a knob meant a value that should never be anything
-// but 12 could be dialed down and quietly slow the driver's lift for a match.
-// The 12 is in manualControl() now, where the reason for it is. The per-move
-// speed added alongside it is for AUTON moves -- cascade::moveFor(ms, volts)
-// -- and never touches the bumpers.)
-
-// ----- The Y macro: park the lift at a height -----
-//
-// Y is the one driver control that is CLOSED LOOP ON THE LIDAR. PRESS it -- not
-// hold -- and the lift drives to cascade_seek_height_in and stops there, done.
-// It does not correct afterwards; the bumpers move the lift from then on. They
-// stay what they have always been, open loop in whichever direction.
-//
-// This only works because the target sits inside the band the sensor can see
-// (cascade_lidar_max_in, 3.0"). Raise the target past that and the macro has
-// nothing to close a loop around and will never arrive -- if the height you
-// want is up there, it is a cascade::moveFor() on a time, like every other
-// height above the band.
-double cascade_seek_height_in = 0.5;
-
-// Arrival band, in inches. Inside this the macro stops and holds.
-//
-// Tight on purpose: the point of the macro is a repeatable height, and the
-// bang-bang band a moveTo() uses (cascade_move_tolerance_in, 0.5") would accept
-// anywhere from 2.0" to 3.0".
-//
-// IT IS NOT WHAT ENDS THE MOVE, so tightening it does not cause hunting the way
-// it would on a plain bang-bang loop. A tick of travel can be wider than this
-// whole band, so the macro also ends on stepping PAST the target and usually
-// finishes that way. This only decides how close counts as close enough when
-// the lift does happen to land inside it. What governs where it actually parks
-// is cascade_seek_slow_volts.
-double cascade_seek_band_in = 0.1;
-
-// How close to the target the macro slows down, in inches. Inside this it
-// drives at cascade_seek_slow_volts rather than the full 12 V.
-double cascade_seek_slow_in = 0.0;
-
-// The crawl, in volts: what the macro drives at inside cascade_seek_slow_in,
-// and what it lets the lift down at while it is feeling for the band from
-// above.
-//
-// THIS IS THE KNOB THAT DECIDES WHERE THE LIFT ACTUALLY PARKS. The macro stops
-// on the tick it reaches or crosses 2.5", so however far the lift travels in
-// that one tick is how far past the target it ends up: 0.16" at 12 V, a
-// fraction of that here. Lower it if the lift parks consistently past the
-// target; raise it if the last stretch drags, or if friction stalls the lift
-// short of arriving.
-double cascade_seek_slow_volts = 12;
-
-// How long the macro will drive DOWN blind before giving up, in ms.
-//
-// Above cascade_lidar_max_in the sensor reports nothing, so a macro started
-// with the lift up high has to come down to find a reading at all. That descent
-// is safe while the sensor works -- the bottom stop in driveLift() catches it,
-// and the bottom is exactly where the lidar is at its best -- but if the sensor
-// is dead rather than merely out of range, nothing ends it. This does: the
-// macro quits and hands the lift back.
-//
-// THIS IS THE ONLY THING THAT ENDS A BLIND DESCENT. Y is a press, so the driver
-// letting go of the button is not a second line of defence the way it was when
-// Y was a hold. Do not raise it past the time a full-travel descent takes.
-//
-// Long enough to fall the full travel, and no longer.
-double cascade_seek_blind_msec = 2000;
-
-// ----- Raw mode -----
-//
-// When true, the driver's L1/L2 bypass EVERY check the lift has: no controller,
-// no bottom stop, no sensor-lost refusal -- just full volts straight to the
-// motors for as long as the bumper is held, in whichever direction. Nothing
-// else changes; autons still run their moves normally, and this only governs
-// the driver's two bumpers.
-//
-// It is set here rather than bound to a button on purpose. A lift with no
-// bottom stop should not be one fat-fingered press away during a match, and the
-// case this exists for is known before the match starts, not discovered mid-run.
-//
-// WHAT IT IS FOR: a match day where the checks themselves are what is stopping
-// the lift from working. An unplugged lidar, a sensor that reads a nonsense
-// height, a beam that has drifted off its target -- each of those ends with a
-// lift that refuses to go down, and none can be fixed between two matches. This
-// gets the robot through the day.
-//
-// WHAT IT COSTS: the lift will happily drive into the floor and keep pulling.
-// The anti-backdrive string means that no longer re-wraps the spool, but the
-// motors are still stalling against the ground. In raw mode the driver is the
-// bottom stop.
-bool cascade_raw_mode = true;
-
-// Extra wall-clock margin dropToPin() allows on top of the move's own time
-// limit before it stops waiting, in ms. A safety net so a stuck move cannot
-// hang an auton; the worker enforces the real limit itself.
-double cascade_drop_grace_msec = 500;
+// How long reverse takes to shut the claw from fully open, in ms -- the only
+// thing that tells the code the claw is shut. claw::close() spins reverse this
+// long and stops; intake() keeps going past it (that is the rollers), and only
+// after it may the lidar stop the rollers, because a piece just let go of is
+// often still in the beam. Too SHORT and close() leaves the claw part open;
+// too long and close() runs the rollers for the difference. Time a close from
+// fully open and set it just past that. A STARTING GUESS until timed.
+double claw_close_msec = 500;
 
 // ============================================================================
-// Color sort
+// Toggle macro
 // ============================================================================
-
-// Hue-band edges in degrees. Pins read roughly red 10, yellow 60, blue 220 on
-// the V5 optical. Verify with the live hue on the debug screen and tune here.
-// Worth re-checking now that a single sensor reads the piece rather than two
-// averaged ones -- an off-center piece no longer has a second reading pulling
-// it back toward the middle of its band.
 //
-// RED WRAPS THROUGH ZERO. Hue is an angle, so a red end reads either side of
-// 0 -- logged at 8 one crossing and 353 the next -- and a band expressed only as
-// "<= colorsort_red_max_hue" throws the high half into the Blue branch. That is
-// not a cosmetic misread: a Yellow-Red pin whose red end reads 353 identifies as
-// Yellow-Blue and gets flipped by the wrong row of the policy table, and a
-// Red-Blue pin confirms {B} alone, which pinTypeFor() correctly refuses as
-// impossible and passes through unsorted.
+// The B-button macro (macros.h). The flipper is chained to the cascade's
+// winch, so one stroke -- out to toggle_stroke_deg and back -- flips the
+// toggle once, and away from absolute 0 the flipper can cover the sensors, so
+// the macro only looks with the winch at 0. B turns it on: the winch goes to
+// absolute 0 (toggle_home_deg) and the macro looks. While neither toggle
+// sensor sees our alliance color and at least one sees red, yellow or blue, it
+// strokes, waits toggle_settle_msec, and looks again. Either sensor seeing our
+// color, or neither seeing any of the three, and it holds still at 0 until
+// that changes. B again, or L1/L2, turns it off.
+
+// ----- Reading the toggle -----
 //
-// So red is TWO ranges, and classifyHue() checks both: at or below
-// colorsort_red_max_hue, or at or above colorsort_red_min_hue. Everything
-// between colorsort_red_max_hue and colorsort_yellow_max_hue is yellow and the
-// rest is blue, unchanged.
+// A hue counts as whichever of these three it is NEAREST, measured the short
+// way round the color wheel -- so a red that reads 355 one time and 8 the next
+// is close to a red of 10 both times -- provided it is within
+// toggle_hue_tolerance of it. Farther than that from all three and that sensor
+// sees no color; with both sensors like that, the macro does not move.
 //
-// Widen the wrap edge (LOWER colorsort_red_min_hue) if reds still come back as
-// blue; it only has to stay clear of where blue actually reads, ~200-240, so
-// there is a lot of room. Verify with the hue span on the monitor trace's
-// `hue lo..hi` field -- a red end straddling the wrap shows up there as a span
-// like 3..357.
-double colorsort_red_max_hue = 40;
-double colorsort_red_min_hue = 330;
-double colorsort_yellow_max_hue = 130;
+// PLACEHOLDERS: these are what the old color sorter's pins read on the V5
+// optical (red ~10, yellow ~60, blue ~220), not the toggle. To set them, hold
+// the toggle in front of a sensor showing each color in turn and read the
+// number on the T1 / T2 row under TOGGLE on the DEBUG tab (CLAW column).
+double toggle_red_hue = 10;
+double toggle_yellow_hue = 60;
+double toggle_blue_hue = 220;
 
-// Optical sensor integration window, in ms. This is the floor on how briefly a
-// piece can cross the sensor and still give a hue worth classifying on: a piece
-// in view for less than this returns a reading smeared with whatever else was
-// in the window. Compare it against the dur= field in the console trace.
-double colorsort_integration_msec = 25;
+// How far a hue may be from the nearest of the three and still count as that
+// color, in degrees. Nearest always wins, so this does not have to keep the
+// colors apart -- it only decides how far off a reading can be before it is
+// thrown out as no color. 180 accepts every hue.
+double toggle_hue_tolerance = 40;
 
-// ----- Reading the pin -----
+// The sensors' proximity gate, 1..255: a sensor's proximity reading has to be
+// above this (higher = closer) before it counts anything as there, and nothing
+// that is not near gets classified. The T1 / T2 rows on the DEBUG tab show
+// "far" and the live proximity reading while it is not. 0 keeps the sensor's
+// own built-in threshold; pre-auton prints the one in force to the console.
+// Set it below what "far" shows with the toggle where the macro should see it;
+// raise it if the macro reacts to things that are not the toggle.
+int toggle_near_threshold = 0;
+
+// ----- Moving the lift -----
 //
-// A pin is two-tone and arrives either end first, so BOTH ends have to be read
-// before anything can be decided: the pair of colors identifies which of the
-// four pin types this is, and which one arrived first says whether it needs
-// turning around. readPin() samples for the whole crossing to get both.
+// All in lift degrees (see the cascade section): "Deg" in the CASCADE column
+// of the DEBUG tab, 0 with the lift on the floor, rising as it goes up and
+// NEGATIVE past the floor. Every move is bang-bang, like every other cascade
+// move -- no PID.
 //
-// Each band has to be confirmed rather than believed on one sample. The first
-// reading of a crossing is still averaging in the empty intake behind the pin,
-// and a single sample taken at the join between the two ends lands close to a
-// coin flip.
+// RESCALED 2026-11-08, when the winch sensor came off: these were tuned in
+// winch-sensor degrees (stroke -135, tolerance 15) and were multiplied by
+// ~1.49 to keep the same physical stroke. Re-check that one stroke still flips
+// the toggle.
 
-// How long to let the sensor fill with the pin before believing it. Must be
-// at least colorsort_integration_msec or the read counts smeared entry samples.
-double colorsort_lead_settle_msec = 30;
+// Absolute 0: where the winch goes as soon as the macro turns on, where every
+// stroke comes back to, and the only place the sensors are read. Coming down
+// from above, the move stops the first tick the winch is within
+// toggle_home_tolerance_deg of toggle_home_deg -- if the flipper still covers
+// a sensor that close, tighten it. Coming back up from below the floor it
+// winds all the way to toggle_home_deg, so the string is never left slack.
+double toggle_home_deg = 0;
+double toggle_home_tolerance_deg = 22;
 
-// Consecutive agreeing samples before a band counts as confirmed. 2 is the old
-// leadingColor() rule. Raise it if the join between the two ends is registering
-// as a phantom third band (the trace shows those as bands=RYB -> Unknown).
-int colorsort_confirm_ticks = 2;
-
-// Ceiling on one crossing read, in ms. The read normally ends on its own when
-// the pin clears the sensor or reaches the flip point; this only bounds a pin
-// that stalls in front of the lens.
-double colorsort_read_max_msec = 400;
-
-// Intake power (pct) while reading a crossing.
+// Where a stroke goes, in lift degrees from 0, before it comes straight back
+// to absolute 0. The sensors are not read out there.
 //
-// Lower than colorsort_slow_power_pct because the read now stays on the pin for
-// BOTH ends instead of exiting as soon as the leading end is confirmed. The pin
-// covers more ground during the read, and it has to still have runway left to
-// reach post_flip_sensor afterwards. If the trace shows pins arriving at the
-// flip point before the read finishes (cut=1), lower this.
-double colorsort_read_power_pct = 50;
-
-// ----- Flip policy: which end we want leading -----
+// NEGATIVE SPINS THE WINCH THE OTHER WAY, PAST THE FLOOR, ON PURPOSE: the lift
+// stays down and the winch pays out string while the chained flipper moves.
+// Everywhere else cascade_bottom_deg refuses that -- the anti-backdrive -- and
+// the driver's L1 still does; this one move is allowed through (see
+// cascade::moveToDeg()). Positive raises the lift instead. It ends the tick the
+// reading gets there, so momentum carries it a little past.
 //
-// Which END of each pin type we want LEADING once it is through the intake,
-// per sort mode. PieceColor::None = never flip this pin type.
+// If the macro is stopped mid-stroke -- B, L1/L2, the match ending -- the
+// winch can be left below 0. Tap L2 to wind it back before powering off:
+// pre-auton zeroes wherever it is, and a zero below the real floor moves the
+// floor down with it.
+double toggle_stroke_deg = -200;
+
+// Volts, 12 = full speed: out to toggle_stroke_deg, and back to absolute 0
+// (which is also the first move home when the macro turns on). Too few volts
+// and a move stalls: it then ends on its time limit short of its target, the
+// toggle may not flip, and the console's cascade line for it says "timeout".
+double toggle_stroke_volts = 12;
+double toggle_home_volts = 12;
+
+// Time limits, in ms. A move that has not got there by then ends anyway and
+// the macro carries on. The first move home may have to come down from the
+// top; each move of a stroke is under a couple of hundred degrees, so one that
+// runs out of time has stalled against something.
+double toggle_home_msec = 3000;
+double toggle_stroke_msec = 2000;
+
+// ----- Pacing -----
 //
-// The default keeps our alliance color forward when the pin has an end in that
-// color, and otherwise puts the yellow (neutral, scoreable) end forward.
-// Yellow-Yellow is symmetric, so it is None everywhere -- there is nothing a
-// flip could change about it.
-//
-// A cell naming a color that is not one of that pin's two ends is a
-// misconfiguration: the sorter logs POLICY IMPOSSIBLE and passes the pin
-// through, since no flip could produce that end.
-//
-// Editable live from the brain: routine screen -> SORT chip. Brain edits are
-// RAM only and are lost on reboot -- copy anything worth keeping back here.
-//
-// The row count is COLORSORT_PIN_TYPES in tuning.h. Keep the two in step: the
-// rows are one per PinType and there are only ever four real pins.
-//
-//                          Red ally             Blue ally            Yellow mode
-PinPolicy colorsort_policy[COLORSORT_PIN_TYPES] = {
-  {PinType::RedBlue,      PieceColor::Red,     PieceColor::Blue,    PieceColor::None  },
-  {PinType::YellowBlue,   PieceColor::Yellow,  PieceColor::Blue,    PieceColor::Yellow},
-  {PinType::YellowRed,    PieceColor::Red,     PieceColor::Yellow,  PieceColor::Yellow},
-  {PinType::YellowYellow, PieceColor::None,    PieceColor::None,    PieceColor::None  },
-};
+// The optical sensor integrates for about 100 ms per hue reading at its
+// default, which nothing here changes, so these are counted in readings.
 
-// ----- Flip sequence timing -----
+// Back at 0 after a stroke, how long the toggle gets to stop moving before the
+// sensors are believed again, in ms: two and a half readings. Too short and the
+// macro reads it mid-swing, or a reading taken while the flipper still covered
+// the sensor.
+double toggle_settle_msec = 250;
 
-// Creep speeds (pct) while feeding a wrong-color piece up to the swapper.
-double colorsort_slow_power_pct = 70;
-double colorsort_slower_power_pct = 50;
-
-// post_flip_sensor reading (mm) below which the piece has reached the swapper.
-double colorsort_flip_trigger_mm = 150;
-
-// How long to hold the slow speed after detection before easing to the slower one.
-double colorsort_wait_to_flip_msec = 300;
-double colorsort_slow_to_slower_msec = 100;
-
-// Brief reverse to seat the piece once it reaches the swapper, before the flip.
-double colorsort_reverse_power_pct = -75;
-double colorsort_reverse_msec = 125;
-
-// Dwell after firing the pin-swap piston, before resuming full speed.
-double colorsort_swap_settle_msec = 300;
-
-// Post-flip jog: nudge forward, then kick reverse, before resuming full speed.
-double colorsort_postflip_fwd_power_pct = 10;
-double colorsort_postflip_fwd_msec = 50;
-double colorsort_postflip_rev_power_pct = -100;
-double colorsort_postflip_rev_msec = 250;
-
-// How long a single sort attempt may take before we give up and resume full
-// speed. Also how long post_flip_sensor must see nothing before the watchdog
-// retracts the swap piston.
-double colorsort_time_limit_msec = 2000;
-
-// After a flip, how long a fresh detection is assumed to be the piece that was
-// just flipped coming back over the sensor rather than a new piece.
-//
-// This is a deadline and not a flag on purpose. It used to be a bare bool set
-// after every flip and cleared only by the next detection -- but a flipped
-// piece does not reliably come back past the sensor at all, so the flag would
-// sit armed indefinitely and wave through whatever arrived next, seconds later
-// and completely unrelated. A deadline expires on its own.
-double colorsort_ignore_window_msec = 600;
-
-// Normal intake power (pct) when the sorter is not intervening.
-double colorsort_default_power_pct = 100;
-
-// Console trace. Left on by default while the sorter is being debugged: it
-// costs one printf per piece plus a few per flip, which is nothing next to a
-// 10 ms loop. TURN IT OFF FOR COMPETITION -- there is no reason to spend serial
-// bandwidth in a match.
-bool colorsort_log = true;
-
-// Loop period for sortTask, timerTask and watchdogTask, in ms.
-//
-// ONE constant for all three deliberately. timerTask advances the sort clock by
-// this much per tick and watchdogTask advances its idle counter the same way,
-// so a loop that waited a different amount than it counted would make
-// colorsort_time_limit_msec silently mean something other than milliseconds.
-// They were three separate literals that all happened to be 10.
-double colorsort_tick_msec = 10;
-
-// monitorTask samples faster than the sensor integrates on purpose: its sample
-// count is a measure of how long the piece was in view, not of how many
-// independent readings were taken. Read-only, so it costs nothing but CPU.
-double colorsort_monitor_tick_msec = 5;
-
-// ============================================================================
-// Intake
-// ============================================================================
-
-// How hard Down runs the roller backwards. Full power on purpose -- this is the
-// unjam/eject button, and a crawl does not clear a stuck pin.
-double intake_reverse_power_pct = 100;
-
-// Poll interval for the auto-load loop, in ms. At full power the piece moves far
-// enough in 10 ms that a faster poll would only cost CPU.
-double intake_load_tick_msec = 10;
-
-// Consecutive ticks post_flip_sensor must see the piece before we believe it.
-// One reading is enough to stop the roller early on a glitch, and stopping
-// early leaves the piece short of where the next piece needs it to be.
-int intake_load_confirm_ticks = 2;
+// A wrong color has to be seen continuously for this long before a stroke
+// starts, in ms: at least two readings. Our color is believed at once. Stops
+// one stray reading -- a game piece passing a sensor -- from bobbing the lift.
+double toggle_confirm_msec = 200;
 
 // ============================================================================
 // Driver control
@@ -1469,11 +1220,23 @@ double sysid_band_width_in_s = 10.0;
 // tuner::tunePidTurn() / tunePidDrive(). Read tuner/pidtune.h before running
 // either; they drive the robot unattended.
 
-// The scoring move. 90 degrees is big enough that the response has a shape --
-// a 15 degree turn is over before the derivative term has said anything -- and
-// small enough to stay repeatable. 48 inches is the same trade for the drive,
-// and matches the existing TuneDrive routine so the two are comparable.
-double pidtune_turn_deg = 90;
+// The turn trial turns EVERY angle in this list, each one right and then back
+// left, and scores all of it. One gain set has to serve every turn an auton
+// makes, and they are not the same problem: with turn_kp = 0.8 the output sits
+// on the 12 V clamp until the error is under 15 degrees, so a 180 arrives far
+// faster than a 90 and needs more braking, while a 20 is mostly the last few
+// degrees and lives on kp and ki. Tuned on one 90 alone, the gains were fitted
+// to the 90.
+//
+// Up to 6 angles, each greater than 0 and under 360. The list ends at the first
+// 0. Each angle adds about 3 s to every trial, so four makes the run about 3
+// minutes. Below ~20 the score is mostly the final error the turn stopped on,
+// which is noisy enough to swamp the search, so keep the smallest one there.
+double pidtune_turn_angles_deg[6] = {20, 45, 90, 180};
+
+// 48 inches is big enough that the drive response has a shape and small enough
+// to stay repeatable, and matches the existing TuneDrive routine so the two are
+// comparable.
 double pidtune_drive_in = 48;
 
 // Time limit handed to each scored move. Generous on purpose: a move being cut
@@ -1527,19 +1290,6 @@ int pidtune_drift_every = 6;
 // roughly where it was pointed.
 double pidtune_heading_offset_deg = 5;
 
-// The two heights the cascade trial cycles between, in lidar inches.
-//
-// The low one is deliberately WELL ABOVE cascade_bottom_stop_in: a move that
-// reaches the bottom stop ends on atBottom() rather than on the controller, so
-// it would score the floor instead of the gains and drive the lift into the
-// ground once per trial.
-//
-// Both also have to sit under cascade_lidar_max_in, where readings are thrown
-// out as implausible. pidtune refuses to run if either is wrong -- and refuses
-// outright while cascade_pid_moves is false, since a bang-bang move does not
-// read the gains this tunes.
-double pidtune_cascade_low_in = 3.0;
-double pidtune_cascade_high_in = 10.0;
 
 // Search bounds per gain. The kd rails are wide because kd is the knob whose
 // good value is hardest to guess in advance.
@@ -1547,9 +1297,34 @@ double pidtune_kp_lo = 0.02, pidtune_kp_hi = 20.0;
 double pidtune_ki_lo = 0.0,  pidtune_ki_hi = 2.0;
 double pidtune_kd_lo = 0.0,  pidtune_kd_hi = 60.0;
 
-// Cascade gravity feedforward, in volts. Holding the lift takes ~2.7 V low and
-// 6+ V near the top, so the useful range sits inside this.
-double pidtune_kf_lo = 0.0,  pidtune_kf_hi = 8.0;
+
+// ============================================================================
+// Tracker offset calibration  (tuner/trackers.cpp)
+// ============================================================================
+//
+// Tune: Odom on the selector spins the robot in place, once clockwise and once
+// back, and divides each tracking wheel's travel by the rotation the inertial
+// measured. That quotient IS the wheel's distance from the center of rotation,
+// in the sign the "Tracking wheels" section above expects. A tape measure
+// cannot see where the center of rotation is; this can. The result is printed,
+// never applied: paste it in.
+
+// Degrees to spin per pass. More turns average out more noise; ten is plenty.
+double tracker_cal_turn_deg = 1800;
+
+// Volts per side while spinning, and the gentler voltage for the last
+// tracker_cal_slow_deg so the stop does not bounce a tracking wheel. Slow is
+// accurate: the wheels must roll, not scrub.
+double tracker_cal_volts = 6;
+double tracker_cal_slow_volts = 3;
+double tracker_cal_slow_deg = 270;
+
+// Settle after the stop before the encoders are read, in ms.
+double tracker_cal_settle_msec = 1000;
+
+// Warn when the clockwise and counter-clockwise answers differ by more than
+// this, in inches. A big spread means a wheel slipped or skipped: run it again.
+double tracker_cal_max_spread_in = 0.1;
 
 // ============================================================================
 // Match-day defaults
@@ -1557,37 +1332,20 @@ double pidtune_kf_lo = 0.0,  pidtune_kf_hi = 8.0;
 
 // What runs if nobody taps a routine on the selector screen. Set this to
 // whatever auton you would want by default at a competition.
-Routine default_routine = Routine::OtherQuadrant;
+Routine default_routine = Routine::Skills;
 
-//Options:
-/*
-const Entry table[] = {
-    {Routine::Skills,       "Skills",       skills},
-    {Routine::AWP,          "AWP",          awpAuto},
-    {Routine::TwoWallCups,  "Two Wall Cups", twoWallCups},
-    {Routine::OtherQuadrant, "Other Quadrant", otherQuadrant},
-    {Routine::OneEach,      "One Each",     oneEach},
-    {Routine::DoubleWall,   "Double Wall",  doubleWall},
-    {Routine::TrackingTest, "Tracking",     trackingTest},
-    {Routine::TuneDrive,    "Tune: Drive",  tuneDrive},
-    {Routine::TuneTurn,     "Tune: Turn",   tuneTurn},
-    {Routine::TuneCascade,  "Tune: Lift",   tuneCascade},
-};
-*/
-//Routine default_routine = Routine::TuneCascade;
-
-// Which alliance the color sorter assumes if nobody taps a side. Blue alliance
-// keeps blue pieces; see colorsort::setAlliance().
+// Which alliance we are if nobody taps a side on the selector screen: the
+// color the toggle macro (B) turns the toggle mech to.
 Alliance default_alliance = Alliance::Blue;
+
 
 // This flag no longer chooses what the brain screen shows -- the touchscreen
 // UI always runs, and its DEBUG tab is the old live-telemetry screen. What it
 // still gates:
-//   true  -> the cascade console log runs (telemetry::startCascadeLog), and
-//            the debug-only routines (TuneSysId, the sweeps, PathTest...) can
+//   true  -> the debug-only routines (TuneSysId, the sweeps, PathTest...) can
 //            be reached through default_routine above.
 //   false -> none of that. USE THIS AT A COMPETITION.
-bool debug = false;
+bool debug = true;
 
 // ============================================================================
 // SD card

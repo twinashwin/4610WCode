@@ -82,6 +82,7 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
   double head_target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
   const char* exit_reason = nullptr;  // set by whichever break fires
   stallReset();
+  motion::stopWhenBegin();
   telemetry::motionBegin("moveToPoint", x, y, head_target, true, dir, max_output, time_limit_msec);
 
   // Main PID loop for moving to point
@@ -93,6 +94,11 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
     // radius commands nothing at all.
     if(exit_radius > 0 && dist_to_target <= exit_radius) {
       exit_reason = "exit_radius";
+      break;
+    }
+    // stopNextMoveWhen()'s condition, e.g. claw::grabOnSight() seeing a piece.
+    if(motion::stopWhenCheck()) {
+      exit_reason = "stop_when";
       break;
     }
     // Continuously update targets as robot moves. Inside move_close_radius_in
@@ -169,6 +175,7 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
     stopChassis(vex::hold); // Stop at end if required
   }
   telemetry::motionEnd(exit_reason, exit);
+  motion::stopWhenEnd();
   correct_angle = getInertialHeading(); // Update global heading
   is_turning = false;                   // Reset turning state
 }
@@ -236,6 +243,7 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
   const char* exit_reason = nullptr;  // set by whichever break fires
   bool reached_target = false;        // did it actually get there
   stallReset();
+  motion::stopWhenBegin();
   telemetry::motionBegin("boomerang", x, y, a, true, dir, max_output, time_limit_msec);
 
   // Main PID loop for boomerang path
@@ -249,6 +257,12 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
       // mid-curve is nowhere near heading `a`, and setting reached_target would
       // make the tail below write correct_angle = a -- handing the next driveTo
       // a heading the robot is tens of degrees away from.
+      break;
+    }
+    // stopNextMoveWhen()'s condition. Not reached_target either, for the same
+    // reason.
+    if(motion::stopWhenCheck()) {
+      exit_reason = "stop_when";
       break;
     }
     // Calculate carrot point for path leading
@@ -390,6 +404,7 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
     stopChassis(vex::hold); // Stop at end if required
   }
   telemetry::motionEnd(exit_reason, exit);
+  motion::stopWhenEnd();
   // Only claim the commanded heading if the move actually got there. A move
   // that stalled or ran out of clock can be a long way off `a`, and leaving
   // correct_angle at a heading the robot is 110 degrees away from hands the

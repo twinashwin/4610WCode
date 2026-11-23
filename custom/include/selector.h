@@ -5,17 +5,16 @@
 /*  The brain touchscreen UI: a tab bar with four pages.                       */
 /*                                                                            */
 /*  AUTON    pick the alliance (big RED/BLUE chooser on first boot, the pill   */
-/*           in the tab bar after that), pick the routine from the grid, see   */
-/*           the selected routine's path drawn on a field minimap, and open    */
-/*           the color-sort policy editor with SORT.                          */
+/*           in the tab bar after that), pick the routine from the grid, and   */
+/*           see its path drawn on a field minimap.                            */
 /*  DEVICES  every motor and sensor with its port, live temperature/reading,   */
 /*           and whether it is actually plugged in.                           */
 /*  SYSTEM   brain + controller battery, link, uptime, VEXos, SD card, and     */
 /*           field-control state. The SD line reports whether a capture is    */
 /*           being written and why any brain-screen artwork failed to load.   */
-/*  DEBUG    the live telemetry screen (pose + MCL, cascade fusion, color      */
-/*           sort). This used to require debug = true and a re-download; now   */
-/*           it is a tab, available any time, including mid-match.            */
+/*  DEBUG    the live telemetry screen (pose + MCL, the cascade, the claw and */
+/*           the toggle macro). This used to require debug = true and a       */
+/*           re-download; now it is a tab, available any time, mid-match too. */
 /*                                                                            */
 /*  NOTHING HERE BLOCKS. start() spawns a thread and returns, so pre-auton     */
 /*  finishes and autonomous is never left waiting on a tap that may not come.  */
@@ -47,7 +46,7 @@ void start();
 Routine routine();
 
 // The alliance we are playing. Falls back to default_alliance until a side is
-// tapped.
+// tapped. The toggle macro (macros.h, B) turns the toggle mech to this color.
 Alliance alliance();
 
 // True once the operator has actually tapped a routine. Shown on the screen so

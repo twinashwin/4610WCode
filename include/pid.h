@@ -111,6 +111,12 @@ class PID {
   // This is what the arrival test measures; exposed for diagnostics.
   double getErrorRate();
 
+  // The three terms of the last update(), in output units, for the motion log.
+  // They sum to getOutput().
+  double getProportional();
+  double getIntegral();
+  double getDerivative();
+
   // Util function to design sign (-1, 0, 1) of the number.
   int sign(double number);
 

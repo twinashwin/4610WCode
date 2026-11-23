@@ -18,7 +18,6 @@
 #include "sdimage.h"
 #include "selector.h"
 #include "telemetry.h"
-#include "subsystems/colorsort.h"
 #include "subsystems/chassis.h"
 #include "subsystems/cascade.h"
 #include "subsystems/claw.h"
@@ -44,21 +43,52 @@ void runPreAutonomous() {
     Brain.Screen.render();
   }
 
-  // Optical LEDs on, pin-swap piston retracted, intake power reset.
-  colorsort::init();
-  claw::down();
-
-  // (cascade::zeroHeight() was called here, and the lift HAD to be resting on
-  // the floor at power-on for it to mean anything: the height came from the
-  // motor encoders, which are relative, and nothing re-zeroed them afterwards.
-  // The lidar is absolute, so there is no zero to establish and no wrong way to
-  // power the robot on.)
+  // ZERO THE LIFT. THE LIFT MUST BE FULLY DOWN WHEN THE ROBOT IS POWERED ON.
+  // The four cascade motors' encoders are the height (there is no winch
+  // sensor), and this is their one and only zero: 0 = the floor, and
+  // cascade_bottom_deg (the anti-backdrive stop) is measured from it. There is
+  // deliberately no re-zero anywhere else -- a re-zero with the lift up would
+  // move the floor up with it and let the winch drive past the real one. If it
+  // was powered on raised, power-cycle it down.
   //
-  // The worker is started instead, so the lift's height is sampled and live on
-  // the debug screen while the selector is up. It commands nothing until a move
-  // is, and calling it again from autonomous or driver control is a no-op.
-  cascade::start();
+  // Done before the inertial calibration so the motors have those seconds of
+  // stillness to take the reset before anything reads them.
+  left_cascade.resetPosition();
+  mid_cascade.resetPosition();
+  right_cascade.resetPosition();
+  half_cascade.resetPosition();
 
+  // Stopping modes, set once, before the first command. Every stop() in both
+  // subsystems names its mode anyway; this is what a motor does before then.
+  // The lift holds (a winch with no ratchet), and so does the claw, so a piece
+  // in it stays gripped.
+  left_cascade.setStopping(hold);
+  mid_cascade.setStopping(hold);
+  right_cascade.setStopping(hold);
+  half_cascade.setStopping(hold);
+  claw_motor.setStopping(hold);
+
+  // The toggle macro's optical sensors: LEDs on at full power from here on, so
+  // the hue the DEBUG tab shows before a match is the hue the macro sees in
+  // one -- the toggle_*_hue values are read with the LEDs on. The proximity
+  // gate is set here too (0 leaves the sensor's own); the line printed is the
+  // one in force, read back after setting it.
+  toggle_sensor1.setLight(ledState::on);
+  toggle_sensor1.setLightPower(100, pct);
+  toggle_sensor2.setLight(ledState::on);
+  toggle_sensor2.setLightPower(100, pct);
+  toggle_sensor1.objectDetectThreshold(toggle_near_threshold);
+  toggle_sensor2.objectDetectThreshold(toggle_near_threshold);
+  printf("pre-auton: toggle sensor near threshold %d / %d\n",
+         (int)toggle_sensor1.objectDetectThreshold(0),
+         (int)toggle_sensor2.objectDetectThreshold(0));
+
+  // The workers: idle until a command. Started here so the DEBUG tab shows the
+  // lift and claw live while the selector is up, and so a blocking move in an
+  // auton can never wait on a thread that does not exist. Both are no-ops when
+  // called again from autonomous or driver control.
+  cascade::start();
+  claw::start();
   // Solve the LTV follower's gain table now, while the robot is sitting still
   // and nothing is timing us. It is a Riccati solve per speed and takes a few
   // milliseconds, but it has no business happening inside a fifteen-second
@@ -95,13 +125,5 @@ void runPreAutonomous() {
   // immediately (it spawns a thread).
   selector::start();
 
-  // Seed the color sorter. Returns the configured default until somebody taps
-  // an alliance on the selector, which calls this again with their choice.
-  colorsort::setAlliance(selector::alliance());
-  intake_motor.setStopping(hold);
-  left_cascade.setStopping(hold);
-  right_cascade.setStopping(hold);
-
-   controller_1.rumble(".");  // short rumble to say calibration is done
-
+  controller_1.rumble(".");  // short rumble to say calibration is done
 }

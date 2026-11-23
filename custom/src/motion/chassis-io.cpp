@@ -111,6 +111,25 @@ double normalizeTarget(double angle) {
   return angle;
 }
 
+/*
+ * Normalizes an angle so the robot reaches it by turning one way.
+ * - angle: The target angle to normalize.
+ * - direction: right lands it within [heading, heading + 360), left within
+ *   (heading - 360, heading], each widened by turn_tolerance_deg so a robot
+ *   already on the target does not spin a full circle to get back to it.
+ */
+double normalizeTarget(double angle, vex::turnType direction) {
+  double heading = getInertialHeading();
+  if (direction == vex::turnType::right) {
+    while (angle < heading - turn_tolerance_deg) angle += 360;
+    while (angle >= heading - turn_tolerance_deg + 360) angle -= 360;
+  } else {
+    while (angle > heading + turn_tolerance_deg) angle -= 360;
+    while (angle <= heading + turn_tolerance_deg - 360) angle += 360;
+  }
+  return angle;
+}
+
 // ============================================================================
 // OUTPUT SCALING HELPER FUNCTIONS
 // ============================================================================

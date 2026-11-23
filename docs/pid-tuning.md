@@ -38,9 +38,10 @@ covers the automated tuner for it.
   at once and you cannot tell which one helped.
 - **Three runs per value.** A single good run is luck; PID tuning is about the
   worst of three, not the best of three.
-- The tuning routines are on the selector screen: **Tune: Drive**, **Tune:
-  Turn**, **Tune: Lift**. With `debug = true` the selector is skipped, so set
-  `default_routine` to the one you want, or set `debug = false` and tap it.
+- The tuning routines **Tune: Drive** and **Tune: Turn** are off the selector
+  screen since 2026-11-16 (its ten cells are match routines). Set
+  `default_routine` in `config/tuning.cpp` to `Routine::TuneDrive` /
+  `Routine::TuneTurn`, and don't tap a routine on the selector.
 
 ---
 
@@ -187,6 +188,10 @@ This one runs *inside* straight moves, so tune it last, after the drive PID.
 ---
 
 ## 7. Cascade lift — times, not gains
+
+> **Historical (2026-09-22 rebuild).** The lidar cascade this section describes is gone; the lift is
+> now a winch rotation sensor and 12 V moves with no gains at all (`subsystems/cascade.h`). Kept for
+> the record; `TuneCascade` and `TunePidCascade` no longer exist.
 
 > **The lift is not on a controller at all.** The lidar can only see it for the
 > first ~3 in of travel, so above that there is no height to close a loop

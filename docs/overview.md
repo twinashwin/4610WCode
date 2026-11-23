@@ -2,6 +2,21 @@
 
 **VEX V5 competition robot code. Team 4610W. C++ / VEXcode.**
 
+> **REBUILD NOTE (2026-09-22).** The robot was rebuilt after this document was written. What changed: a
+> 3-motor cascade on ports 5/6/7 with a **rotation sensor on the winch** as the height (no lidar, no PID,
+> every move 12 V, anti-backdrive stop at 0 deg); a **two-motor roller claw** (jaw + rollers, 5.5 W motors)
+> replacing the pneumatic claw; a **four-motor drive, two blue 6:1 motors per side at 450 rpm**,
+> replacing the six-motor mixed-cartridge drive (§1.2 is current); **no intake, no color sorter, no pneumatics**; every other device on
+> placeholder port 21; and no wall-reset calls in any routine (the library stays). The following sections
+> describe removed hardware and are historical: §1's device table, §19 (cascade), §20 (color sorting),
+> §21.1 (intake), §21.2 (claw), §22.4 (sort-policy editor), the cascade parts of §23 and §24, and the
+> matching Appendix A/B/C entries. The removed code is under `archive/` with an index in
+> `archive/README.md`.
+>
+> **UPDATE (2026-11-08).** The winch rotation sensor is gone too: the cascade (now four motors, ports
+> 18/21/5/2) reads its height from its own motor encoders, the median of each motor's calibrated
+> estimate. The README's "Things that will catch you out" has the current details.
+
 ---
 
 ## 0. About this document
@@ -82,14 +97,14 @@ robot-specific layer (`custom/`) and a reusable motion library.
 
 | Property | Value | Source |
 | --- | --- | --- |
-| Drivetrain | 6-motor tank | `config/devices.cpp` |
+| Drivetrain | 4-motor tank, all blue (6:1) cartridges, 450 rpm at the wheel | `config/devices.cpp` |
 | Track width | 11.25 in (wheel centre to wheel centre) | `distance_between_wheels` |
 | Wheel diameter | 2.75 in | `wheel_distance_in` |
 | Drive gearing | 36:48 (motor:wheel) | `wheel_distance_in` |
 | Travel per motor revolution | 6.4795 in | computed, see below |
-| Tracking wheels | 2 (horizontal + vertical), 2.059 in diameter | `*_tracker_diameter` |
+| Tracking wheels | 2 (horizontal + vertical), 2.012 in diameter | `*_tracker_diameter` |
 | Field half-size | 70.25 in (centre to wall) | `field_half_size` |
-| Top usable speed | ≈ 48 in/s (limited by geared-up middle motors) | `tuning.cpp` notes |
+| Free speed | 64.8 in/s (600 rpm × 6.4795 in/rev); `path_max_vel` budgets 40 | `tuning.cpp` notes |
 
 The travel-per-revolution constant is computed rather than typed:
 
@@ -102,64 +117,46 @@ $$
 \text{wheel\_distance\_in} = \frac{36}{48} \times 2.75\,\text{in} \times \pi = 0.75 \times 8.6394 = 6.4795\ \text{in/rev}
 $$
 
-### 1.2 The mixed-cartridge drivetrain — the single most consequential hardware fact
+### 1.2 The drivetrain, and the mixed-cartridge drive it replaced
 
-Each side of the drive has three motors, **but they are not the same gearing**:
+The rebuilt drive (2026-09-22) is **four motors, two per side, all blue (6:1, 600 rpm) cartridges,
+geared 36:48 to 450 rpm at the wheel**:
 
 ```cpp
 // custom/src/config/devices.cpp
-motor left_chassis1  = motor(PORT13, ratio6_1,  true);   // blue  600 rpm
-motor left_chassis2  = motor(PORT4,  ratio18_1, true);   // green 200 rpm, GEARED UP
-motor left_chassis3  = motor(PORT8,  ratio6_1,  true);   // blue  600 rpm
+motor left_chassis1  = motor(PORT21, ratio6_1, true);    // placeholder port
+motor left_chassis2  = motor(PORT21, ratio6_1, true);    // placeholder port
+motor right_chassis1 = motor(PORT21, ratio6_1, false);   // placeholder port
+motor right_chassis2 = motor(PORT21, ratio6_1, false);   // placeholder port
 
-motor right_chassis1 = motor(PORT18, ratio6_1,  false);
-motor right_chassis2 = motor(PORT6,  ratio18_1, false);
-motor right_chassis3 = motor(PORT7,  ratio6_1,  false);
-
-motor_group left_chassis  = motor_group(left_chassis1, left_chassis2, left_chassis3);
-motor_group right_chassis = motor_group(right_chassis1, right_chassis2, right_chassis3);
+motor_group left_chassis  = motor_group(left_chassis1, left_chassis2);
+motor_group right_chassis = motor_group(right_chassis1, right_chassis2);
 ```
 
-The `*2` motors are **green (18:1) cartridges geared up** on the same shaft as the blue (6:1)
-motors. Three consequences ripple through the entire codebase:
+Every motor is on the same gearing, so `motor_group.position()` averaged through
+`getLeftRotationDegree()` / `getRightRotationDegree()` is on a **true inches scale** via
+`wheel_distance_in`, and `driveTo`, `curveCircle`, the path follower's per-side velocity and the
+characterization routine all read the groups directly.
 
-**(a) `motor_group.position()` is not on a meaningful scale.** The group average mixes two
-different degrees-per-inch scales. Every autonomous distance in the project was calibrated
-against that wrong-but-consistent scale, so it is deliberately *not* fixed:
+**The previous robot was not like this, and it shaped the code.** Each side had three motors, and
+the middle one was a green (18:1) cartridge geared up ~2.25× on the same shaft as two blues. Its
+encoder turned 2.25× slower per inch, so the group average read about **22% short of true inches**,
+and every `driveTo` distance in the old routines was calibrated against that scale — the routines
+carried over into `autons.cpp` still carry those numbers, so on this drive they travel about 0.78×
+what they used to. Three things in the codebase are the way they are because of that drive:
 
-> **DO NOT "fix" `getLeftRotationDegree()`. Every auton distance in this project is calibrated
-> against its scale, wrong or not.** — `path/ramsete.cpp`
+- **Chassis velocity comes from odometry, not the motors** (§5.3). The original reason was that
+  `motor_group.velocity()` averaged two scales; the reason it stays is that tracking wheels measure
+  travel over the floor and driven wheels measure themselves.
+- **The characterization routine has a knee diagnostic** (§24.1). The green motors free-ran slower
+  than the blues and back-drove as a brake above their own free speed, a kink no single $k_V$ can
+  describe. The rebuilt drive should show no knee; the report is how you know.
+- **The drive PID gains and the feedforward placeholders in `tuning.cpp` were tuned on the old
+  drive.** A real inch of error used to reach the distance PID as 0.78 in, and six motors moved the
+  robot instead of four. Re-run `TunePidDrive` and `TuneSysId`.
 
-**(b) `motor_group.velocity()` is unusable**, which is why chassis velocity is derived from
-odometry instead (§5.3).
-
-**(c) Anything needing a correctly scaled wheel velocity reads only the blue motors:**
-
-```cpp
-// custom/src/path/ramsete.cpp
-prev_l_deg = (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5;
-prev_r_deg = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
-```
-
-**(d) There is a speed "knee".** The green motors free-run much slower than the blues, so above
-their own free speed they *back-drive as a brake*. This is a kink in the voltage–speed curve, not
-a friction term, and no single $k_V$ can describe it. The characterization routine explicitly
-detects it (§24.1).
-
-The debug telemetry prints both scales side by side so the discrepancy can be observed directly:
-
-```cpp
-// custom/src/telemetry.cpp -- printPosController()
-double grp = (fabs((getLeftRotationDegree() / 360.0) * wheel_distance_in) +
-              fabs((getRightRotationDegree() / 360.0) * wheel_distance_in)) / 2.0;
-double one = (fabs((left_chassis1.position(degrees) / 360.0) * wheel_distance_in) +
-              fabs((right_chassis1.position(degrees) / 360.0) * wheel_distance_in)) / 2.0;
-std::cout << "grp(driveTo)=" << grp << "  one(full motor)=" << one
-          << "  odomY=" << y_pos << "\n";
-```
-
-`grp` is expected to read **short** of `odomY`. If they agree, the gearing assumption no longer
-holds.
+The debug telemetry still prints the group average and a single motor side by side
+(`printPosController()`, §22); on this drive they should agree with each other and with `odomY`.
 
 ### 1.3 Complete port map
 
@@ -171,19 +168,20 @@ holds.
 | `right_chassis1` | 18 | motor 6:1 | |
 | `right_chassis2` | 6 | motor 18:1 | geared up |
 | `right_chassis3` | 7 | motor 6:1 | |
-| `left_cascade` | 9 | motor 6:1 | lift |
-| `right_cascade` | 10 | motor 6:1 | reversed; **`spin(reverse)` = up** |
+| `left_cascade` | 5 | motor 6:1 | lift |
+| `mid_cascade` | 6 | motor 6:1 | lift, reversed |
+| `right_cascade` | 7 | motor 6:1 | lift; **`spin(reverse)` = up** on all three |
 | `intake_motor` | 1 | motor 6:1 | reversed so positive intakes |
 | `inertial_sensor` | 12 | inertial | heading source for everything |
-| `horizontal_tracker` | 17 | rotation | odometry, 2.059 in wheel |
-| `vertical_tracker` | 19 | rotation | odometry, 2.059 in wheel |
-| `front_sensor` | 16 | distance | wall reset |
+| `horizontal_tracker` | 17 | rotation | odometry, 2.012 in wheel |
+| `vertical_tracker` | 19 | rotation | odometry, 2.012 in wheel |
+| `front_sensor` | 21 | distance | wall reset |
 | `left_sensor` | 21 | distance | wall reset |
-| `right_sensor` | 14 | distance | wall reset |
-| `back_sensor` | 5 | distance | wall reset |
-| `cascade_height_sensor` | 11 | distance | lift height lidar |
+| `right_sensor` | 21 | distance | wall reset |
+| `back_sensor` | 21 | distance | wall reset |
+| `cascade_height_sensor` | 21 | distance | lift height lidar |
 | `pin_color` | 2 | optical | reads both ends of a pin |
-| `post_flip_sensor` | 20 | distance | gates the intake during a flip |
+| `post_flip_sensor` | 21 | distance | gates the intake during a flip |
 | `pin_swap` | 3-wire **D** | digital_out | flips a pin around |
 | `claw_piston` | 3-wire **F** | digital_out | `true` = open |
 | `claw_position` | 3-wire **G** | digital_out | `true` = up |
@@ -626,8 +624,8 @@ particular*. This is not a footnote; it drove two significant design decisions:
    D term.
 2. **Odometry divides by the measured interval, not a nominal 10 ms** (§5.3): a nominal tick that
    actually took 12 ms would report a speed 20% low. The comment is explicit that the dominant
-   error is *loop jitter*, not encoder quantisation — a 0.088° rotation-sensor count is 0.0016 in
-   on a 2.059 in wheel, i.e. 0.16 in/s, which is nothing.
+   error is *loop jitter*, not encoder quantisation — a 0.088° rotation-sensor count is 0.0015 in
+   on a 2.012 in wheel, i.e. 0.15 in/s, which is nothing.
 
 3. **MCL runs at 40 ms, not 10** (§14.13). It is by far the heaviest thing on the core — 800
    ray-casts and 800 `exp` calls per update — and it is deliberately kept off the 10 ms grid
@@ -783,7 +781,7 @@ double delta_horizontal_in = (horizontal_pos_deg - prev_horizontal_pos_deg) * ho
 double delta_vertical_in   = (vertical_pos_deg   - prev_vertical_pos_deg)   * vertical_tracker_diameter   * M_PI / 360.0;
 ```
 
-Both diameters are `2.059` in. A wrong diameter scales odometry **linearly** — if the pose drifts
+Both diameters are `2.012` in. A wrong diameter scales odometry **linearly** — if the pose drifts
 by a constant percentage over a long drive, this is the number to re-measure.
 
 **Step 6 — rotating the local step into the field frame.** The local displacement
@@ -874,7 +872,8 @@ delta_local_y_in = (delta_local_y_left_in + delta_local_y_right_in) / 2.0;
 ### 5.3 Velocity estimation
 
 Nothing in this project had a velocity until the path follower needed one, and the obvious source
-was unavailable — `left_chassis.velocity()` averages two different cartridge scales (§1.2). The
+was rejected — a driven wheel measures itself rather than the floor, and on the previous
+mixed-cartridge drive `left_chassis.velocity()` also averaged two different scales (§1.2). The
 odometry loop, however, already computes the body-frame forward step and the heading step every
 tick, and **velocity is those same two numbers divided by time**:
 
@@ -897,8 +896,8 @@ static void updateVelocity(double delta_fwd_in, double delta_heading_rad) {
 Three decisions worth stating:
 
 **(a) It divides by the MEASURED interval.** The comment is explicit about why: the dominant error
-is not encoder quantisation (a 0.088° rotation-sensor count is 0.0016 in on a 2.059 in wheel, i.e.
-0.16 in/s — nothing) but **loop jitter**. A nominal 10 ms tick that actually took 12 ms would
+is not encoder quantisation (a 0.088° rotation-sensor count is 0.0015 in on a 2.012 in wheel, i.e.
+0.15 in/s — nothing) but **loop jitter**. A nominal 10 ms tick that actually took 12 ms would
 report a speed 20% low.
 
 **(b) It is a first-order IIR filter.** The recurrence
@@ -4258,7 +4257,7 @@ if (build_ms > 20) printf("# WARNING: path build took %.1f ms -- resolution too 
 | Layer | What it does | Tuned by |
 | --- | --- | --- |
 | **1. Feedforward** | `kS/kV/kA` predicts the volts the planned motion needs | `tuner::characterize()` |
-| **2. Per-side velocity feedback** | absorbs battery sag and the mixed cartridges | `drive_kP_vel` |
+| **2. Per-side velocity feedback** | absorbs battery sag and whatever the straight-line model misses | `drive_kP_vel` |
 | **3. Pose feedback** | pulls the robot back onto the path | LTV or Ramsete |
 
 > On a well-characterized drivetrain **layer 1 is most of the command**, and everything else is a
@@ -4292,10 +4291,11 @@ double drive_kS_ang = 1.5, drive_kV_ang = 1.35, drive_kA_ang = 0.070;
 double drive_kP_vel = 0.15;
 ```
 
-The derivation of the placeholders, from the tuning file:
+The derivation of the placeholders, from the tuning file — note that it describes the **previous**
+six-motor drive; the rebuilt four-blue-motor drive free-runs at the full
+$600/60 \times 6.4795 = 64.8$ in/s, so its real $k_V$ is likely lower and its $k_A$ higher:
 
-> the blue motors free-run at 600 rpm, which is $600/60 \times 6.4795 = 64.8$ in/s, but the geared-up
-> green middle motors cap the drivetrain nearer 48 in/s, so
+> the geared-up green middle motors capped it nearer 48 in/s, so
 > $k_V \approx (12 - k_S)/48 \approx 0.23$. For $k_A$, roughly 15 lb accelerating at 60 in/s²
 > needs about 0.26 V across the drive, so $0.26/60 \approx 0.004$.
 
@@ -4425,15 +4425,16 @@ $$
 > instead, which preserves that column's meaning — still "the part of the command that differs
 > between the two sides".
 
-**Per-side wheel velocity reads only the blue motors** (§1.2):
+**Per-side wheel velocity reads each drive group's encoder average**, which on the all-blue drive
+is on a true inches scale (§1.2; the previous mixed drive had to read the blue motors by name):
 
 ```cpp
 static void wheelVelUpdate() {
   double now = Brain.timer(msec);
   double dt = (now - prev_wheel_t) / 1000.0;
   if (dt <= 0.002) return;                          // same jitter guard as odometry
-  double l = (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5;
-  double r = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
+  double l = getLeftRotationDegree();
+  double r = getRightRotationDegree();
   double raw_l = ((l - prev_l_deg) / 360.0) * wheel_distance_in / dt;
   double raw_r = ((r - prev_r_deg) / 360.0) * wheel_distance_in / dt;
   vl_meas += vel_filter_alpha * (raw_l - vl_meas);
@@ -5031,7 +5032,7 @@ for the characterization solver, and `printPosController()` for the two encoder 
 **Files:** `custom/include/subsystems/cascade.h` (205 lines), `custom/src/subsystems/cascade.cpp`
 (596 lines)
 
-It owns `left_cascade` and `right_cascade` and nothing else — the intake used to be part of it,
+It owns `left_cascade`, `mid_cascade`, `right_cascade` and `half_cascade` (a 5.5 W) and nothing else — the intake used to be part of it,
 mechanically ratcheted to the lift, and that ratchet is gone.
 
 It used to be the most complex subsystem on the robot: two sensors fused into one height, a scale
@@ -5085,7 +5086,7 @@ $$\text{claw height} \;\approx\; 1.5 \times \text{lidar} + 1.3
 - The sensor also reads ~1.3 in low (it shows 0 with the lift about 1.3 in up, and saturates at
   0.04 for the first ~0.7 in of travel). That offset is part of the scale, not something corrected
   out.
-- **Raising the lift is `spin(reverse, ...)` on both motors.** `driveLift()` hides that: positive
+- **Raising the lift is `spin(reverse, ...)` on all four motors.** `driveLift()` hides that: positive
   volts raise, negative lower, and nothing outside it touches the motors.
 
 ### 19.2 One sensor, and what it can see
@@ -5170,13 +5171,16 @@ static void driveLift(double volts) {
   sampleHeight();                                  // this tick's reading, for everything below
 
   if (volts < 0 && atBottom()) {
-    left_cascade.stop(hold); right_cascade.stop(hold);
+    liftStop(hold);                                // all four motors
     return;
   }
-  left_cascade.spin(reverse, volts, volt);         // positive = up = reverse
-  right_cascade.spin(reverse, volts, volt);
+  liftSpin(volts);                                 // positive = up = reverse, all four
 }
 ```
+
+`liftSpin()` and `liftStop()` are the only two functions that name a cascade motor; since the
+rebuild there are four (`left_cascade`, `mid_cascade`, `right_cascade`, `half_cascade`) and every
+spin and stop in the subsystem reaches all of them through those two.
 
 **One refusal, and only on the way down.** Nothing refuses an up command at any height, because
 nothing up there knows anything.
@@ -5387,8 +5391,7 @@ if (controller_1.ButtonL2.pressing()) {
 }
 ...
 } else if (!pid_active) {          // the idle branch is GUARDED
-  left_cascade.stop();
-  right_cascade.stop();
+  liftStop(coast);                 // all three motors
 }
 ```
 
@@ -6366,6 +6369,27 @@ if (exit) wait(150, msec);
 This is why the tuning file warns: **turn `motion_log` off at a competition** — it costs 150 ms of
 auton time per settling move, plus the printing itself.
 
+**`turnToPoint` has its own capture** (`turnPointBegin/Tick/End`), because a turn that ends up not
+facing the point has two different causes the drive columns cannot separate: **the turn** (it
+overshot, coasted or timed out, so the heading missed the target it was given) or **the pose** (it
+hit its target exactly, but odometry computed that target from a wrong pose). Its CSV runs at
+50 Hz, not 20, because a turn is over in well under a second:
+
+```
+t,tgt,h,err,rate,P,I,D,out,cmd,Lrpm,Rrpm,x,y,slide,w
+```
+
+`tgt` is the live target (it moves with the pose), `rate` is what the arrival gate checks, `P,I,D`
+are the PID's terms in volts, `cmd` is what was sent after the clamp, `Lrpm,Rrpm` are what the
+motors really did, and `slide` is how far odometry thinks the robot moved during what should be a
+turn in place. The header records the starting pose, distance to the point (and how many degrees
+an inch of pose error is worth from there), whether the robot was still moving, the lift height,
+battery and the turn gains. The summary gives the final aim error split into **the turn's miss**
+(exit error + coast after the stop) and **the target's shift** (pose movement during the turn),
+the overshoot peak and when it happened (tracked on every tick), when each arrival band was
+entered, and the tracker offsets implied by the turn. Two `# >>` lines say which cause it was.
+It is not scored: nothing tunes against `turnToPoint`, so `lastMove()` is untouched.
+
 ### 23.4 `MoveStats` — the machine-readable channel
 
 This is the one part of telemetry that is not optional. It is accumulated from the **same
@@ -6701,7 +6725,7 @@ if (fabs(a_mid) < 3.0) {
 > Once acceleration has died away this is just a slower quasistatic test with less data, so stop
 > and **give the time back to a test that is actually producing acceleration.**
 
-#### The knee diagnostic — the biggest risk on THIS drivetrain
+#### The knee diagnostic — a linearity check, written for the previous drive
 
 ```cpp
 static const int NBAND = 7;
@@ -6711,10 +6735,11 @@ static void bandAdd(double v, double volts) {
 }
 ```
 
-> The `*2` motors are green cartridges geared up, so they free-run much slower than the blues and
-> **BACK-DRIVE AS A BRAKE** above their own free speed. That is **a kink in the voltage-speed curve,
+> The previous drive's geared-up green middle motors free-ran much slower than the blues and
+> **BACK-DROVE AS A BRAKE** above their own free speed. That is **a kink in the voltage-speed curve,
 > not a friction term**, and no single kV can describe it — **a straight line fitted through a
-> kinked curve is wrong at both ends.**
+> kinked curve is wrong at both ends.** The rebuilt all-blue drive should show no knee; this
+> report is how you know.
 >
 > So rather than only fitting a line, **bin the quasistatic samples by speed and record the
 > centroid of each bin. The secant slope between consecutive bin centroids IS the local kV**, and
@@ -6816,7 +6841,7 @@ And a fit-quality warning:
 ```cpp
 if (fl.r2 < 0.95) {
   printf("#   >> r2 below 0.95 -- the linear model does not describe this\n");
-  printf("#      drivetrain well. See the mixed-cartridge note below.\n");
+  printf("#      drivetrain well. Read the knee report below.\n");
 }
 ```
 
@@ -7185,9 +7210,13 @@ configuration tells you WHY it lost."*
 
 #### The trials
 
-**Turn:** one scored turn of `pidtune_turn_deg = 90°`, then an unscored turn back. 90° is chosen
-because *"a 15 degree turn is over before the derivative term has said anything"* and it stays
-repeatable.
+**Turn:** every angle in `pidtune_turn_angles_deg = {20, 45, 90, 180}`, each turned right and then
+back left, with **both legs scored**. One gain set has to serve every turn an auton makes, and a
+180 (on the 12 V clamp most of the way) is a different problem from a 20 (mostly the last few
+degrees), so tuning on a single 90 fitted the gains to the 90. Raw ITAE grows much faster than the
+angle, so each angle is scored as a **percentage of what it scored on the first run** and the trial
+score is the mean of those — every angle gets an equal say, the baseline lands near 100, and the
+per-angle percentages are printed under each trial.
 
 **Drive:** one scored drive of `pidtune_drive_in = 48"` out, then an unscored drive back and a
 re-square. 48 in matches the existing `TuneDrive` routine "so the two are comparable."
@@ -7305,7 +7334,8 @@ The verdict also goes to the **controller** screen, "so it is readable from the 
 #### Search parameters
 
 ```cpp
-double pidtune_turn_deg = 90;             double pidtune_drive_in = 48;
+double pidtune_turn_angles_deg[6] = {20, 45, 90, 180};
+double pidtune_drive_in = 48;
 double pidtune_move_limit_msec = 4000;    double pidtune_window_msec = 3000;
 double pidtune_settle_band_in = 0.5;      double pidtune_settle_band_deg = 1.0;
 double pidtune_settle_pause_msec = 600;
@@ -7661,8 +7691,8 @@ referenced by the motion library and **must not be renamed**.
 | `using_vertical_tracker` | `true` | |
 | `horizontal_tracker_dist_from_center` | 3 | in, + = behind centre |
 | `vertical_tracker_dist_from_center` | 0 | in, + = right of centre |
-| `horizontal_tracker_diameter` | 2.059 | in |
-| `vertical_tracker_diameter` | 2.059 | in |
+| `horizontal_tracker_diameter` | 2.012 | in |
+| `vertical_tracker_diameter` | 2.012 | in |
 
 ### Distance-sensor mounting offsets † and field geometry
 
@@ -7807,7 +7837,7 @@ referenced by the motion library and **must not be renamed**.
 | `drive_kV_ang` | 1.35 | V/(rad/s) | placeholder |
 | `drive_kA_ang` | 0.070 | V/(rad/s²) | placeholder |
 | `drive_kP_vel` | 0.15 | V/(in/s) | per-side inner loop |
-| `path_max_vel` | 40 | in/s | below the greens' knee |
+| `path_max_vel` | 40 | in/s | budget; free speed is 64.8 |
 | `path_max_accel` | 55 | in/s² | |
 | `path_max_decel` | 65 | in/s² | brakes beat accelerates |
 | `path_max_lat_accel` | 90 | in/s² | curvature slip cap |
@@ -7912,7 +7942,7 @@ referenced by the motion library and **must not be renamed**.
 
 | Constant | Value | Constant | Value |
 | --- | ---: | --- | ---: |
-| `pidtune_turn_deg` | 90 | `pidtune_baseline_runs` | 3 |
+| `pidtune_turn_angles_deg` | 20, 45, 90, 180 | `pidtune_baseline_runs` | 3 |
 | `pidtune_drive_in` | 48 | `pidtune_drift_every` | 6 |
 | `pidtune_move_limit_msec` | 4000 | `pidtune_heading_offset_deg` | 5 |
 | `pidtune_window_msec` | 3000 | `pidtune_cascade_low_in` | 3.0 |
@@ -8178,7 +8208,7 @@ Derived from the warnings scattered through the code:
 | **ITAE** | Integral of Time × Absolute Error, $\int t\lvert e\rvert\,\mathrm{d}t$ — the automated PID tuner's score. |
 | **Importance weight** | How well a particle explains the current sensor readings; the sampled stand-in for the measurement likelihood $p(\mathbf{z}\mid\mathbf{x})$. |
 | **Kidnapped robot** | The pose being wrong by more than the particle cloud covers — typically the robot being shoved or lifted. Requires an explicit recovery path; see the lost-cloud detector, §14.10. |
-| **Knee** | The kink in the voltage–speed curve where the geared-up green motors begin back-driving as a brake. |
+| **Knee** | A kink in the voltage–speed curve. The previous drive had one where its geared-up green motors began back-driving as a brake; the all-blue rebuild should not. |
 | **LTV** | Linear Time-Varying — the default pose controller; an LQR solved per reference speed. |
 | **Lidar inches** | The cascade height sensor's own scale, which every lift height in the code is written in. It measures the **second moving stage** of the telescopic lift, so it is proportional to the claw's height rather than equal to it — see §19.1. |
 | **Math frame** | Radians, $0 = +X$, counter-clockwise positive. Everything inside `path::`. |

@@ -30,6 +30,10 @@ void startTracking() {
   }
 }
 
+// NO FLIPS: stick up drives the auton's forward (config/devices.cpp), and
+// stick right turns right -- clockwise from above, the same way turnToAngle()
+// to a larger angle does. Checked on the robot 2026-11-08. A driver-only
+// direction change belongs here, not in devices.cpp, which the autons share.
 void arcadeTick() {
   double forward = controller_1.Axis3.value() * driver_stick_to_volts;
   double turn = controller_1.Axis1.value() * driver_stick_to_volts;
@@ -39,7 +43,6 @@ void arcadeTick() {
 void normalizedTick() {
   double forward = deadband(controller_1.Axis3.value(), driver_stick_deadband);
   double turn = deadband(controller_1.Axis1.value(), driver_stick_deadband);
-
   // Scale both channels by their sum, then re-scale by whichever input is
   // larger. The result keeps the ratio between forward and turn while
   // capping the total at the dominant stick's magnitude, so neither side of

@@ -2,9 +2,9 @@
 /*                                                                            */
 /*  telemetry.cpp                                                             */
 /*                                                                            */
-/*  Debug output: pose printing, the motion/cascade logs, and the cascade PID  */
-/*  move watcher. See telemetry.h -- none of this changes robot behavior.      */
-/*  (The live brain screen is now the DEBUG tab in selector.cpp.)              */
+/*  Debug output: pose printing and the motion log. See telemetry.h -- none   */
+/*  of this changes robot behavior.                                           */
+/*  (The live brain screen is now the DEBUG tab in selector.cpp.)             */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -12,7 +12,6 @@
 #include "motor-control.h"
 #include "utils.h"
 #include "telemetry.h"
-#include "selector.h"
 #include "subsystems/cascade.h"
 #include <cmath>
 #include <iostream>
@@ -37,16 +36,16 @@ void printPos() {
  * Prints the pose to the controller screen after a tuning move has settled, so
  * you can read how far the robot actually went without a laptop.
  *
- * The console line underneath compares the two ways of turning drive encoders
- * into inches, which is how you tell an odometry problem from a drivetrain
- * problem:
+ * The console line underneath compares two ways of turning drive encoders into
+ * inches, which is how you tell an odometry problem from a drivetrain problem:
  *   grp = the MOTOR GROUP average, which is what driveTo() uses to decide it
- *         arrived. Because the middle motors are geared up ~2.25x, their output
- *         shafts spin far slower per inch and drag the group average LOW.
- *   one = a single full-geared motor, which should agree with odometry and
- *         with a tape measure.
- * Expect grp to read short of odomY. If they agree, the gearing assumption
- * above no longer holds.
+ *         arrived.
+ *   one = a single motor per side.
+ * On the all-blue drive grp, one and odomY should all agree with each other and
+ * with a tape measure. grp short of one means a motor is declared with the
+ * wrong cartridge; both off odomY means wheel_distance_in or a tracking-wheel
+ * diameter is wrong. (The previous mixed-cartridge drive dragged grp low by
+ * design; that is gone.)
  */
 void printPosController() {
   controller_1.Screen.clearScreen();
@@ -64,96 +63,6 @@ void printPosController() {
                 fabs((right_chassis1.position(degrees) / 360.0) * wheel_distance_in)) / 2.0;
   std::cout << "grp(driveTo)=" << grp << "  one(full motor)=" << one
             << "  odomY=" << y_pos << "\n";
-}
-
-// ============================================================================
-// Full cascade sensor log
-//
-// For checking THE BOTTOM DETECTOR. The lift is driven on times, not heights,
-// so there is no control loop here to diagnose -- what this capture is for is
-// the one thing the sensor still does: notice the floor.
-//
-// The columns that answer that:
-//   det/valid  det is isObjectDetected(); valid is what the subsystem accepted
-//              (the ~9999 mm filter, the cascade_lidar_max_in range and the
-//              signal-strength gate). BOTH GO 0 A FEW INCHES UP AND THAT IS
-//              CORRECT -- the beam only sees the lift near the floor.
-//   lift/btm   the in-band reading, and whether it counts as the bottom. btm
-//              should go 1 as the lift lands and 0 as it leaves, cleanly, every
-//              cycle. A landing that does not set btm=1 is the failure worth
-//              finding: a timed descent would then run its whole duration.
-//   size       raw signal strength inside the band.
-// ============================================================================
-
-static void cascadeLogTask() {
-  // Blank line first: the terminal usually has boot chatter in it, and this
-  // makes the start of a capture unambiguous when it gets pasted somewhere.
-  printf("\n# cascade log -- drive the lift up and down on L1/L2, then copy all of this\n");
-  printf("# lidar: range=%.1f min_size=%.0f bottom=%.2f (bottom detector only)\n",
-         cascade_lidar_max_in, cascade_lidar_min_size, cascade_bottom_stop_in);
-  printf("t,lift,tgt,out,lidar_in,raw_mm,det,valid,size,btm,amps\n");
-
-  double start = Brain.timer(msec);
-  while (true) {
-    // Read the sensor directly here, deliberately: this is the one place that
-    // wants the raw truth rather than what cascade::height() made of it. A
-    // difference between raw_in and lift is the subsystem holding its last good
-    // reading through a dropout.
-    bool det = cascade_height_sensor.isObjectDetected();
-    double raw_mm = cascade_height_sensor.objectDistance(mm);
-    double raw_in = cascade_height_sensor.objectDistance(distanceUnits::in);
-
-    printf("%.0f,%.2f,%.2f,%.2f,%.2f,%.0f,%d,%d,%d,%d,%.2f\n",
-           Brain.timer(msec) - start, cascade::height(), cascade::targetHeight(),
-           cascade::lastOutput(), raw_in, raw_mm, det ? 1 : 0,
-           cascade::sensorValid() ? 1 : 0,
-           (int)cascade_height_sensor.objectRawSize(),
-           cascade::atBottom() ? 1 : 0, cascade::motorAmps());
-
-    wait(50, msec);
-  }
-}
-
-void startCascadeLog() {
-  if (!debug) return;
-  // `static thread` initializes exactly once, so repeat calls are no-ops.
-  static thread logger = thread(cascadeLogTask);
-}
-
-// ============================================================================
-// Cascade move watcher
-// ============================================================================
-
-void watchCascadeMove(const char* label) {
-  double start = Brain.timer(msec);
-
-  // The 10 s ceiling is a safety net: if a move somehow never clears
-  // isPidActive(), this still returns instead of hanging the tuning routine.
-  while (cascade::isPidActive() && Brain.timer(msec) - start < 10000) {
-    double height = cascade::height();
-    double error = cascade::targetHeight() - height;
-
-    Brain.Screen.setCursor(1, 1);
-    Brain.Screen.clearLine(1);
-    Brain.Screen.print("tgt %.2f  ht %.2f", cascade::targetHeight(), height);
-    Brain.Screen.setCursor(2, 1);
-    Brain.Screen.clearLine(2);
-    Brain.Screen.print("err %.2f  out %.1fV", error, cascade::lastOutput());
-
-    // tgt = -1 means a timed move, which has no height target at all. lidar is
-    // the sensor read again right here, -1 once the lift leaves its range --
-    // which for anything but a move near the floor is most of the trace.
-    printf("%s t=%.0f tgt=%.2f ht=%.2f err=%.2f out=%.2f lidar=%.2f\n",
-           label, Brain.timer(msec) - start, cascade::targetHeight(), height,
-           error, cascade::lastOutput(), cascade::lidarInches());
-    wait(50, msec);
-  }
-
-  wait(1, sec);  // settle on the brake-hold before reading the final error
-  printf("%s FINAL tgt=%.2f ht=%.2f err=%.2f lidar=%.2f btm=%s\n",
-         label, cascade::targetHeight(), cascade::height(),
-         cascade::targetHeight() - cascade::height(), cascade::lidarInches(),
-         cascade::atBottom() ? "yes" : "no");
 }
 
 // ============================================================================
@@ -248,10 +157,9 @@ void startMotionRun(const char* name) {
   // Battery goes in the header because it is the usual explanation for two
   // runs of the same auton landing in different places. At a fixed max_output
   // a tired battery is simply a slower robot.
-  printf("# battery=%d%% (%.2fV) alliance=%s\n",
+  printf("# battery=%d%% (%.2fV)\n",
          (int)Brain.Battery.capacity(percentUnits::pct),
-         Brain.Battery.voltage(volt),
-         selector::alliance() == Alliance::Blue ? "blue" : "red");
+         Brain.Battery.voltage(volt));
   printf("# dist kp=%.3f ki=%.3f kd=%.3f | head kp=%.3f ki=%.3f kd=%.3f | "
          "turn kp=%.3f ki=%.3f kd=%.3f\n",
          distance_kp, distance_ki, distance_kd, heading_correction_kp,
@@ -270,6 +178,17 @@ void motionMark(const char* label) {
   // the claw work, which the motion log does not otherwise see.
   printf("# >> %s @ (%.2f,%.2f,%.1f)\n", label, x_pos, y_pos,
          getInertialHeading());
+}
+
+void clawGrab(double dist_in, double within_in, bool ends_move) {
+  // NOT gated on motion_log: one line per grab costs nothing worth saving.
+  // t is on the scoring clock, which runs log or no log and starts with the
+  // CSV's, so with the log on the grab still lines up with its row; -1 if no
+  // move is running.
+  double t = stats_active ? Brain.timer(msec) - stats_start : -1;
+  printf("# >> claw grab t=%.0fms saw=%.1fin (within %.1f) %s @ (%.2f,%.2f,%.1f)\n",
+         t, dist_in, within_in, ends_move ? "ending move" : "move carries on",
+         x_pos, y_pos, getInertialHeading());
 }
 
 void motionBegin(const char* kind, double tx, double ty, double ta,
@@ -450,6 +369,275 @@ void motionEnd(const char* reason, bool exit) {
            lat, h - motion_ta);
   }
   printf("\n");
+}
+
+// ============================================================================
+// turnToPoint log
+// ============================================================================
+//
+// Its own capture, because a turnToPoint that ends up not facing the point
+// has two very different explanations and the drive columns cannot tell them
+// apart:
+//
+//   THE TURN   the PID went past the target, coasted after the stop, or ran
+//              out of time. The heading ends up away from the target it was
+//              GIVEN.
+//   THE POSE   the turn landed exactly on its target, but odometry computed
+//              that target from a pose that was wrong, so it faced the wrong
+//              place. The heading matches the target and the robot still
+//              misses the point.
+//
+// The summary splits the final aim error into those two, and the `>>` lines
+// at the bottom say which one it was.
+//
+// COLUMNS (one line per 20 ms -- finer than the drive log's 50 ms, because a
+// turn is over in well under a second and a 50 ms trace steps right over the
+// overshoot it is meant to show; the peak and the band entries in the summary
+// are tracked on EVERY tick regardless):
+//   t      ms since the turn started
+//   tgt    the heading being aimed at THIS tick. It moves: turnToPoint
+//          recomputes it from the pose every tick, so a pose that drifts drags
+//          the target with it
+//   h      inertial heading
+//   err    tgt - h, degrees
+//   rate   d(err)/dt, deg/s -- what the arrival gate holds against
+//          turn_settle_rate_deg_s
+//   P,I,D  the PID's three terms, volts. D is the brake: P still large and D
+//          small as h closes on tgt is a turn arriving too fast to stop
+//   out    P+I+D, before the clamp
+//   cmd    volts actually sent, + = clockwise (left side forward). `out`
+//          beyond `cmd` means max_output, not the gains, is driving the turn
+//   Lrpm,Rrpm  what the drive motors actually did
+//   x,y    odom pose
+//   slide  inches odometry thinks the robot center has moved since the turn
+//          began. A turn in place should leave this near 0; if it grows while
+//          the robot visibly spins on the spot, the tracking-wheel offsets are
+//          wrong and they are dragging tgt around
+//   w      odometry's turn rate, deg/s
+// ============================================================================
+
+static bool tp_active = false;
+static double tp_px = 0, tp_py = 0;
+static int tp_dir = 1;
+static double tp_max_output = 12;
+static double tp_t0 = 0, tp_x0 = 0, tp_y0 = 0, tp_h0 = 0, tp_target0 = 0;
+static double tp_hdeg0 = 0, tp_vdeg0 = 0;  // raw tracker degrees at the start
+static int tp_ticks = 0;
+static int tp_clamped_ticks = 0;
+static int tp_sign = 0;                    // sign of the first tick's error
+static double tp_cross_t = -1;             // first time it went past, -1 never
+static double tp_peak_past = 0, tp_peak_t = -1;
+static double tp_small_since = -1, tp_big_since = -1;  // current stay in band
+static double tp_peak_w = 0;
+static double tp_last_tgt = 0, tp_last_rate = 0;
+
+void turnPointBegin(double px, double py, int dir, double target_deg,
+                    double max_output, double time_limit_msec) {
+  if (!motion_log) return;
+  tp_active = true;
+  motion_seq++;
+  tp_px = px;
+  tp_py = py;
+  tp_dir = dir;
+  tp_max_output = max_output;
+  tp_t0 = Brain.timer(msec);
+  tp_x0 = x_pos;
+  tp_y0 = y_pos;
+  tp_h0 = getInertialHeading();
+  tp_target0 = target_deg;
+  tp_hdeg0 = horizontal_tracker.position(degrees);
+  tp_vdeg0 = vertical_tracker.position(degrees);
+  tp_ticks = 0;
+  tp_clamped_ticks = 0;
+  tp_sign = 0;
+  tp_cross_t = -1;
+  tp_peak_past = 0;
+  tp_peak_t = -1;
+  tp_small_since = -1;
+  tp_big_since = -1;
+  tp_peak_w = 0;
+  tp_last_tgt = target_deg;
+  tp_last_rate = 0;
+
+  double dist = hypot(px - x_pos, py - y_pos);
+  printf("\n# --- move %d: turnToPoint ---\n", motion_seq);
+  printf("# point=(%.2f,%.2f) dir=%d (%s faces it) max=%.1fV limit=%.0fms\n",
+         px, py, dir, dir == -1 ? "back" : "front", max_output,
+         time_limit_msec);
+  // How sensitive the aim is to the pose from here: the closer the point, the
+  // more degrees an inch of odometry error is worth.
+  printf("# from=(%.2f,%.2f,%.1f) dist=%.1fin target=%.1f err=%+.1f | 1 in of "
+         "pose error here = %.1f deg of aim\n",
+         x_pos, y_pos, tp_h0, dist, target_deg, target_deg - tp_h0,
+         radToDeg(atan2(1.0, dist)));
+  // Still rolling from the last move means the pose -- and so the target --
+  // keeps moving through the turn. The lift height is rotational inertia.
+  printf("# at start: moving %.1f in/s, turning %.0f deg/s | lift=%.1fin | "
+         "battery=%d%% (%.2fV)\n",
+         robot_vel_in_s, robot_omega_deg_s, cascade::height(),
+         (int)Brain.Battery.capacity(percentUnits::pct),
+         Brain.Battery.voltage(volt));
+  printf("# turn kp=%.3f ki=%.3f kd=%.3f | arrives at |err|<=%.1f for %.0fms "
+         "or <=%.1f for %.0fms, with |rate|<=%.0f deg/s | I inside %.1f deg, "
+         "max %.1fV\n",
+         turn_kp, turn_ki, turn_kd, turn_tolerance_deg,
+         turn_point_small_settle_msec,
+         turn_tolerance_deg * turn_big_tolerance_scale,
+         turn_point_big_settle_msec, turn_settle_rate_deg_s,
+         turn_integral_range_deg, turn_integral_max_volts);
+  printf("t,tgt,h,err,rate,P,I,D,out,cmd,Lrpm,Rrpm,x,y,slide,w\n");
+}
+
+void turnPointTick(double target_deg, double heading, double err_rate,
+                   double p, double i, double d, double out, double cmd) {
+  if (!tp_active) return;
+  double t = Brain.timer(msec) - tp_t0;
+  double err = target_deg - heading;
+
+  // Every tick, not just the printed ones: the peak and the moments it entered
+  // each band are exactly what a 20 ms trace can step over.
+  if (tp_sign == 0 && fabs(err) > 1e-9) tp_sign = (err > 0) ? 1 : -1;
+  double past = -err * tp_sign;  // > 0 once it has gone beyond the target
+  if (past > 0 && tp_cross_t < 0) tp_cross_t = t;
+  if (past > tp_peak_past) {
+    tp_peak_past = past;
+    tp_peak_t = t;
+  }
+  double small_tol = turn_tolerance_deg;
+  double big_tol = turn_tolerance_deg * turn_big_tolerance_scale;
+  if (fabs(err) <= small_tol) {
+    if (tp_small_since < 0) tp_small_since = t;
+  } else {
+    tp_small_since = -1;
+  }
+  if (fabs(err) <= big_tol) {
+    if (tp_big_since < 0) tp_big_since = t;
+  } else {
+    tp_big_since = -1;
+  }
+  if (fabs(out) > tp_max_output) tp_clamped_ticks++;
+  if (fabs(robot_omega_deg_s) > tp_peak_w) tp_peak_w = fabs(robot_omega_deg_s);
+  tp_last_tgt = target_deg;
+  tp_last_rate = err_rate;
+
+  if (tp_ticks++ % 2 != 0) return;
+  printf("%.0f,%.2f,%.2f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f,%.2f,"
+         "%.2f,%.2f,%.0f\n",
+         t, target_deg, heading, err, err_rate, p, i, d, out, cmd,
+         left_chassis.velocity(rpm), right_chassis.velocity(rpm), x_pos, y_pos,
+         hypot(x_pos - tp_x0, y_pos - tp_y0), robot_omega_deg_s);
+}
+
+void turnPointEnd(const char* reason) {
+  if (!tp_active) return;
+  tp_active = false;
+  double exit_t = Brain.timer(msec) - tp_t0;
+  double exit_h = getInertialHeading();
+  double exit_w = robot_omega_deg_s;
+
+  // Watch the robot stop. The caller still holds is_turning, so the heading
+  // hold is not driving and anything the heading does now is pure coast.
+  wait(150, msec);
+
+  double h = getInertialHeading();
+  double tgt = normalizeTarget(
+      radToDeg(atan2(tp_px - x_pos, tp_py - y_pos)) + (tp_dir == -1 ? 180 : 0));
+  double dist = hypot(tp_px - x_pos, tp_py - y_pos);
+
+  // The final aim error, and the two places it can come from:
+  //   turn_miss  how far the heading ended from the target the PID was last
+  //              given -- the exit error plus the coast after the stop
+  //   tgt_shift  how far the target itself moved during the turn, because the
+  //              pose moved. Real if the robot really slid; odometry error if
+  //              it spun on the spot.
+  double aim = h - tgt;  // + = clockwise of the point
+  double exit_miss = exit_h - tp_last_tgt;
+  double coast = h - exit_h;
+  double turn_miss = h - tp_last_tgt;
+  // The two targets were unwrapped against different headings; bring the
+  // difference back into +/-180 so a near-180 turn cannot report a 360 jump.
+  double tgt_shift = tgt - tp_target0;
+  while (tgt_shift > 180) tgt_shift -= 360;
+  while (tgt_shift < -180) tgt_shift += 360;
+  double slide_x = x_pos - tp_x0, slide_y = y_pos - tp_y0;
+  double slide = hypot(slide_x, slide_y);
+
+  printf("# turnToPoint #%d END reason=%s t=%.0fms | clamped on %d/%d ticks | "
+         "peak turn rate %.0f deg/s\n",
+         motion_seq, reason, exit_t, tp_clamped_ticks, tp_ticks, tp_peak_w);
+  printf("#   aim:       facing %.1f, point is at %.1f from the settled pose "
+         "-> %+.1f deg (%s of it) = %.2f in sideways at %.1f in\n",
+         h, tgt, aim, aim >= 0 ? "clockwise" : "counter-clockwise",
+         dist * sin(degToRad(fabs(aim))), dist);
+  printf("#   the turn:  stopped %+.1f deg from its last target (at exit %+.1f "
+         "off, error rate %.0f deg/s, turning %.0f deg/s; then coasted %+.1f)\n",
+         turn_miss, exit_miss, tp_last_rate, exit_w, coast);
+  if (tp_cross_t >= 0) {
+    printf("#   overshoot: went past the target at %.0fms, peak %.1f deg past "
+           "at %.0fms\n",
+           tp_cross_t, tp_peak_past, tp_peak_t);
+  } else {
+    printf("#   overshoot: never went past the target\n");
+  }
+  // When the error entered each arrival band and stayed there to the end.
+  char small_s[32], big_s[32];
+  if (tp_small_since >= 0) {
+    snprintf(small_s, sizeof(small_s), "from %.0fms on", tp_small_since);
+  } else {
+    snprintf(small_s, sizeof(small_s), "NOT at the end");
+  }
+  if (tp_big_since >= 0) {
+    snprintf(big_s, sizeof(big_s), "from %.0fms on", tp_big_since);
+  } else {
+    snprintf(big_s, sizeof(big_s), "NOT at the end");
+  }
+  printf("#   settle:    inside %.1f deg %s | inside %.1f deg %s\n",
+         turn_tolerance_deg, small_s,
+         turn_tolerance_deg * turn_big_tolerance_scale, big_s);
+  printf("#   the pose:  odometry slid %.2f in during the turn (dx %+.2f, dy "
+         "%+.2f), moving the target %+.1f deg (%.1f -> %.1f)\n",
+         slide, slide_x, slide_y, tgt_shift, tp_target0, tgt);
+
+  // What the tracking wheels say about their own offsets, the same sum Tune:
+  // Odom does: a wheel d from the center of rotation rolls d * theta. Rough --
+  // any real slide gets folded in -- but a big disagreement with the config is
+  // worth a proper Tune: Odom run.
+  double turned = h - tp_h0;
+  double h_in = (horizontal_tracker.position(degrees) - tp_hdeg0) *
+                horizontal_tracker_diameter * M_PI / 360.0;
+  double v_in = (vertical_tracker.position(degrees) - tp_vdeg0) *
+                vertical_tracker_diameter * M_PI / 360.0;
+  if (fabs(turned) >= 20) {
+    double th = degToRad(turned);
+    printf("#   trackers:  horizontal rolled %+.2f in, vertical %+.2f in over "
+           "%+.1f deg -> implied offsets h %+.2f, v %+.2f (config %+.2f, "
+           "%+.2f)\n",
+           h_in, v_in, turned, -h_in / th, -v_in / th,
+           horizontal_tracker_dist_from_center,
+           vertical_tracker_dist_from_center);
+  } else {
+    printf("#   trackers:  horizontal rolled %+.2f in, vertical %+.2f in over "
+           "%+.1f deg (too small a turn to estimate offsets)\n",
+           h_in, v_in, turned);
+  }
+
+  // The verdict. Two separate questions, so up to two lines.
+  if (strcmp(reason, "timeout") == 0 || fabs(turn_miss) > turn_tolerance_deg) {
+    printf("# >> TURN: it stopped %+.1f deg off the target it was given (%s). "
+           "The heading did not reach where odometry was aiming.\n",
+           turn_miss, reason);
+  } else {
+    printf("# >> TURN OK: it stopped within %.1f deg of its target. If the "
+           "robot visibly misses the point anyway, odometry was wrong -- "
+           "measure the robot against the from= pose above.\n",
+           fabs(turn_miss));
+  }
+  if (slide > 0.5) {
+    printf("# >> POSE MOVED %.2f in during the turn and dragged the aim %+.1f "
+           "deg. If the robot spun on the spot, that slide is odometry error "
+           "(tracker offsets).\n",
+           slide, tgt_shift);
+  }
 }
 
 }  // namespace telemetry

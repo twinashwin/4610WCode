@@ -11,17 +11,17 @@
 /*  one of four pages:                                                        */
 /*                                                                            */
 /*    AUTON    routine grid on the left, a minimap of the selected routine's  */
-/*             path on the right, and the SORT button that opens the color-   */
-/*             sort policy editor. Until an alliance is tapped this page      */
-/*             shows the big RED / BLUE chooser instead.                      */
+/*             path on the right. Until an alliance is tapped this page       */
+/*             shows the big RED / BLUE chooser instead; after that the pill  */
+/*             at the right of the tab bar flips sides.                       */
 /*    DEVICES  every motor with its port and a live temperature bar, and      */
 /*             every sensor with its port, plugged-in status and a live       */
 /*             reading. This is the pre-match "is everything plugged in".     */
 /*    SYSTEM   brain battery (percent, volts, amps, temp), controller battery */
 /*             and link, uptime, VEXos, SD card, and field-control state.     */
 /*    DEBUG    the live telemetry that used to need debug = true: pose + MCL, */
-/*             the cascade fusion, and the color sorter's view. Now it is one */
-/*             tap away at any time, including during a match.                */
+/*             the cascade, the claw, and the toggle macro. Now it is one tap */
+/*             away at any time, including during a match.                    */
 /*                                                                            */
 /*  The `debug` flag in config/tuning.cpp no longer chooses what is on the    */
 /*  screen -- it still gates the console logs and the debug-only routines,    */
@@ -41,8 +41,9 @@
 #include "motion/mcl.h"
 #include "sdcard.h"
 #include "sdimage.h"
+#include "macros.h"
 #include "subsystems/cascade.h"
-#include "subsystems/colorsort.h"
+#include "subsystems/claw.h"
 #include <math.h>
 #include <stdarg.h>
 
@@ -83,17 +84,12 @@ static const int TAB_H    = 34;   // everything below this belongs to the page
 enum class Tab { Autons, Devices, System, Debug };
 
 static Tab tab = Tab::Autons;
-static bool sort_open = false;   // the color-sort editor, inside the AUTON tab
 
 static bool routine_selected = false;
-static Routine selected_routine = Routine::TuneCascade;
+static Routine selected_routine = Routine::Skills;
 
 static bool alliance_selected = false;
 static Alliance selected_alliance = Alliance::Blue;
-
-// Which column of colorsort_policy[] the sort editor edits. Seeded from the
-// alliance tap; the editor's own mode chip changes it from there.
-static PieceColor edit_mode = PieceColor::Blue;
 
 Routine routine() {
   return routine_selected ? selected_routine : default_routine;
@@ -112,10 +108,6 @@ static color allianceColor() {
 static void setAlliance(Alliance a) {
   selected_alliance = a;
   alliance_selected = true;
-  // Tell the color sorter which pieces to keep, and open the sort editor on
-  // the column that actually applies.
-  colorsort::setAlliance(a);
-  edit_mode = colorsort::expected();
 }
 
 // ============================================================================
@@ -134,39 +126,14 @@ static void setAlliance(Alliance a) {
 // draws where the robot actually stops, not the number in the call. When a
 // routine changes shape, update its list here.
 //
-// An empty list draws as "no drive path" (the lift tuners); a single point
-// draws as just the start dot.
+// An empty list draws as "no drive path" (a routine with no preview); a single point
+// draws as just the start dot. The ten match routines have none yet -- they are
+// empty slots (2026-11-16); the old routines' lists went to the archive with
+// them. Add a routine's list here as it is written.
 // ============================================================================
 
 struct RoutePt { int8_t x, y; };
 
-static const RoutePt kSkills[] = {
-  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-46, -24},
-  {-54, -16}, {-37, -20}, {-33, -22}, {-32, -25}, {-32, -40}, {-46, -56},
-  {-52, -59}, {-60, -59}, {-53, -59}, {-48, -26}, {-52, -60}, {-60, -60},
-  {-53, -60}, {-48, -26}, {-52, -60}, {-60, -60}, {-53, -60}, {-48, -26},
-  {-52, -60}, {-60, -60}, {-53, -60}, {-48, -26}, {-52, -60}, {-60, -60},
-  {-53, -60}, {-48, -26}, {-52, -60}, {-60, -61}, {-53, -60}, {-24, -24},
-  {0, 0}};
-static const RoutePt kAwp[] = {
-  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
-  {-54, -16}, {-61, -20}, {-47, -22}, {-55, -21}, {-58, -19}, {-55, -23},
-  {-51, -40}, {-56, -34}, {-51, -12}, {-49, 18}};
-static const RoutePt kTwoWallCups[] = {
-  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
-  {-54, -16}, {-61, -20}, {-47, -22}, {-55, -21}, {-58, 10}, {-64, 18},
-  {-59, 15}, {-47, 23}};
-static const RoutePt kOtherQuadrant[] = {
-  {-4, -66}, {-4, -64}, {-4, -66}, {-4, -62}, {-4, -66}, {-24, -45},
-  {-16, -54}, {-20, -61}, {-19, -58}, {-22, -47}, {-20, -55}, {-25, -49},
-  {-40, -51}, {-36, -55}, {-39, -53}, {-42, -53}, {-23, -48}, {18, -49}};
-static const RoutePt kOneEach[] = {
-  {60, 4}, {56, 4}, {60, 4}, {56, 4}, {60, 4}, {45, 22}, {53, 13}, {31, 15},
-  {34, 13}, {33, 15}, {39, -8}, {47, -20}};
-static const RoutePt kDoubleWall[] = {
-  {-66, -4}, {-64, -4}, {-66, -4}, {-62, -4}, {-66, -4}, {-45, -24},
-  {-54, -16}, {-62, -21}, {-47, -22}, {-52, -22}, {-47, -19}, {-46, -16},
-  {-55, 7}, {-64, 18}, {-60, 20}};
 static const RoutePt kTracking[]  = {{0, 48}};
 static const RoutePt kTuneDrive[] = {{0, 0}, {0, 48}};
 static const RoutePt kTuneTurn[]  = {{24, -24}, {48, -48}};
@@ -174,12 +141,6 @@ static const RoutePt kTuneTurn[]  = {{24, -24}, {48, -48}};
 struct RoutePreview { Routine id; const RoutePt* pts; int n; };
 
 static const RoutePreview previews[] = {
-  {Routine::Skills,        kSkills,        sizeof(kSkills) / sizeof(RoutePt)},
-  {Routine::AWP,           kAwp,           sizeof(kAwp) / sizeof(RoutePt)},
-  {Routine::TwoWallCups,   kTwoWallCups,   sizeof(kTwoWallCups) / sizeof(RoutePt)},
-  {Routine::OtherQuadrant, kOtherQuadrant, sizeof(kOtherQuadrant) / sizeof(RoutePt)},
-  {Routine::OneEach,       kOneEach,       sizeof(kOneEach) / sizeof(RoutePt)},
-  {Routine::DoubleWall,    kDoubleWall,    sizeof(kDoubleWall) / sizeof(RoutePt)},
   {Routine::TrackingTest,  kTracking,      1},
   {Routine::TuneDrive,     kTuneDrive,     2},
   {Routine::TuneTurn,      kTuneTurn,      2},
@@ -263,7 +224,7 @@ static color tempColor(double c) {
 
 static const int MAP_ART_W = 160;   // must match MAP_SIZE below
 static const int MAP_ART_H = 160;
-static const int LOGO_MAX_W = 42;   // the gap between the tabs and the pill
+static const int LOGO_MAX_W = 42;   // fits the gap right of the tabs
 static const int LOGO_MAX_H = 30;
 
 static sdimage::Image map_art;
@@ -429,7 +390,7 @@ static void drawMinimap() {
 }
 
 // ============================================================================
-// AUTON tab -- routine grid, sort button, alliance overlay
+// AUTON tab -- routine grid, alliance overlay
 // ============================================================================
 
 static const int GRID_COLS = 2;
@@ -440,13 +401,11 @@ static const int CELL_H = (SCREEN_H - TAB_H - 6) / GRID_ROWS;  // 40
 static int cellX(int i) { return (i % GRID_COLS) * CELL_W; }
 static int cellY(int i) { return TAB_H + 4 + (i / GRID_COLS) * CELL_H; }
 
-static const int SORT_BTN_X = MAP_X;
-static const int SORT_BTN_Y = MAP_Y + MAP_SIZE + 6;   // 206
-static const int SORT_BTN_W = 70;
-static const int SORT_BTN_H = 28;
+static const int STATUS_X = MAP_X;
+static const int STATUS_Y = MAP_Y + MAP_SIZE + 6;   // 206
 
 static void drawAutonsTab() {
-  // The grid. Selected cell fills in the alliance color with an accent edge;
+  // The grid. The selected cell is raised with an edge in the alliance color;
   // the rest are flat cards.
   Brain.Screen.setFont(prop20);
   for (int i = 0; i < autons::count; i++) {
@@ -463,21 +422,15 @@ static void drawAutonsTab() {
 
   drawMinimap();
 
-  // SORT opens the flip-policy editor. Beside it, whether the pick on the
-  // screen was actually tapped or is just the configured default.
-  fillPill(SORT_BTN_X, SORT_BTN_Y, SORT_BTN_W, SORT_BTN_H, SURFACE2);
-  Brain.Screen.setFont(prop20);
-  textCentered(SORT_BTN_X + SORT_BTN_W / 2, SORT_BTN_Y + 20, TEXT, "SORT");
-
+  // Under the minimap: whether the pick on the screen was actually tapped or
+  // is just the configured default.
   Brain.Screen.setFont(mono12);
   if (routine_selected) {
-    text(SORT_BTN_X + SORT_BTN_W + 10, SORT_BTN_Y + 13, OK_GREEN, "SELECTED");
-    text(SORT_BTN_X + SORT_BTN_W + 10, SORT_BTN_Y + 25, MUTED,
-         "tap to change");
+    text(STATUS_X, STATUS_Y + 13, OK_GREEN, "SELECTED");
+    text(STATUS_X, STATUS_Y + 25, MUTED, "tap to change");
   } else {
-    text(SORT_BTN_X + SORT_BTN_W + 10, SORT_BTN_Y + 13, WARN, "DEFAULT");
-    text(SORT_BTN_X + SORT_BTN_W + 10, SORT_BTN_Y + 25, MUTED,
-         "nothing tapped");
+    text(STATUS_X, STATUS_Y + 13, WARN, "DEFAULT");
+    text(STATUS_X, STATUS_Y + 25, MUTED, "nothing tapped");
   }
 }
 
@@ -497,129 +450,6 @@ static void drawAllianceOverlay() {
 }
 
 // ============================================================================
-// AUTON tab -- the color-sort policy editor
-//
-// One row per pin type, showing which END of that pin the sorter wants
-// LEADING. Tapping a row cycles through the values that pin can actually
-// take: its two end colors, plus "--" for "leave this type alone".
-//
-// Writes land straight in colorsort_policy[] and colorsort::desiredLead()
-// re-reads it per pin, so a change takes effect on the very next pin with no
-// reboot. Nothing here is persisted, though -- config/tuning.cpp is the
-// durable copy, so anything worth keeping has to be typed back in there.
-//
-// The mode chip picks which COLUMN is being edited. It deliberately does not
-// touch colorsort::setExpected(): this screen changes the table, never what
-// the robot is currently keeping.
-// ============================================================================
-
-static const int SORT_HDR_H = 34;                       // mode chip row
-static const int SORT_ROWS = COLORSORT_PIN_TYPES;
-static const int SORT_ROW_H = (SCREEN_H - TAB_H - SORT_HDR_H) / SORT_ROWS;
-static const int SORT_VAL_X = 260;
-static const int SORT_VAL_W = 200;
-static const int BACK_BTN_X = SCREEN_W - 80;
-static const int BACK_BTN_W = 72;
-
-static int sortRowY(int i) { return TAB_H + SORT_HDR_H + i * SORT_ROW_H; }
-
-// Read/write one cell of colorsort_policy[] through the column the screen is
-// editing, so the row drawing and the row tapping cannot disagree about which
-// column that is.
-static PieceColor policyCell(int row) {
-  switch (edit_mode) {
-    case PieceColor::Red:  return colorsort_policy[row].red_alliance;
-    case PieceColor::Blue: return colorsort_policy[row].blue_alliance;
-    default:               return colorsort_policy[row].neutral;
-  }
-}
-
-static void setPolicyCell(int row, PieceColor value) {
-  switch (edit_mode) {
-    case PieceColor::Red:  colorsort_policy[row].red_alliance = value; break;
-    case PieceColor::Blue: colorsort_policy[row].blue_alliance = value; break;
-    default:               colorsort_policy[row].neutral = value; break;
-  }
-}
-
-/*
- * nextValueFor
- * The next setting for this pin type, cycling None -> first end -> second end.
- *
- * Only ends this pin actually has are offered, so Yellow-Yellow cycles between
- * None and Yellow and every other type has three states. Deriving the choices
- * from colorsort::pinHasEnd() rather than listing them here means the screen
- * and the sorter cannot end up disagreeing about what a pin is made of.
- */
-static PieceColor nextValueFor(PinType type, PieceColor current) {
-  static const PieceColor order[] = {PieceColor::None, PieceColor::Red,
-                                     PieceColor::Yellow, PieceColor::Blue};
-  const int n = 4;
-
-  int at = 0;
-  for (int i = 0; i < n; i++) {
-    if (order[i] == current) {
-      at = i;
-      break;
-    }
-  }
-
-  // Walk forward to the next legal value. Bounded by n, so a cell holding
-  // something this pin cannot be still lands somewhere sane.
-  for (int step = 1; step <= n; step++) {
-    PieceColor candidate = order[(at + step) % n];
-    if (candidate == PieceColor::None ||
-        colorsort::pinHasEnd(type, candidate)) {
-      return candidate;
-    }
-  }
-  return PieceColor::None;
-}
-
-static color pieceColor(PieceColor c) {
-  switch (c) {
-    case PieceColor::Red:    return RED_TEAM;
-    case PieceColor::Blue:   return BLUE_TEAM;
-    case PieceColor::Yellow: return YELLOW_PC;
-    default:                 return SURFACE2;
-  }
-}
-
-static void drawSortView() {
-  // Mode chip: which column is being edited. Tapping it (anywhere left of
-  // BACK) cycles Red -> Blue -> Yellow.
-  fillPill(6, TAB_H + 4, 150, 26, pieceColor(edit_mode));
-  Brain.Screen.setFont(prop20);
-  textCentered(81, TAB_H + 24, edit_mode == PieceColor::Yellow ? BG : TEXT,
-               colorsort::name(edit_mode));
-  Brain.Screen.setFont(mono12);
-  text(166, TAB_H + 22, MUTED, "tap chip to switch column");
-
-  fillPill(BACK_BTN_X, TAB_H + 4, BACK_BTN_W, 26, SURFACE2);
-  Brain.Screen.setFont(prop20);
-  textCentered(BACK_BTN_X + BACK_BTN_W / 2, TAB_H + 24, TEXT, "BACK");
-
-  for (int i = 0; i < SORT_ROWS; i++) {
-    int y = sortRowY(i);
-    PieceColor value = policyCell(i);
-
-    fillRect(6, y + 2, SCREEN_W - 12, SORT_ROW_H - 4, SURFACE);
-    Brain.Screen.setFont(prop20);
-    text(18, y + SORT_ROW_H / 2 + 7, TEXT,
-         colorsort::name(colorsort_policy[i].type));
-
-    // The chip is filled in the color it commands, so the whole column reads
-    // at a glance. "--" is the do-nothing state and stays flat.
-    fillPill(SORT_VAL_X, y + 5, SORT_VAL_W, SORT_ROW_H - 10, pieceColor(value));
-    textCentered(SORT_VAL_X + SORT_VAL_W / 2, y + SORT_ROW_H / 2 + 7,
-                 value == PieceColor::Yellow ? BG
-                 : value == PieceColor::None ? MUTED : TEXT,
-                 value == PieceColor::None ? "-- (no flip)"
-                                           : colorsort::name(value));
-  }
-}
-
-// ============================================================================
 // DEVICES tab
 //
 // The port map from config/devices.cpp, live. If a port there changes, change
@@ -628,15 +458,15 @@ static void drawSortView() {
 
 struct MotorRow { const char* label; int port; motor* m; };
 static MotorRow motor_rows[] = {
-  {"Drive L1", 14, &left_chassis1},
-  {"Drive L2",  4, &left_chassis2},
-  {"Drive L3",  8, &left_chassis3},
-  {"Drive R1", 18, &right_chassis1},
-  {"Drive R2",  6, &right_chassis2},
-  {"Drive R3",  7, &right_chassis3},
-  {"Cascade L", 21, &left_cascade},
-  {"Cascade R", 10, &right_cascade},
-  {"Intake",    1, &intake_motor},
+  {"Drive L1",  2, &left_chassis1},
+  {"Drive L2",  3, &left_chassis2},
+  {"Drive R1",  9, &right_chassis1},
+  {"Drive R2", 10, &right_chassis2},
+  {"Cascade L", 18, &left_cascade},
+  {"Cascade M", 13, &mid_cascade},
+  {"Cascade R", 20, &right_cascade},
+  {"Cascade H", 12, &half_cascade},
+  {"Claw",  5, &claw_motor},
 };
 static const int MOTOR_ROWS = sizeof(motor_rows) / sizeof(motor_rows[0]);
 
@@ -650,30 +480,29 @@ struct SensorRow {
 };
 
 static SensorRow sensor_rows[] = {
-  {"IMU", 2, [] { return inertial_sensor.installed(); },
+  {"IMU", 21, [] { return inertial_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f deg", getInertialHeading()); }},
-  {"Rot horiz", 17, [] { return horizontal_tracker.installed(); },
+  {"Rot horiz", 16, [] { return horizontal_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", horizontal_tracker.position(degrees)); }},
-  {"Rot vert", 19, [] { return vertical_tracker.installed(); },
+  {"Rot vert", 17, [] { return vertical_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", vertical_tracker.position(degrees)); }},
-  {"Dist front", 16, [] { return front_sensor.installed(); },
+  {"Claw lidar", 4, [] { return claw_sensor.installed(); },
+   [](char* b, int n) { snprintf(b, n, "%.0f mm", claw_sensor.objectDistance(mm)); }},
+
+  {"Dist front", 6, [] { return front_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", front_sensor.objectDistance(mm)); }},
-  {"Dist left", 5, [] { return left_sensor.installed(); },
+  {"Dist left", 14, [] { return left_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", left_sensor.objectDistance(mm)); }},
-  {"Dist right", 12, [] { return right_sensor.installed(); },
+  {"Dist right", 7, [] { return right_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", right_sensor.objectDistance(mm)); }},
-  {"Dist back", 13, [] { return back_sensor.installed(); },
+  {"Dist back", 15, [] { return back_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", back_sensor.objectDistance(mm)); }},
-  {"Lift lidar", 11, [] { return cascade_height_sensor.installed(); },
-   [](char* b, int n) {
-     snprintf(b, n, "%.0f mm", cascade_height_sensor.objectDistance(mm)); }},
-  {"Pin optical", 3, [] { return pin_color.installed(); },
-   [](char* b, int n) { snprintf(b, n, "hue %.0f", pin_color.hue()); }},
-  {"Post-flip", 20, [] { return post_flip_sensor.installed(); },
-   [](char* b, int n) {
-     snprintf(b, n, "%.0f mm", post_flip_sensor.objectDistance(mm)); }},
+  {"Toggle 1", 11, [] { return toggle_sensor1.installed(); },
+   [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor1.hue()); }},
+  {"Toggle 2", 19, [] { return toggle_sensor2.installed(); },
+   [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor2.hue()); }},
 };
 static const int SENSOR_ROWS = sizeof(sensor_rows) / sizeof(sensor_rows[0]);
 
@@ -688,7 +517,7 @@ static void drawDevicesTab() {
 
   Brain.Screen.setFont(mono15);
   for (int i = 0; i < MOTOR_ROWS; i++) {
-    int y = TAB_H + 34 + i * 19;
+    int y = TAB_H + 34 + i * 16;  // 11 rows have to fit above the card's bottom
     snprintf(buf, sizeof(buf), "%-9s %2d", motor_rows[i].label,
              motor_rows[i].port);
     text(16, y, TEXT, buf);
@@ -710,7 +539,7 @@ static void drawDevicesTab() {
 
   Brain.Screen.setFont(mono15);
   for (int i = 0; i < SENSOR_ROWS; i++) {
-    int y = TAB_H + 34 + i * 17;
+    int y = TAB_H + 34 + i * 16;  // 11 rows have to fit above the card's bottom
     bool ok = sensor_rows[i].ok();
 
     // Status dot before the name.
@@ -803,6 +632,7 @@ static void drawSystemTab() {
   // Art problems land here too. A minimap that quietly fell back to the drawn
   // grid looks identical to one that never had a file, and the difference is
   // usually a BMP exported in the wrong format.
+  int sd_end = 0;  // where the SD line stops, for the Side row below
   if (!sd::available()) {
     text(16, TAB_H + 190, MUTED, "SD      none");
   } else if (sd::lastFile()[0] == 0) {
@@ -814,10 +644,12 @@ static void drawSystemTab() {
       snprintf(buf, sizeof(buf), "SD      ready (run %d)", sd::runIndex());
       text(16, TAB_H + 190, TEXT, buf);
     }
+    sd_end = 16 + Brain.Screen.getStringWidth(buf);
   } else {
     snprintf(buf, sizeof(buf), "SD      %s %ldk", sd::lastFile(),
              (long)(sd::lastBytes() / 1024));
     text(16, TAB_H + 190, sd::logging() ? OK_GREEN : TEXT, buf);
+    sd_end = 16 + Brain.Screen.getStringWidth(buf);
   }
 
   // Field control, decoded from the status bits: what the robot would be
@@ -829,12 +661,19 @@ static void drawSystemTab() {
   snprintf(buf, sizeof(buf), "Field   %s", field);
   text(240, TAB_H + 150, (comp & V5_COMP_BIT_COMP) ? WARN : MUTED, buf);
 
-  snprintf(buf, sizeof(buf), "Auton   %s", autons::name(routine()));
+  snprintf(buf, sizeof(buf), "Auton   %s%s", autons::name(routine()),
+           routine_selected ? "" : " (default)");
   text(240, TAB_H + 170, TEXT, buf);
-  snprintf(buf, sizeof(buf), "Side    %s%s",
-           alliance() == Alliance::Red ? "Red" : "Blue",
-           alliance_selected ? "" : " (default)");
-  text(240, TAB_H + 190, TEXT, buf);
+
+  // Side shares the SD line's baseline. An SD line long enough to run into it
+  // -- an art error, a capture file -- wins, and Side is left out: the pill in
+  // the tab bar says the same thing on every tab.
+  if (sd_end < 232) {
+    snprintf(buf, sizeof(buf), "Side    %s%s",
+             alliance() == Alliance::Red ? "Red" : "Blue",
+             alliance_selected ? "" : " (default)");
+    text(240, TAB_H + 190, TEXT, buf);
+  }
 }
 
 // ============================================================================
@@ -842,7 +681,7 @@ static void drawSystemTab() {
 //
 // The live telemetry that used to be the dedicated debug screen. Same fields,
 // same caveats -- see the originals' comments in the git history of
-// telemetry.cpp -- just drawn as three cards instead of raw printAt calls.
+// telemetry.cpp -- just drawn as cards instead of raw printAt calls.
 // ============================================================================
 
 static void kv(int x, int y, const char* label, const color& vc,
@@ -855,6 +694,37 @@ static void kv(int x, int y, const char* label, const color& vc,
   Brain.Screen.setFont(mono15);
   text(x, y, MUTED, label);
   text(x + 52, y, vc, buf);
+}
+
+// One toggle sensor's row in the CLAW column, T1 or T2. Not near: "far" and
+// the proximity reading, which has to beat the threshold in force before any
+// hue counts (toggle_near_threshold, or the sensor's own when that is 0 --
+// pre-auton prints it). Near: the color it classifies, in that color, or "?"
+// for a hue in none of the bands -- then the raw hue, which is what the
+// toggle_*_hue values are read off. Read it with the lift at 0: up at 90 the
+// flipper covers the sensors.
+static void toggleRow(int y, int which) {
+  optical& sensor = (which == 2) ? toggle_sensor2 : toggle_sensor1;
+  const char* label = (which == 2) ? "T2" : "T1";
+  if (!sensor.installed()) {
+    kv(330, y, label, DANGER, "%s", "unplugged");
+    return;
+  }
+  if (!sensor.isNearObject()) {
+    kv(330, y, label, MUTED, "far %d",
+       (int)vexOpticalProximityGet(sensor.index()));
+    return;
+  }
+  macros::ToggleColor seen = macros::toggleSeen(which);
+  const char* name = seen == macros::ToggleColor::Red      ? "RED"
+                     : seen == macros::ToggleColor::Yellow ? "YELLOW"
+                     : seen == macros::ToggleColor::Blue   ? "BLUE"
+                                                           : "?";
+  color c = seen == macros::ToggleColor::Red      ? RED_TEAM
+            : seen == macros::ToggleColor::Yellow ? YELLOW_PC
+            : seen == macros::ToggleColor::Blue   ? BLUE_TEAM
+                                                  : MUTED;
+  kv(330, y, label, c, "%s %.0f", name, sensor.hue());
 }
 
 static void drawDebugTab() {
@@ -885,47 +755,64 @@ static void drawDebugTab() {
   fillRect(160, TAB_H + 4, 154, SCREEN_H - TAB_H - 10, SURFACE);
   Brain.Screen.setFont(mono12);
   text(170, TAB_H + 18, MUTED, "CASCADE");
-  // The height is only real while the sensor can see the lift -- the first few
-  // inches of travel. Above that it is the last in-band reading, so it is shown
-  // as "--" rather than as a number nothing is measuring.
-  if (cascade::sensorValid()) {
-    kv(170, TAB_H + 40, "Lift", TEXT, "%.2f", cascade::height());
+  // "In" is the height: the median of the four cascade motors' encoders, each
+  // through its own calibration reading, so only as good as those. "Deg" is the
+  // same height in lift degrees (a blue motor's degrees), the unit the toggle
+  // macro's numbers are in: 0 with the lift down, rising on L2.
+  kv(170, TAB_H + 40, "Deg", TEXT, "%.0f", cascade::heightDeg());
+  kv(170, TAB_H + 60, "In", TEXT, "%.2f", cascade::height());
+  // A timed move (moveFor) has no height target. Not "target < 0": the toggle
+  // macro's stroke aims below the floor.
+  if (cascade::isTimedMove()) {
+    kv(170, TAB_H + 80, "Tgt", TEXT, "%s", "TIMED");
   } else {
-    kv(170, TAB_H + 40, "Lift", MUTED, "%s", "-- (up)");
+    kv(170, TAB_H + 80, "Tgt", TEXT, "%.2f", cascade::targetHeight());
   }
-  // -1 is the sentinel for a timed move (moveFor), which has no height target.
-  if (cascade::targetHeight() < 0) {
-    kv(170, TAB_H + 60, "Tgt", TEXT, "%s", "TIMED");
-  } else {
-    kv(170, TAB_H + 60, "Tgt", TEXT, "%.2f", cascade::targetHeight());
-  }
-  kv(170, TAB_H + 80, "Out", TEXT, "%.1fV", cascade::lastOutput());
-  // Whether the lift is inside the sensor's range at all. "SEES" near the floor,
-  // "-" everywhere else, and that is correct: the beam loses the lift after a
-  // few inches. The test that matters is that it goes SEES every time the lift
-  // comes down, because that is what stops a timed descent.
-  kv(170, TAB_H + 100, "Sens", cascade::sensorValid() ? OK_GREEN : MUTED, "%s",
-     cascade::sensorValid() ? "SEES" : "-");
-  kv(170, TAB_H + 120, "Lidr", TEXT, "%.2f", cascade::lidarInches());
-  // "BOTTOM" = the lift is on the floor and down commands are refused.
-  kv(170, TAB_H + 180, "Btm", cascade::atBottom() ? OK_GREEN : MUTED, "%s",
+  kv(170, TAB_H + 100, "Out", TEXT, "%.1fV", cascade::lastOutput());
+  kv(170, TAB_H + 120, "Mov", cascade::isMoving() ? ACCENT : MUTED, "%s",
+     cascade::isMoving() ? "MOVE" : "-");
+  // "BOTTOM" = at or below cascade_bottom_deg: every down command is refused,
+  // except the toggle macro's below-floor stroke (Out reads -V through it).
+  kv(170, TAB_H + 140, "Btm", cascade::atBottom() ? OK_GREEN : MUTED, "%s",
      cascade::atBottom() ? "BOTTOM" : "-");
+  // "TOP" = at or above cascade_top_deg: every up command is refused.
+  kv(170, TAB_H + 160, "Top", cascade::atTop() ? OK_GREEN : MUTED, "%s",
+     cascade::atTop() ? "TOP" : "-");
 
-  // ---- Color sort ----
+  // ---- Claw ----
   fillRect(320, TAB_H + 4, 154, SCREEN_H - TAB_H - 10, SURFACE);
   Brain.Screen.setFont(mono12);
-  text(330, TAB_H + 18, MUTED, "COLOR SORT");
-  kv(330, TAB_H + 40, "Keep", TEXT, "%s", colorsort::name(colorsort::expected()));
-  kv(330, TAB_H + 60, "Sees", TEXT, "%s",
-     colorsort::name(colorsort::detectedColor()));
-  kv(330, TAB_H + 80, "Hue", TEXT, "%.0f", colorsort::hue());
-  // The last pin the sorter managed to IDENTIFY, and the initial of the end
-  // that led. Holds its value between pins on purpose -- staying stale while
-  // pins are visibly crossing means the reads are coming back Unknown.
-  kv(330, TAB_H + 100, "Pin", TEXT, "%s", colorsort::name(colorsort::lastPin()));
-  kv(330, TAB_H + 120, "Lead", TEXT, "%c",
-     colorsort::name(colorsort::lastLead())[0]);
-  kv(330, TAB_H + 140, "Pwr", TEXT, "%.0f%%", colorsort::intakePower());
+  text(330, TAB_H + 18, MUTED, "CLAW");
+  // "Claw" is what the worker is doing: OPEN, CLOSE (still shutting), SHUT
+  // (shut and holding), INTAKE (rollers turning), HOLD (intake stopped on a
+  // piece) or - (stopped).
+  claw::State cs = claw::state();
+  kv(330, TAB_H + 40, "Claw", cs == claw::State::Stopped ? MUTED : ACCENT, "%s",
+     cs == claw::State::Open       ? "OPEN"
+     : cs == claw::State::Closing  ? "CLOSE"
+     : cs == claw::State::Closed   ? "SHUT"
+     : cs == claw::State::Intaking ? "INTAKE"
+     : cs == claw::State::Holding  ? "HOLD"
+                                   : "-");
+  // "Piece" is the claw lidar in inches, the row claw_piece_in is read off.
+  // Green = close enough to stop the rollers.
+  double piece_in = claw::sensorIn();
+  if (piece_in < 0) {
+    kv(330, TAB_H + 60, "Piece", MUTED, "%s", "-");
+  } else {
+    kv(330, TAB_H + 60, "Piece", claw::hasPiece() ? OK_GREEN : TEXT, "%.1f in",
+       piece_in);
+  }
+
+  // ---- Toggle macro (B), under the claw ----
+  // What the macro is doing, then what each toggle sensor sees (toggleRow).
+  Brain.Screen.setFont(mono12);
+  text(330, TAB_H + 126, MUTED, "TOGGLE");
+  const char* state = macros::toggleState();
+  kv(330, TAB_H + 146, "Mode", strcmp(state, "OFF") == 0 ? MUTED : ACCENT, "%s",
+     state);
+  toggleRow(TAB_H + 166, 1);
+  toggleRow(TAB_H + 186, 2);
 }
 
 // ============================================================================
@@ -941,12 +828,10 @@ static void handleTap(int tx, int ty) {
   if (ty < TAB_H) {
     if (tx < 4 * TAB_W) {
       tab = (Tab)(tx / TAB_W);
-      sort_open = false;
       return;
     }
     if (touchIn(tx, ty, CHIP_X - 4, 0, CHIP_W + 8, TAB_H)) {
       setAlliance(alliance() == Alliance::Red ? Alliance::Blue : Alliance::Red);
-      return;
     }
     return;
   }
@@ -956,33 +841,6 @@ static void handleTap(int tx, int ty) {
   // Alliance overlay: the whole content area is the two buttons.
   if (!alliance_selected) {
     setAlliance(tx < SCREEN_W / 2 ? Alliance::Red : Alliance::Blue);
-    return;
-  }
-
-  if (sort_open) {
-    if (touchIn(tx, ty, BACK_BTN_X, TAB_H, BACK_BTN_W + 8, SORT_HDR_H)) {
-      sort_open = false;
-      return;
-    }
-    if (ty < TAB_H + SORT_HDR_H) {
-      // Anywhere else on the header row cycles which column is being edited.
-      edit_mode = (edit_mode == PieceColor::Red)    ? PieceColor::Blue
-                  : (edit_mode == PieceColor::Blue) ? PieceColor::Yellow
-                                                    : PieceColor::Red;
-      return;
-    }
-    for (int i = 0; i < SORT_ROWS; i++) {
-      if (touchIn(tx, ty, 0, sortRowY(i), SCREEN_W, SORT_ROW_H)) {
-        setPolicyCell(i, nextValueFor(colorsort_policy[i].type, policyCell(i)));
-        return;
-      }
-    }
-    return;
-  }
-
-  if (touchIn(tx, ty, SORT_BTN_X, SORT_BTN_Y - 4, SORT_BTN_W + 8,
-              SORT_BTN_H + 8)) {
-    sort_open = true;
     return;
   }
 
@@ -1019,9 +877,8 @@ static void uiTask() {
     drawTabBar();
     switch (tab) {
       case Tab::Autons:
-        if (!alliance_selected)  drawAllianceOverlay();
-        else if (sort_open)      drawSortView();
-        else                     drawAutonsTab();
+        if (!alliance_selected) drawAllianceOverlay();
+        else                    drawAutonsTab();
         break;
       case Tab::Devices: drawDevicesTab(); break;
       case Tab::System:  drawSystemTab();  break;

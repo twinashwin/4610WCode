@@ -76,6 +76,7 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
   double head_target = normalizeTarget(correct_angle);
   const char* exit_reason = nullptr;  // set by whichever break fires
   stallReset();
+  motion::stopWhenBegin();
   // Where a perfect drive would finish, so the log can report the miss the same
   // way it does for point moves: `along` is how far short the drive stopped and
   // `lat` is how far it veered off the line. Note this is the ODOMETRY's view of
@@ -106,6 +107,11 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
     // remainder is a plain subtraction.
     if (exit_radius > 0 && distance_in - current_distance <= exit_radius) {
       exit_reason = "exit_radius";
+      break;
+    }
+    // stopNextMoveWhen()'s condition, e.g. claw::grabOnSight() seeing a piece.
+    if (motion::stopWhenCheck()) {
+      exit_reason = "stop_when";
       break;
     }
     current_angle = getInertialHeading();
@@ -156,5 +162,6 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
     stopChassis(vex::hold);
   }
   telemetry::motionEnd(exit_reason, exit);
+  motion::stopWhenEnd();
   is_turning = false;
 }

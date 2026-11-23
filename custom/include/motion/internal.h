@@ -127,6 +127,19 @@ void applySlew(double& left_output, double& right_output, double max_slew_fwd,
                double max_slew_rev);
 
 // ============================================================================
+// Stop-when handoff  (stop-when.cpp; used by drive, point and path/ramsete.cpp)
+// ============================================================================
+
+// Every move that honors stopNextMoveWhen() calls stopWhenBegin() once, beside
+// stallReset(), to take the pending condition (and any afterNextMove()
+// callback), stopWhenCheck() once per tick, which is true the tick that
+// condition fires, and stopWhenEnd() once, after telemetry::motionEnd(), which
+// runs the callback. Every exit path past stopWhenBegin() must reach it.
+void stopWhenBegin();
+bool stopWhenCheck();
+void stopWhenEnd();
+
+// ============================================================================
 // The live heading graph  (turn.cpp)
 // ============================================================================
 //

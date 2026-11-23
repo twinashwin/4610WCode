@@ -66,12 +66,14 @@ namespace tuner {
 //   1. tunePidTurn()      turnToAngle runs ONE PID -- nothing upstream
 //   2. tunePidHeading()   needs good turn gains (it turns between trials)
 //   3. tunePidDrive()     steered by the heading loop the whole way
-//   4. tunePidCascade()   independent of the other three, run it whenever
 //
 // Paste each result in and rebuild before running the next.
 
-// BLOCKING, about 60-90 seconds. Turns in place repeatedly, searching
-// turn_kp / turn_ki / turn_kd. Needs no space beyond the robot's own footprint.
+// BLOCKING, about 3 minutes. Turns in place repeatedly, searching turn_kp /
+// turn_ki / turn_kd. Each trial turns every angle in pidtune_turn_angles_deg
+// (20 / 45 / 90 / 180 by default) right and back left, scoring both legs, so
+// the gains are judged on small and big turns in both directions rather than
+// fitted to one. Needs no space beyond the robot's own footprint.
 // Button B aborts at any trial boundary.
 void tunePidTurn();
 
@@ -92,21 +94,6 @@ void tunePidHeading();
 // steered by the heading PID the whole way, and a heading loop that is fighting
 // the drive shows up in this score as though the distance gains caused it.
 void tunePidDrive();
-
-// BLOCKING, about 3-4 minutes. Raises and lowers the lift between
-// pidtune_cascade_low_in and pidtune_cascade_high_in, searching cascade_kp /
-// kf / ki / kd. KEEP HANDS CLEAR.
-//
-// Scores the UP move: it fights gravity the whole way and covers the stall zone
-// where up-moves are documented to settle short. cascade_kf, the gravity
-// feedforward, is searched second for the same reason -- it addresses that
-// directly rather than by waiting for error to pile up.
-//
-// Unlike the three above, this does NOT read the shared MoveStats hook. Cascade
-// moves are non-blocking and overlap drive moves in real autons, so a single
-// global would have the two corrupting each other; the trial samples
-// cascade::height() itself instead.
-void tunePidCascade();
 
 }  // namespace tuner
 

@@ -2,78 +2,46 @@
 /*                                                                            */
 /*  subsystems/cascade.h                                                      */
 /*                                                                            */
-/*  The cascade lift. Owns left_cascade and right_cascade.                    */
+/*  The cascade lift. Owns left_cascade, mid_cascade, right_cascade and       */
+/*  half_cascade, whose own encoders are the height -- there is no winch       */
+/*  sensor any more.                                                          */
 /*                                                                            */
-/*  The intake used to be part of this subsystem, because it was ratcheted to  */
-/*  the lift and could only be commanded together with it. That ratchet is     */
-/*  gone -- see subsystems/intake.h. Nothing in this file touches              */
-/*  intake_motor, and nothing here should start to.                           */
+/*  HEIGHT CONVENTION: height() is 0 in with the lift resting on the floor     */
+/*  and grows as it rises: each motor's degrees turned into inches by its own  */
+/*  calibration reading (config/tuning.cpp), and the median of the motors     */
+/*  that are plugged in. heightDeg() is the same height in LIFT DEGREES, a     */
+/*  blue cascade motor's degrees, the unit the toggle macro and the two end    */
+/*  stops are set in. Raising the lift means spin(reverse, ...) on all four.   */
 /*                                                                            */
-/*  HEIGHT CONVENTION: 0 is the lift resting on the floor and grows as the     */
-/*  lift rises, in LIDAR INCHES -- what cascade_height_sensor reads, which is  */
-/*  the scale every auton height was written against. See WHAT THE SENSOR      */
-/*  MEASURES below: it is the second stage's travel, not the claw's height.    */
-/*  Raising the lift means spin(reverse, ...) on both motors.                  */
+/*  ZEROED ONCE, at power-on, with the lift DOWN. pre-auton resets the four    */
+/*  encoders and nothing else ever does: a re-zero with the lift up would     */
+/*  move the floor up with it and let the winch drive past the real one. If    */
+/*  the robot was powered on raised, power-cycle it down.                      */
 /*                                                                            */
-/*  THE SENSOR IS A BOTTOM DETECTOR. The lidar can only see the lift for the   */
-/*  first cascade_lidar_max_in (~3") of travel -- above that, where it ended   */
-/*  up mounted, it has nothing to range on and reports nothing at all. That is */
-/*  NORMAL, not a fault, and nothing in here treats it as one.                 */
+/*  12 V UNLESS A MOVE ASKS FOR LESS. Every move takes a `volts` argument,     */
+/*  default 12, for when a slower lift is worth more than a fast one. The      */
+/*  driver's bumpers are always 12 V. Too few volts going up and the lift      */
+/*  stalls against gravity and the move ends on its time limit.                */
 /*                                                                            */
-/*  So it answers one question: IS THE LIFT ON THE FLOOR. That is the question */
-/*  worth answering, because the floor is the one place the lift can hurt      */
-/*  itself by carrying on, and the one place the sensor is at its best (0.04"  */
-/*  on the ground, tracking smoothly up from there).                           */
+/*  THE BOTTOM IS THE ANTI-BACKDRIVE. The lift hangs on a string wound on a    */
+/*  winch. Once the lift is resting on the floor, further winch rotation pays  */
+/*  string out with no load on it: it goes slack, catches, and re-wraps the    */
+/*  OTHER way round the spool. From then on "down" hauls the lift back UP and  */
+/*  the height reads ever more negative. So driveLift() -- the one path to the */
+/*  motors -- refuses every down command at or below cascade_bottom_deg, for   */
+/*  moves and the driver's L1 alike, and holds there instead. The ONE          */
+/*  exception is a moveToDeg() with belowFloor set: the toggle macro's stroke, */
+/*  which spins the winch past the floor on purpose, to its own target and     */
+/*  back (macros.h).                                                           */
 /*                                                                            */
-/*  EVERYTHING ABOVE THAT IS OPEN LOOP, and moveFor() is how an auton says so: */
-/*  drive up or down for a number of milliseconds. A height move up there is a */
-/*  timed move with the units hidden -- it can only ever end on its own        */
-/*  timeout -- so moveTo() is kept for the bottom few inches, for dropToPin(), */
-/*  and for routines that have not been converted yet.                         */
+/*  THE TOP IS THE SAME RULE THE OTHER WAY: every up command at or above       */
+/*  cascade_top_deg is refused and the lift holds, so nothing drives it into   */
+/*  its hard stop.                                                             */
 /*                                                                            */
-/*  WHAT THE READING IS. This is a TELESCOPIC cascade -- a stationary section  */
-/*  and three moving stages -- and the lidar is aimed at the SECOND moving     */
-/*  stage, so a reading is that stage's travel rather than the claw's height.  */
-/*  Measured: claw ~= 1.5 * lidar + 1.3 (the claw at 38" reads 24.5), the 1.5  */
-/*  being the stage ratio. Nothing in the code converts between them;          */
-/*  "LIDAR INCHES" everywhere means what the sensor says.                      */
-/*                                                                            */
-/*  Two things used to carry the height above the sensor's range, and both are */
-/*  gone:                                                                      */
-/*                                                                            */
-/*    THE ENCODERS, with the lidar re-anchoring them wherever it could be      */
-/*    trusted -- a fusion, a scale constant, a trust band and four gates       */
-/*    deciding whether a reading was of the lift at all. All of it was         */
-/*    machinery for manufacturing a signal the sensor could not provide.       */
-/*    A timed move meets the same need without claiming to know a height.      */
-/*                                                                            */
-/*    THE LIMIT SWITCH was the bottom, landed on at full speed, with the       */
-/*    debounce, latch, settle window and re-seat creep a landing at speed      */
-/*    needs. It existed because the string could pay out its slack at the      */
-/*    floor and re-wrap the other way around the spool, hauling the lift back  */
-/*    up. The anti-backdrive string prevents that now, so the bottom is a      */
-/*    height again -- and near the floor is where the lidar is at its best.    */
-/*                                                                            */
-/*  WHAT A DEAD SENSOR COSTS. Not much, which is rather the point of a timed   */
-/*  move: it does not read the thing. atBottom() simply never fires, so a      */
-/*  descent runs for its whole duration and the lift ends up pressed into the  */
-/*  floor rather than resting on it -- unpleasant, not destructive, since the  */
-/*  anti-backdrive string prevents the re-spooling that used to make it        */
-/*  destructive. Raw mode (cascade_raw_mode) is the deliberate override.       */
-/*                                                                            */
-/*  WHO OWNS THE MOTORS: only one thing may command the cascade motors at a    */
-/*  time. There are three claimants:                                          */
-/*    - the move worker started by cascade::start(), running a moveTo/moveBy  */
-/*    - cascade::dropToPin(), which is itself a move                          */
-/*    - cascade::manualControl(), the driver's L1/L2 loop                      */
-/*  Handoff goes through cascade::isPidActive() and cascade::cancelMove():     */
-/*  whoever wants the motors cancels the current move first, and the loser     */
-/*  abandons without issuing a final motor command. See cascade.cpp.           */
-/*                                                                            */
-/*  THE BOTTOM: every down command -- a move, dropToPin, or the driver's L1 -- */
-/*  goes through one internal choke point that refuses it once the lift is on  */
-/*  the floor. Never spin the cascade motors directly. See atBottom() below    */
-/*  and driveLift() in cascade.cpp.                                            */
+/*  WHO OWNS THE MOTORS: exactly one of the move worker and manualControl().   */
+/*  A move owns them from the call until it ends; the driver's bumpers cancel  */
+/*  the move and take over. The loser abandons WITHOUT a final motor command,  */
+/*  because the winner is already commanding them on the same tick.            */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -84,169 +52,107 @@ namespace cascade {
 
 // ===== Startup =====
 
-// Spawn the move worker thread. Safe (and a no-op) to call more than once, so
-// both autonomous and driver control call it. Nothing moves until a move is
-// commanded, but the worker samples the sensor on every tick from the moment it
-// starts, so call it early.
-//
-// There is deliberately no zeroHeight() any more. Nothing is integrated and
-// nothing accumulates, so the lift does not have to be resting on the floor at
-// power-on and there is no reference for a bad start to corrupt.
+// Spawn the move worker. Idempotent -- pre-auton, autonomous and driver
+// control all call it, and so does every move, so a blocking move can never
+// wait on a worker that was never started.
 void start();
 
 // ===== Reading the lift =====
 
-// Height in LIDAR INCHES, sampled every 10 ms by the worker -- but ONLY
-// MEANINGFUL WHILE sensorValid(). The sensor sees the lift for the first
-// cascade_lidar_max_in of travel and nothing above that, and this holds its
-// last in-band value rather than jumping when the lift leaves. Check
-// sensorValid() before acting on it, or use atBottom(), which does.
+// Lift degrees: height() over the blue motors' inches per degree. 0 = the
+// lift on the floor, negative = the winch past it.
+double heightDeg();
+
+// Inches: the median of the plugged-in motors' own estimates. Only as good as
+// the calibration readings in config/tuning.cpp.
 double height();
 
-// Is the lift inside the sensor's range right now? Equivalently: is it within a
-// few inches of the floor. False for most of the travel, BY DESIGN AND NOT BY
-// FAULT -- there is nothing up there for the beam to range on.
-bool sensorValid();
+// The lift is at or below cascade_bottom_deg: every down command is refused,
+// except a below-floor moveToDeg(). Live, no latch -- driving up clears it.
+bool atBottom();
 
-// The lidar's raw reading in inches, or -1 when the lift is out of its range.
-// Diagnostics; atBottom() is what the control path uses.
-double lidarInches();
-
-// Average cascade motor current in amps. Diagnostics only; nothing reads it.
-double motorAmps();
+// The lift is at or above cascade_top_deg: every up command is refused. Live,
+// no latch -- driving down clears it.
+bool atTop();
 
 // ===== Commanding a move =====
 //
-// Both move calls are NON-BLOCKING: they record a target, wake the worker, and
-// return immediately. Poll isPidActive() to wait for one to finish:
-//     cascade::moveTo(6);
-//     while (cascade::isPidActive()) wait(10, msec);
-// A newer command supersedes an older one. Every move ends with stop(hold) so
-// the lift holds its height.
+// `volts` is the magnitude the move drives at, 0..12 (the sign comes from the
+// direction, so pass it positive either way). All NON-BLOCKING unless
+// `blocking` is true, in which case the call returns when THIS move ends --
+// arrived, timed out, landed, cancelled or superseded by a newer command.
+// Every move that runs to its own end finishes with stop(hold). A newer move
+// supersedes an older one immediately.
+//
+// volts COMES BEFORE blocking: moveTo(20, 1000, true) compiles, and runs at
+// 1 V. A blocking move at full speed is moveTo(20, 1000, 12, true).
 
-// THE ONE TO USE. Drive for a TIME instead of to a height: positive raises,
-// negative lowers, and the magnitude is milliseconds.
-//
-//     cascade::moveFor(2500);      // up,   2.5 seconds, full speed
-//     cascade::moveFor(-1200);     // down, 1.2 seconds, or until it lands
-//     cascade::moveFor(800, 6);    // up,   0.8 seconds at 6 V (half speed)
-//
-// speedVolts is in VOLTS, 0 to 12. Leave it off (or pass -1) for full speed,
-// which is cascade_move_volts. Worth turning down for a gentle set-down, or for
-// a raise that deliberately ends against the hard stop -- 12 V into a stop only
-// heats the motors. Remember a slower move covers less ground in the same
-// milliseconds: change one or the other, not both at once.
-//
-// A descent stops early on atBottom(), so down times can be generous --
-// over-running one costs nothing, and there is nothing to gain from timing them
-// exactly.
-//
-// WHY IT EXISTS: the sensor only sees the bottom few inches, so above that there
-// is no height to aim at and a moveTo() can only end on its timeout. This is
-// the same motion with the units admitted, which means the number written in
-// the auton is the number that decides what happens.
-//
-// WHAT IT COSTS: a duration is not a position. The same 2500 ms buys less travel
-// on a sagging battery, less with a goal in the claw, and more going down than
-// up. Both ENDS stay repeatable -- over-run a descent and the lift sits on the
-// floor, over-run a raise and it sits against the hard stop -- so prefer to end
-// a cycle at an end, and re-time any mid-travel stop that starts landing wrong
-// late in a match.
-void moveFor(double msec, double speedVolts = -1);
+// Drive to an absolute height, in inches, clamped to 0 below and
+// cascade_top_deg above. Bang-bang on height(): it ends when the
+// error is inside cascade_move_tolerance_in, when the error changes sign (one
+// tick at speed can be wider than the band), on the time limit, or at the
+// bottom or top it is driving into.
+// moveTo(0) is "go to the floor" and ends on atBottom().
+void moveTo(double heightIn, double timeLimitMsec = 3000, double volts = 12,
+            bool blocking = false);
 
-// Move to an absolute height in inches. Clamped to [0, cascade_max_height_in].
-//
-// ONLY MEANINGFUL INSIDE THE SENSOR'S RANGE (cascade_lidar_max_in, a few inches
-// off the floor). Above it there is no height feedback, so the move runs at full
-// volts until timeLimitMsec expires -- a timed move with the time in the wrong
-// argument. Use moveFor() there. This is kept for the bottom of the travel, for
-// dropToPin(), and for routines not yet converted.
-//
-// NOT A PID MOVE. While cascade_pid_moves is false (the default) this is
-// bang-bang on the lidar: drive at speedVolts toward the target until the height
-// is inside cascade_move_tolerance_in, or until the error changes sign, then
-// stop(hold). Because it stops dead rather than decelerating, the lift
-// overshoots by about one tick of travel (~0.16" at 12 V).
-//
-//   timeLimitMsec: give up and hold after this long
-//   speedVolts:    how hard to drive, in volts. Clamped to 12. Leave it at -1
-//                  for cascade_move_volts (full speed). With cascade_pid_moves
-//                  set this is the PID's output ceiling instead.
-//
-// moveTo(0) ends on atBottom() rather than on the arrival band -- the same place
-// a moveFor() descent and the driver's L1 stop.
-void moveTo(double heightIn, double timeLimitMsec = 3000, double speedVolts = -1);
+// moveTo() relative to where the lift is now.
+void moveBy(double deltaIn, double timeLimitMsec = 3000, double volts = 12,
+            bool blocking = false);
 
-// Move by a delta in inches, relative to the current height. Positive is up.
-// Inherits moveTo()'s range caveat, and then some: the height it measures from
-// is only real inside the band.
-void moveBy(double deltaIn, double timeLimitMsec = 3000, double speedVolts = -1);
+// A timed move: sign is the direction (+ up, - down), magnitude is
+// milliseconds. A descent ends early at the bottom and a raise at the top, so
+// give descents a generous duration -- they end on the floor, not on the
+// clock. A duration is not a position: what a raise reaches depends on the
+// load AND the volts, so prefer to end a cycle at an end of travel where the
+// next move can start from something known.
+void moveFor(double msec, double volts = 12, bool blocking = false);
 
-// Abandon the current move WITHOUT touching the motors -- whoever cancels is
-// expected to command them next. The worker notices within one 10 ms tick.
+// moveTo() in lift degrees with its own arrival band, for the toggle macro
+// (macros.h). Ends inside `toleranceDeg` of `deg`, or the tick it crosses it
+// (0 = drive until it gets there), on the time limit, or at the end of travel
+// it is driving into. Clamped to cascade_top_deg above, and to 0 below unless
+// `belowFloor`.
+//
+// belowFloor LIFTS THE BOTTOM REFUSAL FOR THIS MOVE ONLY: it may drive down
+// past cascade_bottom_deg to a negative target, the lift staying on the floor
+// while the winch pays out string. The toggle macro's stroke asks for it, and
+// nothing else should; the next move and the driver's L1 are back behind the
+// floor.
+void moveToDeg(double deg, double toleranceDeg, double timeLimitMsec,
+               double volts, bool belowFloor, bool blocking = false);
+
+// Abandon the current move WITHOUT touching the motors. The caller owns them
+// now and must command them itself.
 void cancelMove();
 
-// True while a move owns the motors. Also true during dropToPin().
-bool isPidActive();
+// A move owns the motors right now.
+bool isMoving();
 
-// True while the lift is on the floor, as the lidar reads it
-// (cascade_bottom_stop_in). Every down command -- manual, a move, or dropToPin
-// -- is ignored while it is, and a timed descent ends on it. THAT is what lets
-// every down duration be deliberately over-long rather than exact.
-//
-// It is a live reading with no latch: driving up clears it, and there is
-// nothing to reset. OUT OF THE SENSOR'S RANGE IS NOT THE BOTTOM -- the lift is
-// out of range for most of its travel, and answering yes there would refuse
-// every down command above a few inches.
-bool atBottom();
-
-// BLOCKING. Lower the claw onto the pin: an ordinary height move to
-// cascade_pin_height_in (config/tuning.h). Pass a height to override it for one
-// call. Returns early, without a final motor command, if something cancels or
-// supersedes the move.
-void dropToPin(double heightIn = -1, double timeLimitMsec = 1500,
-               double speedVolts = -1);
+// The last move was cancelled by cancelMove() -- a driver bumper, normally --
+// rather than ending on its own. Stays true until the next move is commanded,
+// so a caller polling isMoving() can tell "my move finished" from "the driver
+// took the lift".
+bool wasCancelled();
 
 // ===== Driver control =====
 
-// THREAD. The driver's lift loop:
-//   L2 -> cascade up at full volts, all the way to the top. No software
-//         ceiling: a manual raise is never blocked at any height, because
-//         driveLift() only ever refuses to go DOWN.
-//   L1 -> full volts down until the lift is on the floor. The same motion an
-//         auton gets from moveFor(-t) or moveTo(0). Goes dead at the bottom.
-//   Y  -> A PRESS, not a hold. One press drives the lift to
-//         cascade_seek_height_in (2.5") and STOPS it there; the driver's thumb
-//         is off the button for all of it. It stays stopped -- the macro is
-//         over on arrival and does not correct afterwards. The bumpers are what
-//         move the lift next; pressing Y again while it is still on its way
-//         calls it off.
-//
-//         THE ONE DRIVER CONTROL THAT CLOSES A LOOP ON THE SENSOR, and it only
-//         works because that height is inside the few inches the lidar can see.
-//         Started from higher up it feels its way down until it finds a
-//         reading, capped by cascade_seek_blind_msec so a dead sensor cannot
-//         turn that into a descent into the floor.
-//
-//         It arrives EITHER inside the band OR by stepping past the target --
-//         the second is what usually ends it, because a tick of travel can be
-//         wider than the band. Without that test the lift hunts around 2.5"
-//         instead of stopping on it.
-//
-//         Once parked the idle branch below holds rather than coasts, so the
-//         lift keeps the height the macro left it at. A bumper ends the park.
-//   none of them -> stop, unless a move currently owns the motors
-// Manual input always wins: a bumper or Y cancels an active move. Both bumpers
-// are 12 V and nothing scales them -- the per-move speed on moveTo() is for
-// auton moves and never reaches here.
+// THREAD. L2 = up at 12 V, refused at the top. L1 = down at 12 V, refused at
+// the bottom. Either bumper cancels a running move. Neither pressed =
+// stop(hold), unless a move owns the motors.
 void manualControl();
 
-// ===== Tuning telemetry =====
-//
-// Live values for the TuneCascade routine and the debug screen.
+// ===== Telemetry =====
 
-double targetHeight();  // in, what the active move aims for; -1 = a timed move
-double lastOutput();    // V, the most recent output
+// Inches the active height move aims for; -1 for a timed move. Test
+// isTimedMove() rather than the sign: a below-floor moveToDeg() aims below 0.
+double targetHeight();
+
+// The latest move is (or was) a timed one, so targetHeight() is no height.
+bool isTimedMove();
+
+// Volts of the most recent command: + up, - down, 0 when stopped.
+double lastOutput();
 
 }  // namespace cascade
 

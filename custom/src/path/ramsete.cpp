@@ -9,8 +9,8 @@
 /*    1. FEEDFORWARD -- the characterized kS/kV/kA model predicts the volts    */
 /*       the profiled motion needs. On a well-characterized drivetrain this is */
 /*       most of the command, and everything else is a correction.            */
-/*    2. PER-SIDE VELOCITY FEEDBACK -- absorbs battery sag and the mixed       */
-/*       cartridges' nonlinearity.                                            */
+/*    2. PER-SIDE VELOCITY FEEDBACK -- absorbs battery sag and whatever the    */
+/*       straight-line feedforward model misses.                               */
 /*    3. POSE FEEDBACK -- pulling the robot back onto the path. Either Ramsete */
 /*       (below) or LTV (path/ltv.cpp), picked per path, per routine or per    */
 /*       project by the rule in path/follower.h. That is the ONLY difference   */
@@ -27,6 +27,7 @@
 
 #include "vex.h"
 #include "motor-control.h"
+#include "motion/internal.h"
 #include "utils.h"
 #include "telemetry.h"
 #include "path/trajectory.h"
@@ -83,15 +84,15 @@ Command ramsete(double px, double py, double ptheta,
 // Per-side wheel velocity
 // ============================================================================
 //
-// Read ONLY the blue (*1 and *3) motors. The *2 motors are green cartridges
-// geared up, so their encoders report a different number of degrees per inch;
-// averaging all three -- which is what getLeftRotationDegree() does -- gives a
-// number on a scale that is not inches.
+// Each side's group encoder average, on the same inches scale driveTo() uses
+// (wheel_distance_in per motor revolution). The odometry velocity in
+// odometry.cpp is the robot's, not a side's, and this inner loop corrects each
+// side on its own.
 //
-// DO NOT "fix" getLeftRotationDegree(). Every auton distance in this project is
-// calibrated against its scale, wrong or not. This function exists precisely so
-// that the feedforward can have a correctly scaled velocity without disturbing
-// any of that.
+// HISTORY: the previous drive mixed blue and geared-up green cartridges, so the
+// group average was not on an inches scale and this read only the blue motors
+// by name. The rebuilt drive is all blue on one gearing, so the group average
+// is correct and the library accessors are used directly.
 
 static double vl_meas = 0, vr_meas = 0;
 static double prev_l_deg = 0, prev_r_deg = 0, prev_wheel_t = 0;
@@ -99,8 +100,8 @@ static double prev_l_deg = 0, prev_r_deg = 0, prev_wheel_t = 0;
 static void wheelVelReset() {
   vl_meas = 0;
   vr_meas = 0;
-  prev_l_deg = (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5;
-  prev_r_deg = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
+  prev_l_deg = getLeftRotationDegree();
+  prev_r_deg = getRightRotationDegree();
   prev_wheel_t = Brain.timer(msec);
 }
 
@@ -108,8 +109,8 @@ static void wheelVelUpdate() {
   double now = Brain.timer(msec);
   double dt = (now - prev_wheel_t) / 1000.0;
   if (dt <= 0.002) return;   // same jitter guard as the odometry velocity
-  double l = (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5;
-  double r = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
+  double l = getLeftRotationDegree();
+  double r = getRightRotationDegree();
   double raw_l = ((l - prev_l_deg) / 360.0) * wheel_distance_in / dt;
   double raw_r = ((r - prev_r_deg) / 360.0) * wheel_distance_in / dt;
   vl_meas += vel_filter_alpha * (raw_l - vl_meas);
@@ -191,6 +192,7 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
 
   wheelVelReset();
   stallReset();
+  motion::stopWhenBegin();
   telemetry::motionBegin("followPath", tr.s[tr.n-1].x, tr.s[tr.n-1].y,
                          mathToCompass(tr.s[tr.n-1].theta), true, tr.dir,
                          max_output, time_limit_msec);
@@ -208,6 +210,12 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
         hypot(tr.s[tr.n-1].x - x_pos, tr.s[tr.n-1].y - y_pos) <= exit_radius) {
       exit_reason = "exit_radius";
       completed = true;
+      break;
+    }
+    // stopNextMoveWhen()'s condition. Not `completed`: the robot can be
+    // anywhere along the path, so the tail must not claim the end heading.
+    if (motion::stopWhenCheck()) {
+      exit_reason = "stop_when";
       break;
     }
 
@@ -336,6 +344,7 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
     stopChassis(vex::hold);
   }
   telemetry::motionEnd(exit_reason, exit);
+  motion::stopWhenEnd();
 
   // Recorded after motionEnd, which waits 150 ms for the robot to stop rolling
   // when exit is true -- so final_pos_err is the settled miss, not the miss at

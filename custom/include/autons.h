@@ -13,8 +13,8 @@
 /*  The selector picks it up automatically -- there is no fourth step.         */
 /*                                                                            */
 /*  Routines drive the robot through the template library directly             */
-/*  (driveTo, turnToAngle, moveToPoint, boomerang, swing, setPos, and the      */
-/*  resetPosition* wall snaps) -- see include/motor-control.h.                 */
+/*  (driveTo, turnToAngle, moveToPoint, boomerang, swing, setPos) -- see       */
+/*  include/motor-control.h.                                                  */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -58,23 +58,20 @@ const char* name(Routine id);
 
 // ===== The routines themselves =====
 
-// Programming skills run. Starts at (-66, -4) facing 270.
-void skills();
+// The ten selector slots, in table order. All empty until written; the
+// routines they replaced are in archive/custom/src/autons-2026-11-16.cpp.
+void skills();         // programming skills
+void sawp();           // solo autonomous win point
+void closeWallCups();  // close quadrant: 2 wall cups
+void closeLineCups();  // close quadrant: 2 line cups
+void farWallCups();    // far quadrant: 2 wall cups
+void farLineCups();    // far quadrant: 2 line cups
+void elims1();         // elims, TBD
+void elims2();         // elims, TBD
+void elims3();         // elims, TBD
+void toggle();         // the default (default_routine in config/tuning.cpp)
 
-// Autonomous win point. Starts at (12, -60) facing 180.
-void awpAuto();
-
-// Two wall cups auton. A copy of awpAuto; starts at (-66, -4) facing 270.
-void twoWallCups();
-
-// Auton for the other quadrant of the field. Starts at (-4, -66) facing 180.
-void otherQuadrant();
-
-// One goal on each cup. Starts at (60, 4) facing 270, backed against the wall.
-void oneEach();
-
-// Double wall auton. Starts at (-66, -4) facing 270.
-void doubleWall();
+// ===== Debug-only, reached through default_routine =====
 
 // Odometry sanity check: prints the pose to the console every 3 seconds,
 // forever. Push the robot around by hand and watch the numbers track.
@@ -84,7 +81,6 @@ void trackingTest();
 // the robot thinks it ended up.
 //   mode 1: drive PID    -> forward 48"
 //   mode 2: turn PID     -> moveToPoint accuracy check
-//   mode 3: cascade PID  -> up / down / relative / full travel / home
 // Gains and the tuning procedure are in config/tuning.cpp.
 void calibratePID(int mode);
 

@@ -8,11 +8,9 @@
 /*  WHERE THINGS LIVE                                                         */
 /*    config/devices.h         ports and devices                              */
 /*    config/tuning.h          every tunable number                           */
-/*    config/types.h           shared enums (Alliance, Routine, PieceColor)    */
-/*    subsystems/cascade.h     lift                                            */
-/*    subsystems/intake.h      intake roller                                   */
-/*    subsystems/colorsort.h   game-piece color sorting                        */
-/*    subsystems/claw.h        claw grab + claw position                       */
+/*    config/types.h           shared enums (Alliance, Routine, Follower)     */
+/*    subsystems/cascade.h     lift (motor-encoder height, 12 V moves)        */
+/*    subsystems/claw.h        roller claw: jaw open/close, rollers in/out    */
 /*    subsystems/chassis.h     driver driving + odometry startup              */
 /*    macros.h                 driver button macros                            */
 /*    autons.h                 autonomous routines                             */
@@ -29,7 +27,7 @@
 /*    curve.cpp       curveCircle                                              */
 /*    point.cpp       moveToPoint, boomerang                                   */
 /*    stall.cpp       the stall watchdog                                       */
-/*    wall-reset.cpp  resetPosition* -- snapping the pose off a field wall     */
+/*    wall-reset.cpp  resetPosition* -- pose off a wall (unused since rebuild) */
 /*  Its public API is include/motor-control.h; autons call that directly.      */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/

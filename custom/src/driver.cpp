@@ -13,7 +13,7 @@
 /*  WHY THREADS: each behavior needs to watch its own input and run its own    */
 /*  timed sequence without blocking the others. A macro that raises the lift   */
 /*  for a second must not stall the drive. They coordinate over the cascade    */
-/*  subsystem's ownership protocol rather than by taking turns.                */
+/*  and claw subsystems' ownership protocols rather than by taking turns.      */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
@@ -22,15 +22,11 @@
 #include "motion/mcl.h"
 #include "robot.h"
 #include "macros.h"
-#include "telemetry.h"
 #include "subsystems/cascade.h"
 #include "subsystems/chassis.h"
 #include "subsystems/claw.h"
-#include "subsystems/colorsort.h"
-#include "subsystems/intake.h"
 
 void runDriver() {
-  claw::close();
   stopChassis(coast);
 
   // MCL is a skills-auton tool. Field control can cut an auton off before its
@@ -40,9 +36,9 @@ void runDriver() {
   // The driver steers; nothing should be fighting them to hold a heading.
   heading_correction = false;
 
-  // Nothing resets the cascade motors here. The lift's height is the lidar's
-  // reading and nothing else -- there is no encoder reference to zero, and no
-  // way to start a session with the lift in the "wrong" place.
+  // Nothing re-zeroes the lift here. It was zeroed in pre-auton with the lift
+  // down and that is the only zero there is -- re-zeroing now, with the lift
+  // wherever the auton left it, would move the bottom stop with it.
 
   chassis::startTracking();  // no-op if pre-auton already started it
 
@@ -52,34 +48,25 @@ void runDriver() {
   // setHeading() would not reset it.
   setPos(driver_start_x, driver_start_y, driver_start_heading);
 
-  cascade::start();  // move worker; idle until a macro commands a move
-
-  // Stream the lift's sensors to the console while debugging. No-op when
-  // `debug` is false, so this is safe to leave in for a competition.
- // telemetry::startCascadeLog();
+  cascade::start();  // move worker; idle until something commands a move
+  claw::start();     // claw worker; applies open / close / the piece stop
 
   // ===== One thread per behavior =====
   thread cascade_control = thread(cascade::manualControl);  // L1 / L2
-  thread intake_control = thread(intake::manualControl);    // R1 / Y / Down
-  thread claw_grab = thread(claw::grabControl);             // R2
-  thread claw_move = thread(claw::positionControl);         // B
+  thread claw_control = thread(claw::manualControl);        // R2
+  thread print_point = thread(macros::printPoint);          // X
 
-  thread wing_toggle = thread(macros::wingToggle);  // Left
-  thread print_point = thread(macros::printPoint);  // X
-
-  // Color sorting. Not a button behavior of its own -- it watches the optical
-  // sensor and drives the intake power that intake::manualControl() applies
-  // while an intake button is held, so it has to be running for R1 and Y to do
-  // anything more than spin the roller.
-  //
-  // Turn colorsort_log off in config/tuning.cpp before a competition; it is on
-  // by default while the sorter is being tuned.
-  colorsort::start();
+  // B. `static` = exactly once per program run, like cascade::start(). It
+  // outlives the driver period and stands itself down outside driver control
+  // (macros.h), so a later driver period must not start or restart it mid-move.
+  static thread flip_toggle = thread(macros::flipToggle);
 
   // ===== Drive =====
   //
-  // Normalized drive off the left stick: deadbanded, and scaled so forward and
-  // turn together never exceed the larger of the two sticks.
+  // Normalized split arcade -- left stick up/down drives, right stick
+  // left/right turns -- deadbanded, and scaled so forward and turn together
+  // never exceed the larger of the two sticks. Stick up drives the auton's
+  // forward and stick right turns right (chassis.cpp).
   //
   // This replaced chassis::arcadeTick(), which had neither. Without the
   // deadband, stick drift commands the drive continuously; without the

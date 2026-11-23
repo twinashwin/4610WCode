@@ -4,8 +4,7 @@
 /*                                                                            */
 /*  The handful of small enums that more than one part of the codebase needs  */
 /*  to name. They live here, on their own, so that (for example) tuning.h can  */
-/*  declare a default auton routine without having to include autons.h, and   */
-/*  autons.h can talk about alliance color without including selector.h.      */
+/*  declare a default auton routine without having to include autons.h.       */
 /*                                                                            */
 /*  This header deliberately includes nothing at all. Keep it that way -- it  */
 /*  is what makes it safe for anything to include it.                         */
@@ -15,8 +14,10 @@
 #ifndef __TYPES_H__
 #define __TYPES_H__
 
-// Which alliance we are playing on this match. Picked on the first selector
-// screen; seeds which game-piece color the color sorter keeps.
+// Which alliance we are playing this match. Picked on the selector screen (the
+// big RED / BLUE chooser, then the pill in the tab bar); default_alliance in
+// config/tuning.cpp until somebody taps. The toggle macro (macros.h, B) turns
+// the field's toggle mech to this color.
 enum class Alliance {
   Red,
   Blue
@@ -48,16 +49,16 @@ enum class Follower {
 // here, write the function in autons.cpp, and add one row to the routine table
 // at the top of that file -- nothing else needs to change.
 enum class Routine {
-  Skills,         // programming skills run
-  AWP,            // autonomous win point
-  TwoWallCups,    // two wall cups auton
-  OtherQuadrant,  // the other quadrant of the field
-  OneEach,        // one goal on each cup
-  DoubleWall,     // double wall auton
-  TrackingTest,  // odometry sanity check: prints pose forever
-  TuneDrive,      // PID tuning: drive forward 48"
-  TuneTurn,       // PID tuning: turn / moveToPoint accuracy
-  TuneCascade,    // PID tuning: cascade lift up/down/relative sequence
+  Skills,         // programming skills
+  SAWP,           // solo autonomous win point
+  CloseWallCups,  // close quadrant: 2 wall cups
+  CloseLineCups,  // close quadrant: 2 line cups
+  FarWallCups,    // far quadrant: 2 wall cups
+  FarLineCups,    // far quadrant: 2 line cups
+  Elims1,         // elims, TBD
+  Elims2,         // elims, TBD
+  Elims3,         // elims, TBD
+  Toggle,         // the default routine
 
   // --- DEBUG-ONLY, deliberately absent from the table in autons.cpp ---
   //
@@ -65,55 +66,21 @@ enum class Routine {
   // These are dispatched by a switch in autons::run() before the table is
   // consulted, so they need no cell and the selector geometry is untouched.
   //
-  // They are reachable ONLY by setting debug = true and default_routine in
-  // config/tuning.cpp, which is deliberate: all of them drive the robot at
-  // speed across a large area, and none of them belong one mis-tap away on a
-  // competition screen.
+  // They are reached by setting default_routine in config/tuning.cpp, which is
+  // deliberate: most of them drive the robot at speed across a large area, and
+  // none of them belong one mis-tap away on a competition screen.
+  TrackingTest,   // odometry sanity check: prints pose forever
+  TuneDrive,      // PID tuning: drive forward 48"
+  TuneTurn,       // PID tuning: turn / moveToPoint accuracy
+  TuneTrackers,   // tracking-wheel offsets: spins in place, prints the numbers
   TuneSysId,      // drivetrain characterization -- kS/kV/kA, linear and angular
   TuneRamsete,    // coarse b/zeta sweep on a fixed S-curve
   TuneLTV,        // coarse LTV tolerance sweep, the 90-second version
   TuneAutoLTV,    // the FULL automated LTV tune -- ~4 min, unattended
-  TunePidTurn,    // automated turn_kp/ki/kd search -- ~90 s, needs no space
+  TunePidTurn,    // automated turn_kp/ki/kd search -- ~3 min, needs no space
   TunePidHeading, // automated heading_correction_* search -- ~4 min, needs a lane
   TunePidDrive,   // automated distance_kp/ki/kd search -- ~4 min, needs a lane
-  TunePidCascade, // automated cascade_kp/kf/ki/kd search -- ~4 min, lift moves
   PathTest        // build and follow one demo trajectory
-};
-
-// Color of a game piece as read by the intake optical sensors.
-// `None` means nothing is close enough to the sensors to classify.
-enum class PieceColor {
-  None,
-  Red,
-  Yellow,
-  Blue
-};
-
-// The four two-tone pins in play. Derived from the SET of color bands the
-// optical sensor confirms during one crossing, so it does not depend on which
-// end arrived first. `Unknown` means the crossing did not produce a readable
-// pair -- the sorter passes those through untouched rather than guessing.
-enum class PinType {
-  Unknown,
-  RedBlue,
-  YellowBlue,
-  YellowRed,
-  YellowYellow
-};
-
-// One row of the flip policy: for this pin type, which end do we want to be
-// LEADING once the pin is through the intake.
-//
-// PieceColor::None means "leave this pin type alone, never flip it".
-// A color that is not one of this pin's two ends is a misconfiguration; the
-// sorter logs it and passes the pin through rather than flipping pointlessly.
-//
-// The table itself is colorsort_policy[] in config/tuning.cpp.
-struct PinPolicy {
-  PinType type;
-  PieceColor red_alliance;   // used when the sorter is keeping Red
-  PieceColor blue_alliance;  // ...Blue
-  PieceColor neutral;        // ...Yellow (the driver's Y-button mode)
 };
 
 #endif // __TYPES_H__

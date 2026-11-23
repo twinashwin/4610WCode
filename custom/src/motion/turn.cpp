@@ -55,20 +55,16 @@ void graphTick(int index, double prev_heading, double current_heading,
 // ============================================================================
 
 /*
- * Turns the robot to a specified angle using PID control.
- * - turn_angle: Target angle to turn to (in degrees).
- * - time_limit_msec: Maximum time allowed for the turn (in milliseconds).
- * - exit: If true, stops the robot at the end; if false, allows chaining.
- * - max_output: Maximum voltage output to motors.
+ * The turn itself, shared by both turnToAngle() overloads. turn_angle must
+ * already be unwrapped against the inertial -- which way it was unwrapped is
+ * which way the robot turns.
  */
-void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double max_output) {
+static void turnToUnwrapped(double turn_angle, double time_limit_msec, bool exit, double max_output) {
   // Prepare for turn
   stopChassis(vex::brakeType::coast);
   is_turning = true;
   PID pid = PID(turn_kp, turn_ki, turn_kd);
 
-  // Normalize and set PID target
-  turn_angle = normalizeTarget(turn_angle);
   pid.setTarget(turn_angle);
   pid.setIntegralMax(turn_integral_max_volts);
   pid.setIntegralRange(turn_integral_range_deg);
@@ -166,6 +162,25 @@ void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double ma
   telemetry::motionEnd(pid.targetArrived() ? "arrived" : "timeout_or_swept", exit);
   correct_angle = turn_angle;
   is_turning = false;
+}
+
+/*
+ * Turns the robot to a specified angle using PID control, the shortest way.
+ * - turn_angle: Target angle to turn to (in degrees).
+ * - time_limit_msec: Maximum time allowed for the turn (in milliseconds).
+ * - exit: If true, stops the robot at the end; if false, allows chaining.
+ * - max_output: Maximum voltage output to motors.
+ */
+void turnToAngle(double turn_angle, double time_limit_msec, bool exit, double max_output) {
+  turnToUnwrapped(normalizeTarget(turn_angle), time_limit_msec, exit, max_output);
+}
+
+/*
+ * Same, but always turning `direction` -- right (clockwise) or left
+ * (counter-clockwise) -- even when the other way is shorter.
+ */
+void turnToAngle(double turn_angle, vex::turnType direction, double time_limit_msec, bool exit, double max_output) {
+  turnToUnwrapped(normalizeTarget(turn_angle, direction), time_limit_msec, exit, max_output);
 }
 
 // ============================================================================
@@ -335,18 +350,23 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, doub
 
   double scale = motion::graphBegin(turn_angle);
 
+  telemetry::turnPointBegin(x, y, direction, turn_angle, max_output, time_limit_msec);
+  const char* exit_reason = nullptr;
+
   // Start the PID loop
   double start_time = Brain.timer(msec);
-  double output;
+  double output, raw_output;
   double current_heading;
   double previous_heading = 0;
   int index = 1;
   stallReset();
   while (!pid.targetArrived() && Brain.timer(msec) - start_time <= time_limit_msec) {
     // Continuously update target as robot moves
-    pid.setTarget(normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add));
+    double target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
+    pid.setTarget(target);
     current_heading = getInertialHeading();
     output = pid.update(current_heading);
+    raw_output = output;  // pre-clamp, for the motion log
 
     motion::graphTick(index, previous_heading, current_heading, scale);
     index++;
@@ -356,15 +376,20 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, doub
     if(output > max_output) output = max_output;
     else if(output < -max_output) output = -max_output;
 
+    telemetry::turnPointTick(target, current_heading, pid.getErrorRate(),
+                             pid.getProportional(), pid.getIntegral(),
+                             pid.getDerivative(), raw_output, output);
     driveChassis(output, -output); // Apply output to chassis
     // Rotation counts as moving, so a turn that is turning cannot trip this --
     // it fires only when the robot is commanding volts and going nowhere, which
     // here means something is against it. Every other primitive has had this;
     // this one was burning its whole time limit pushing instead.
-    if(stallCheck(output, -output)) break;
+    if(stallCheck(output, -output)) { exit_reason = "stalled"; break; }
     wait(motion_tick_msec, msec);
   }
+  if (!exit_reason) exit_reason = pid.targetArrived() ? "arrived" : "timeout";
   stopChassis(vex::hold); // Stop at end
+  telemetry::turnPointEnd(exit_reason);  // before is_turning drops: see telemetry.h
   correct_angle = getInertialHeading(); // Update global heading
   is_turning = false;                   // Reset turning state
 }

@@ -48,49 +48,19 @@ driver period ─▶ runDriver()          driver.cpp
 
 ### The selector
 
-Two screens on the brain:
+One screen on the brain: a grid of routines, one per cell. Tap one; it highlights. Tap another to change your mind. Stays up until the match starts. The DEVICES, SYSTEM and DEBUG tabs sit alongside it.
 
-1. **Alliance** — red on the left half, blue on the right. Tap a side. This sets which color the sorter keeps.
-2. **Routine** — a grid of routines, one per cell. Tap one; it highlights. Tap another to change your mind. Stays up until the match starts.
-3. **Sort policy** — reached from the **SORT** chip in the routine screen's header. Optional; see below. **BACK** returns to the routine grid with your pick intact.
+**Pick the alliance first.** Until a side is tapped, the AUTON tab is a big RED / BLUE chooser. After that, the pill at the right of the tab bar flips sides. The alliance sets the color the toggle macro (B) turns the toggle mech to.
 
-**If nobody touches the screen**, `default_routine` and `default_alliance` from `custom/src/config/tuning.cpp` are used. Forgetting to select runs a real auton, not nothing.
+**If nobody touches the screen**, `default_routine` and `default_alliance` (Blue) from `custom/src/config/tuning.cpp` are used. Forgetting to select runs a real auton, not nothing.
 
-> ⚠️ **`debug` in `config/tuning.cpp` skips the selector.** When `true`, the brain shows live telemetry instead and the defaults are used. **Set it to `false` before a competition.**
+> ⚠️ **`debug` in `config/tuning.cpp` currently does nothing.** No code reads it since the rebuild. The touchscreen UI always runs and alliance and routine taps always count, and a debug-only routine (sysid, the Ramsete/LTV and PID tuners, PathTest) runs whenever `default_routine` names it and nobody taps a routine. **Before a competition, set `default_routine` to a match routine.**
 
 ---
 
-## Color sorting
+## Removed on the 2026-09-22 rebuild
 
-Pins are two-tone and there are exactly four of them — **red/blue, yellow/blue, yellow/red, yellow/yellow** — and each can be intaked either end first. The sorter reads **both** ends as the pin crosses `pin_color`, which tells it which type of pin it is and which way round, then fires `pin_swap` to turn the pin around if it is facing the wrong way.
-
-What "the wrong way" means is a **table**, not a rule — `colorsort_policy[]` in `custom/src/config/tuning.cpp`:
-
-```
-//                          Red ally             Blue ally            Yellow mode
-PinPolicy colorsort_policy[COLORSORT_PIN_TYPES] = {
-  {PinType::RedBlue,      PieceColor::Red,     PieceColor::Blue,    PieceColor::None  },
-  {PinType::YellowBlue,   PieceColor::Yellow,  PieceColor::Blue,    PieceColor::Yellow},
-  {PinType::YellowRed,    PieceColor::Red,     PieceColor::Yellow,  PieceColor::Yellow},
-  {PinType::YellowYellow, PieceColor::None,    PieceColor::None,    PieceColor::None  },
-};
-```
-
-Each cell is **the end you want LEADING** once the pin is through the intake. `PieceColor::None` means *never flip this type*. The column comes from what the sorter is keeping: R1 selects your alliance's column, **Y** the neutral one.
-
-The default keeps your alliance color forward when the pin has an end in that color, and otherwise puts the yellow end forward. Yellow/yellow is symmetric, so it is `None` everywhere — a flip cannot change it.
-
-**To change it at the field**, use the SORT screen on the brain. Tap a row to cycle that pin's setting; tap the header to switch which column you are editing. Changes take effect on the very next pin. **They are not saved** — nothing in this project writes to the SD card, so copy anything worth keeping back into `tuning.cpp`.
-
-**When a pin does the wrong thing**, read the console trace (`colorsort_log`, on by default, **turn it off for competition**). It separates the failure modes that look identical from across the field:
-
-| Trace line | Means |
-|---|---|
-| no line at all | the optical never tripped — a proximity problem, not a hue one |
-| `type=Unknown` + `CUT SHORT` | the pin hit the flip point before both ends were read — lower `colorsort_read_power_pct` |
-| `type=Unknown` + `MULTI-BAND` | all three bands in one crossing — raise `colorsort_confirm_ticks`, or re-check the hue band edges |
-| `POLICY IMPOSSIBLE` | a cell names an end that pin does not have — fix the table, not the tuning |
-| `piston -> … NO CHANGE` | the sorter ran the whole sequence but the solenoid never stroked |
+The intake, the color sorter, every pneumatic (claw pistons, pin swap, wing) and the lift lidar are gone from the robot. Their code lives under [archive/](archive/README.md): not compiled, history preserved, with an index of what came from where.
 
 ---
 
@@ -98,26 +68,16 @@ The default keeps your alliance color forward when the pin has an end in that co
 
 | Input | Action | Lives in |
 |---|---|---|
-| Left stick | Normalized arcade (Axis3 fwd/back, Axis1 turn), deadbanded | `subsystems/chassis.cpp` |
-| **R1** | Intake, sorting for our alliance color | `subsystems/intake.cpp` |
-| **Y** | Intake, sorting for neutral (yellow) | `subsystems/intake.cpp` |
-| **Down** | Intake reverse — unjam / spit a pin back out | `subsystems/intake.cpp` |
-| **L2** | Cascade up | `subsystems/cascade.cpp` |
-| **L1** | Cascade down | `subsystems/cascade.cpp` |
-| **R2** | Claw open/closed | `subsystems/claw.cpp` |
-| **B** | Claw up/down | `subsystems/claw.cpp` |
-| **Left** | Horizontal wing deploy/retract | `macros.cpp` |
+| Sticks | Normalized split arcade: left stick up/down drives (Axis3), right stick left/right turns (Axis1), deadbanded. Same directions as auton | `subsystems/chassis.cpp` |
+| **L2** | Cascade up, 12 V; refused at the top | `subsystems/cascade.cpp` |
+| **L1** | Cascade down, 12 V; refused at the bottom | `subsystems/cascade.cpp` |
+| **R2** | Ratchet claw, one press each, alternating: **open** (motor spins open until the next press), then **close and roll in** (rollers stop while the claw lidar sees a piece inside `claw_piece_in`, except for the first `claw_close_msec`). With nothing commanded yet, the first press opens | `subsystems/claw.cpp` |
+| **B** | Toggle macro, on/off. Lift to 0° (±22° coming down) and look. While neither `toggle_sensor1` nor `toggle_sensor2` sees our alliance color and at least one sees red, yellow or blue: spin the winch out to −200 lift degrees, past the floor on purpose, and back to 0° — one flip of the toggle — then look again. Only looks at 0°. Holds still at 0° while either sees our color, or neither sees any of the three. Stroke, speeds and limits are `toggle_*` in `config/tuning.cpp`. Driver control only | `macros.cpp` |
 | **X** | Print the current pose to the console | `macros.cpp` |
 
-Unbound: **A**, **Right**, **Up**.
+Unbound: **A**, **Y**, **R1**, **Left**, **Right**, **Up**, **Down**.
 
-**R1 and Y differ only in which column of the sort policy is used** — both run the roller the same way. R1 is always "our color" whichever alliance you picked, so it stays correct without the driver thinking about it.
-
-**Down beats both and bypasses the sorter entirely.** That is deliberate: it is the unjam button, so the sorter's idea of what the roller should be doing is exactly what it is overriding.
-
-**R2, B and Left are toggles** — one press-and-release flips the state and it stays there.
-
-**L1/L2 override an auton lift move.** Either bumper cancels a running PID move and hands the motors to you.
+**L1/L2 override an auton lift move**; the loser abandons without a final motor command. They also turn the toggle macro off. The claw's worker thread owns its motor; R2 and autons only tell it open, close or stop, and the newest call wins.
 
 ---
 
@@ -138,15 +98,13 @@ custom/
     config/
       devices.h              every device — the port map
       tuning.h               every tunable number
-      types.h                shared enums (Alliance, Routine, PieceColor)
+      types.h                shared enums (Alliance, Routine, Follower)
     motion/
       internal.h             motion library internals (not for outside use)
       mcl.h                  Monte Carlo Localization — enable/seed API
     subsystems/
-      cascade.h              the lift
-      intake.h               the intake roller
-      claw.h                 claw grab + claw position
-      colorsort.h            game-piece color sorting
+      cascade.h              the lift (motor-encoder height, 12 V moves)
+      claw.h                 the ratchet claw: one motor, open / close+rollers
       chassis.h              driver driving + odometry startup
     path/                    trajectory generation (trajectory/ramsete/ltv)
     tuner/                   on-field characterization and gain search
@@ -182,20 +140,19 @@ Every file opens with a header block explaining what it owns and anything you ne
 2. Declare it in `autons.h`, write it in `autons.cpp`.
 3. Add one row to the `table[]` at the top of `autons.cpp`.
 
-The selector picks it up automatically. The grid fits **10 routines** (2 columns × `GRID_ROWS` = 5) and the table currently fills all 10; past that, grow `GRID_ROWS` in `selector.cpp`.
+The selector picks it up automatically. The grid fits **10 routines** (2 columns × `GRID_ROWS` = 5) and the table currently fills all 10 — Skills, SAWP, Close: 2 Wall, Close: 2 Line, Far: 2 Wall, Far: 2 Line, Elims 1–3 and Toggle (the default), all empty slots as of 2026-11-16; the routines they replaced are in `archive/custom/src/autons-2026-11-16.cpp`. Past 10, grow `GRID_ROWS` in `selector.cpp`.
 
 Routines drive the robot through the library directly:
 
 ```cpp
 setPos(12, -60, 180);       // tell odometry where we're starting -- always first
-resetPositionBack();        // snap the pose off the back wall
-cascade::moveBy(13, 5000);  // non-blocking: returns immediately
+cascade::moveTo(13, 3000);  // non-blocking; add `true` as a third argument to wait
 driveTo(3, 500, false);     // false = don't settle, chain into the next move
 ```
 
 Field coordinates are inches from field center, +Y toward the far side, +X to the right. Headings are degrees, 0 = facing +Y, increasing clockwise.
 
-The `resetPosition*()` snaps do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
+The `resetPosition*()` snaps (unused since the rebuild, until distance sensors are mounted again) do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
 
 **MCL is available but currently off** — a particle filter that fuses all four wall sensors into the pose continuously instead of once per call, correcting both axes rather than one. The old `skills1()` was the only routine that turned it on, and it has been deleted; the `skills` routine does not enable it. It has **not been run on the robot yet**: validate it in shadow mode (`mcl_gain = 0`, which reports without correcting) before trusting it. Everything about it is in `docs/overview.md` §14, and its knobs are in `config/tuning.cpp` under "Monte Carlo Localization".
 
@@ -209,7 +166,7 @@ To capture waypoints: drive the robot where you want it by hand, tap **X**, and 
 
 `config/tuning.cpp`. Every constant has its units and which direction to move it. You should not have to open an implementation file to tune the robot.
 
-For PID specifically, the selector has three tuning routines — **Tune: Drive**, **Tune: Turn**, **Tune: Lift** — that run a fixed test move and report where the robot actually ended up. Note the lift is **not on a PID by default**: the lift runs on timed moves and the only knob is the speed, in volts, defaulting to full (`cascade::moveFor(ms, volts)`). Set `cascade_pid_moves` to run the gains; the step-by-step procedure is in the comment above `cascade_kp`.
+For PID specifically, there are two tuning routines — **Tune: Drive**, **Tune: Turn** — that run a fixed test move and report where the robot actually ended up. **Tune: Odom** is the third: it spins the robot ten turns each way and prints the two tracking-wheel offsets for `config/tuning.cpp`, computed from how far each wheel rolled per radian of inertial rotation (see `tuner/trackers.h` for what limits the accuracy). The lift has no PID: every move is 12 V and ends on the motor-encoder height or the clock (`cascade::moveTo` / `cascade::moveFor`).
 
 **Every PID on the robot has a fully automated tuner** (debug-only — set `debug = true` and `default_routine`). Put the robot down, start it, walk away. Each runs the same move over and over, scores it by **ITAE** (the integral of time × |error| over a fixed window, so lingering error costs more than early error), and searches the gains by coordinate descent. Results go to the console *and* the brain screen, so a tune is readable off the robot without a laptop.
 
@@ -220,7 +177,6 @@ For PID specifically, the selector has three tuning routines — **Tune: Drive**
 | 1 | `TunePidTurn` | `turn_kp/ki/kd` | nothing — `turnToAngle` runs one PID | 
 | 2 | `TunePidHeading` | `heading_correction_kp/ki/kd` | a clear lane; good turn gains |
 | 3 | `TunePidDrive` | `distance_kp/ki/kd` | a clear lane; good heading gains |
-| 4 | `TunePidCascade` | `cascade_kp/kf/ki/kd` | clear space around the lift; needs `cascade_pid_moves = true` |
 
 The heading trial deliberately starts the robot a few degrees **off** its heading before driving — a drive that starts square gives the heading loop nothing to reject, and every candidate would score the same near-zero number.
 
@@ -251,9 +207,11 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Things that will catch you out
 
-**The cascade lift has no height feedback above ~3 inches.** The lidar is aimed at the second moving stage of the telescopic cascade and loses it a few inches up, so it is a **bottom detector**, not a height signal — no encoder behind it, no limit switch under it. Autons drive the lift with **`cascade::moveFor(msec)`** (positive up, negative down, full speed): a descent ends early on the floor, a raise ends on the clock. `cascade::moveTo(height)` still exists for the bottom few inches, but above the band it can only end on its own timeout. Never read `cascade_height_sensor` directly — it reports ~9999 mm when it sees nothing, which reads as *very high*, not *very low*, and that has already caused one real bug: macros comparing raw millimetres against `< 15` never ran their raise loop.
+**The cascade lift's height comes from the four cascade motors' encoders, zeroed at power-on.** There is no winch sensor. The lift must be fully down when the program starts, and nothing re-zeroes it afterwards. Each motor's degrees become inches through its own calibration reading in `config/tuning.cpp` (`cascade_*_ref_deg` at `cascade_ref_in`; measured 2026-11-08 on the old ports; now ports 20 / 18 / 13 / 12 for right / left / mid / half: 1662 / 1655 / 1723 / 575 deg at 44 in), and the height is the median of the motors that are plugged in, so every `cascade::moveTo()` height is only as right as those readings. Degree settings are in *lift degrees*, a blue cascade motor's degrees. Every down command is refused at or below `cascade_bottom_deg`: that is the anti-backdrive — past the floor the winch string goes slack, re-wraps the other way, and "down" lifts the cascade. The one exception is the toggle macro's (B) stroke, which spins the winch past the floor to `toggle_stroke_deg` (−200 lift degrees) on purpose and winds back. If it is stopped mid-stroke, tap L2 before powering off, or the next power-on zero lands below the real floor. Every up command is refused at or above `cascade_top_deg` (1940 lift degrees, about 51 in), which keeps the lift off its hard stop and caps `moveTo()` targets.
 
-**Only one thing may drive the cascade motors at a time.** The move worker, `dropToPin()`, and the driver's L1/L2 loop all coordinate through `cascade::isPidActive()` / `cascade::cancelMove()`. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
+**The claw is a ratchet claw on one motor.** Forward opens it; reverse closes it and, once it is shut, runs the rollers — so stopping the rollers means stopping the motor. Nothing measures "shut", so it is a time: `claw_close_msec` of reverse from open. `claw::open()`, `claw::close()` (shut and stop — no rollers), `claw::intake(ms)` (shut, then rollers; `ms` optional) and `claw::stop()` only set what the claw's worker thread does; while intaking, it stops the motor whenever the claw lidar sees a piece inside `claw_piece_in`, except for the first `claw_close_msec` (a piece just let go of is still in the beam). In autons, `claw::grabOnSight()` arms the next drive move to close the claw, and optionally end the move, the moment the lidar sees a piece. `claw::score()` opens the claw and closes it when the next drive move (the `driveTo` / `moveToPoint` off the goal) ends.
+
+**Only one thing may drive a mechanism's motors at a time.** The lift's move worker and the driver's L1/L2 loop coordinate through `cascade::isMoving()` / `cascade::cancelMove()`; the claw sidesteps it, because only its worker thread ever commands its motor and the newest request simply wins. Whoever wants the motors cancels first; the loser abandons *without* a final motor command. If you add something that drives those motors, follow the same protocol or you will get stuttering as two loops fight at 10 ms intervals.
 
 **Some names are load-bearing.** The drivetrain devices, odometry sensors, and drive tuning constants are referenced by name from the motion library in `custom/src/motion/`. They're marked `LIBRARY-REFERENCED NAMES, DO NOT RENAME` in `config/devices.h` and `config/tuning.h`. Everything else in `custom/` is ours and safe to rename.
 
@@ -265,21 +223,18 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Port map
 
+**Every port is real except the IMU's** (re-motored 2026-11-19); 1, 8 and 21 are free. `config/devices.cpp` is the source of truth. The DEVICES tab on the brain prints the same table live.
+
 | Device | Port | Notes |
 |---|---|---|
-| `left_chassis1` / `2` / `3` | 13 / 4 / 8 | reversed; `2` is an 18:1 cartridge, the others 6:1 |
-| `right_chassis1` / `2` / `3` | 18 / 6 / 7 | `2` is an 18:1 cartridge |
-| `left_cascade` / `right_cascade` | 9 / 10 | `right` reversed; **`reverse` = up** |
-| `intake_motor` | 1 | reversed; independent of the lift |
-| `inertial_sensor` | 12 | |
-| `horizontal_tracker` / `vertical_tracker` | 17 / 19 | odometry tracking wheels |
-| `front` / `left` / `right` / `back_sensor` | 16 / 21 / 14 / 5 | wall distance sensors for pose resets |
-| `cascade_height_sensor` | 11 | lift bottom detector, aimed at the 2nd moving stage — good for ~3 in |
-| `pin_color` | 2 | optical — reads both ends of a pin as it crosses |
-| `post_flip_sensor` | 20 | gates the intake during a color flip |
+| `left_chassis1` / `2` | 2 / 3 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm |
+| `right_chassis1` / `2` | 9 / 10 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm. Driver and auton agree: stick up = forward, stick right = clockwise |
+| `left_cascade` / `mid_cascade` / `right_cascade` / `half_cascade` | 18 / 13 / 20 / 12 | `half` is a 5.5 W (18:1); `mid` and `right` reversed; **`reverse` = up**; their encoders are THE lift height, zeroed at power-on with the lift down |
+| `claw_motor` | 5 | ratchet claw, 5.5 W (18:1); `fwd` = open, `reverse` = close then rollers |
+| `claw_sensor` | 4 | the claw lidar; a piece inside `claw_piece_in` stops the rollers |
+| `inertial_sensor` | 21 | **placeholder** — was 13, now a cascade motor; needs its real port |
+| `horizontal_tracker` / `vertical_tracker` | 16 / 17 | odom pods; `horizontal` reversed |
+| `front` / `left` / `right` / `back_sensor` | 6 / 14 / 7 / 15 | wall distance sensors; left/right offsets measured, front/back not yet |
+| `toggle_sensor1` / `toggle_sensor2` | 11 / 19 | optical, LEDs on from pre-auton; the toggle macro (B) |
 
-**3-wire:** `pin_swap` D · `claw_piston` F · `claw_position` G · `wing` A  *(E is free — the lift's limit switch came off with the anti-backdrive string)*
-
-The pistons keep their suffix — the bare names `claw` and `cascade` are already subsystem namespaces, and a global of the same name will not compile.
-
-**Right** and **Up** are unbound because they ran the two cup-flip macros, since removed.
+**3-wire:** none. There are no pneumatics on the rebuilt robot.

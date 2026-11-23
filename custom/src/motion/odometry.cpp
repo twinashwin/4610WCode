@@ -88,11 +88,13 @@ static void applyPendingPoseFix() {
 // VELOCITY ESTIMATION
 // ============================================================================
 //
-// Nothing in this project had a velocity before the path follower needed one,
-// and the obvious source is not available: the drivetrain runs MIXED
-// CARTRIDGES (the middle motor on each side is green and geared up, the outer
-// two are blue), so left_chassis.velocity() is an average across two different
-// scales and is simply wrong. The odometry loop, on the other hand, already
+// Nothing in this project had a velocity before the path follower needed one.
+// It comes from the odometry deltas rather than from the drive motors: the
+// tracking wheels measure travel over the floor, a driven wheel measures itself,
+// and the difference is exactly the slip a velocity should not contain. (The
+// original reason was blunter -- the previous drive mixed cartridges, so
+// left_chassis.velocity() averaged two different scales. The rebuilt drive is
+// all blue, but the tracking-wheel argument stands.) The odometry loop already
 // computes the body-frame forward step and the heading step every tick for the
 // pose -- the velocity is the same two numbers divided by time.
 //
@@ -117,7 +119,7 @@ static void updateVelocity(double delta_fwd_in, double delta_heading_rad) {
 
   // Divide by the MEASURED interval rather than a nominal 10 ms. The dominant
   // error here is not encoder quantization -- a 0.088 degree rotation-sensor
-  // count is 0.0016" on a 2.059" wheel, i.e. 0.16 in/s, which is nothing. It is
+  // count is 0.0015" on a 2.012" wheel, i.e. 0.15 in/s, which is nothing. It is
   // LOOP JITTER: this thread shares one core with the control loop, the
   // telemetry printer and the cascade PID, so a nominal 10 ms tick that
   // actually took 12 ms would report a speed 20% low.

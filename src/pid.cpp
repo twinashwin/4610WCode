@@ -118,6 +118,18 @@ double PID::getErrorRate() {
   return error_rate;
 }
 
+double PID::getProportional() {
+  return proportional;
+}
+
+double PID::getIntegral() {
+  return integral;
+}
+
+double PID::getDerivative() {
+  return derivative;
+}
+
 int PID::sign(double number) {
   if (number > 0) {
     return 1;

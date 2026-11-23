@@ -34,8 +34,15 @@ void driveChassis(double left_power, double right_power);
 
 double getInertialHeading();
 double normalizeTarget(double angle);
+// Same, but unwrapped so reaching it means turning `direction`: right =
+// clockwise, left = counter-clockwise. Within turn_tolerance_deg of the target
+// it takes the short way rather than spinning a full circle.
+double normalizeTarget(double angle, vex::turnType direction);
 
+// Without a direction the turn takes the shortest way round. With one --
+// turnToAngle(270, right, 1000) -- it always turns that way, even past 180.
 void turnToAngle(double turn_angle, double time_limit_msec, bool exit = true, double max_output = 12);
+void turnToAngle(double turn_angle, vex::turnType direction, double time_limit_msec, bool exit = true, double max_output = 12);
 // exit_radius on the moves below: stop this many inches short of the target
 // instead of settling on it, so the next move can pick up mid-motion. 0 (the
 // default) is exactly today's behaviour. On driveTo it is measured against the
@@ -74,6 +81,23 @@ void scaleToMax(double& left_output, double& right_output, double max_output);
 // the robot has been asked to move but has not for stall_timeout_msec.
 void stallReset();
 bool stallCheck(double left_v, double right_v);
+
+// One-shot early exit for the NEXT driving move -- driveTo, moveToPoint,
+// boomerang or path::follow. That move calls `cond` once per tick and ends,
+// logged as "stop_when", the first tick it returns true; exit decides whether
+// it then stops or chains, as for any other exit. Only that one move uses it,
+// whether it fires or not. Turns and curveCircle neither check it nor use it
+// up. nullptr cancels one no move has taken yet. claw::grabOnSight() is built
+// on this.
+void stopNextMoveWhen(bool (*cond)());
+
+// One-shot callback for the END of the NEXT driving move -- the same four, the
+// same "next": it runs once, on the move's thread, after the move has ended
+// (settled if exit is true, at the hand-off if it chains), whatever ended it.
+// Turns and curveCircle do not use it up. Independent of stopNextMoveWhen(),
+// so a move can carry both. nullptr cancels one no move has taken yet.
+// claw::score() is built on this.
+void afterNextMove(void (*fn)());
 
 // Wall resets. Each snaps ONE axis of the pose off the field wall its sensor is
 // looking at -- X or Y, never both, and never the heading.

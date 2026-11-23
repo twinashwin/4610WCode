@@ -293,11 +293,13 @@ static void captureEnd(const char* abort_reason) {
 // Knee diagnostic
 // ---------------------------------------------------------------------------
 //
-// The single biggest risk in characterizing THIS drivetrain: the *2 motors are
-// green cartridges geared up, so they free-run much slower than the blues and
-// BACK-DRIVE AS A BRAKE above their own free speed. That is a kink in the
-// voltage-speed curve, not a friction term, and no single kV can describe it --
-// a straight line fitted through a kinked curve is wrong at both ends.
+// A linearity check on the voltage-speed curve. It was written for the previous
+// drive, whose geared-up green middle motors free-ran slower than the blues and
+// BACK-DROVE AS A BRAKE above their own free speed -- a kink in the curve, not
+// a friction term, that no single kV can describe. The rebuilt drive is four
+// blue motors on one gearing and should have no knee; this report is how you
+// know, because a straight line fitted through a kinked curve is wrong at both
+// ends and can still look fine in r2.
 //
 // So rather than only fitting a line, bin the quasistatic samples by speed and
 // record the centroid of each bin. The secant slope between consecutive bin
@@ -401,17 +403,16 @@ static void restBetweenTests(const char* next) {
   wait(1500, msec);
 }
 
-// Encoder travel since a reference, on the blue motors only -- see the note in
-// ramsete.cpp about why the motor groups cannot be used for a scaled distance.
-static double blueTravel(double l0, double r0) {
-  double l = (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5;
-  double r = (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
+// Encoder travel since a reference, from the drive groups' averages, which on
+// the all-blue drive are on a true inches scale through wheel_distance_in.
+static double driveTravel(double l0, double r0) {
+  double l = getLeftRotationDegree();
+  double r = getRightRotationDegree();
   return fabs(((l - l0) + (r - r0)) * 0.5 / 360.0 * wheel_distance_in);
 }
 
-static double blueRef(bool left) {
-  return left ? (left_chassis1.position(deg)  + left_chassis3.position(deg))  * 0.5
-              : (right_chassis1.position(deg) + right_chassis3.position(deg)) * 0.5;
+static double driveRef(bool left) {
+  return left ? getLeftRotationDegree() : getRightRotationDegree();
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +422,7 @@ static double blueRef(bool left) {
 // Quasistatic: ramp the voltage slowly enough that acceleration stays small, so
 // the fit sees mostly the kS and kV columns. `sign` is +1 forward, -1 reverse.
 static void linearQuasistatic(Regression& all, int sign, double& v_max_seen) {
-  double l0 = blueRef(true), r0 = blueRef(false);
+  double l0 = driveRef(true), r0 = driveRef(false);
   double t0 = Brain.timer(msec);
   ringReset();
   double volts = 0;
@@ -431,7 +432,7 @@ static void linearQuasistatic(Regression& all, int sign, double& v_max_seen) {
     double el = (Brain.timer(msec) - t0) / 1000.0;
     volts = sign * sysid_quasi_ramp_v_s * el;
     if (fabs(volts) > 12) break;
-    if (blueTravel(l0, r0) > sysid_max_travel_in) break;
+    if (driveTravel(l0, r0) > sysid_max_travel_in) break;
 
     driveChassis(volts, volts);
     ringPush(robot_vel_in_s, Brain.timer(msec) / 1000.0);
@@ -472,14 +473,14 @@ static void linearQuasistatic(Regression& all, int sign, double& v_max_seen) {
 // is near zero and the solver reports a singular matrix.
 static void linearDynamic(Regression& all, int sign, double step_v,
                           double& v_max_seen) {
-  double l0 = blueRef(true), r0 = blueRef(false);
+  double l0 = driveRef(true), r0 = driveRef(false);
   double t0 = Brain.timer(msec);
   ringReset();
   double volts = sign * step_v;
   double flat_since = -1;
   while (Brain.timer(msec) - t0 < 4000) {
     if (abortRequested(sign)) return;
-    if (blueTravel(l0, r0) > 70) break;
+    if (driveTravel(l0, r0) > 70) break;
 
     driveChassis(volts, volts);
     ringPush(robot_vel_in_s, Brain.timer(msec) / 1000.0);
@@ -677,7 +678,7 @@ void characterize() {
     printf("#   kS=%.3f  kV=%.4f  kA=%.5f\n", fl.kS, fl.kV, fl.kA);
     if (fl.r2 < 0.95) {
       printf("#   >> r2 below 0.95 -- the linear model does not describe this\n");
-      printf("#      drivetrain well. See the mixed-cartridge note below.\n");
+      printf("#      drivetrain well. Read the knee report below.\n");
     }
     bandReport();
   }

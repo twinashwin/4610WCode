@@ -2,7 +2,7 @@
 /*                                                                            */
 /*  tuner/pidtune.cpp                                                         */
 /*                                                                            */
-/*  The automated PID tune, for all four closed loops on the robot. Read       */
+/*  The automated PID tune, for all three closed loops on the robot. Read       */
 /*  tuner/pidtune.h first -- it explains what is scored, why the window is     */
 /*  fixed, and why the noise floor is measured before anything is searched.    */
 /*                                                                            */
@@ -12,9 +12,9 @@
 /*  paste-ready report. Where that file follows an S-curve and scores          */
 /*  cross-track error, this one runs a single movement and scores ITAE.        */
 /*                                                                            */
-/*  ONE SEARCH, FOUR MODES. The modes differ in which gains are the knobs,     */
+/*  ONE SEARCH, THREE MODES. The modes differ in which gains are the knobs,     */
 /*  what the trial move is, and how the score is read back. Everything else is */
-/*  shared, because four copies of a coordinate descent is how four of them    */
+/*  shared, because three copies of a coordinate descent is how four of them    */
 /*  drift apart.                                                              */
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
@@ -23,10 +23,10 @@
 #include "motor-control.h"
 #include "utils.h"
 #include "telemetry.h"
-#include "subsystems/cascade.h"
 #include "tuner/pidtune.h"
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace tuner {
 
@@ -37,8 +37,7 @@ namespace tuner {
 enum TrialKind {
   TRIAL_TURN,     // turnToAngle, scored on the heading error it closes
   TRIAL_DRIVE,    // driveTo, scored on the distance error it closes
-  TRIAL_HEADING,  // driveTo started off-heading, scored on the STEERING channel
-  TRIAL_CASCADE   // cascade::moveTo, sampled independently -- see runCascadeTrial
+  TRIAL_HEADING   // driveTo started off-heading, scored on the STEERING channel
 };
 
 // A gain the search is allowed to move, and the rails it may not leave.
@@ -48,7 +47,7 @@ struct Knob {
   double lo, hi;
 };
 
-// At most four: the cascade carries kp/ki/kd AND the gravity feedforward.
+// At most four knobs in a mode; the three drive loops each use kp/ki/kd.
 static const int MAX_KNOBS = 4;
 
 struct Mode {
@@ -67,6 +66,7 @@ struct PidTrial {
   double elapsed_msec;
   const char* reason;
   bool valid;
+  char detail[96];     // optional second line under the trial; "" = none
 };
 
 // ============================================================================
@@ -108,37 +108,112 @@ static double scoreWindow(double itae, double final_err, double elapsed_msec) {
 // The trials
 // ============================================================================
 
+static const int MAX_TURN_ANGLES =
+    sizeof(pidtune_turn_angles_deg) / sizeof(pidtune_turn_angles_deg[0]);
+
+// What each angle scored on the first turn trial of the run, which every later
+// trial is measured against -- see runTurnTrial. tunePidTurn() clears it.
+static double turn_ref[MAX_TURN_ANGLES];
+static bool turn_ref_set = false;
+
+// How many angles are in use: the list ends at the first 0.
+static int turnAngleCount() {
+  int n = 0;
+  while (n < MAX_TURN_ANGLES && pidtune_turn_angles_deg[n] > 0) n++;
+  return n;
+}
+
 /*
  * runTurnTrial
- * One scored turn, then an unscored turn back to where it started.
+ * Every angle in pidtune_turn_angles_deg, each turned right and then back left,
+ * with BOTH legs scored.
  *
- * The return leg uses the same gains being tested, which is fine -- it is not
- * scored, it only has to end up near enough that the next trial starts from the
- * same place.
+ * The return leg used to go unscored. Scoring it costs nothing -- the robot has
+ * to come back anyway -- and it is the only thing that tests the other
+ * direction; a drive that turns better one way than the other would otherwise
+ * be tuned on its good side alone.
+ *
+ * Both legs name their direction. The shortest-way turnToAngle() cannot do a
+ * clean 180: half a degree past it on the way out and the "short" way home is
+ * round the same way again.
+ *
+ * WEIGHTING. Raw ITAE grows much faster than the angle -- a 180 is both larger
+ * and longer, and the score charges for both -- so summing raw scores would let
+ * the biggest turn outvote the rest, and the search would tune for 180s. Each
+ * angle is instead scored as a percentage of what it scored on the first trial
+ * of the run, and the trial's score is the mean of those percentages. Every
+ * angle gets an equal say, the baseline lands near 100, and lower is better.
  */
 static PidTrial runTurnTrial() {
   PidTrial t;
   t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
-  t.elapsed_msec = 0; t.reason = "not run"; t.valid = false;
+  t.elapsed_msec = 0; t.reason = "arrived"; t.valid = false;
+  t.detail[0] = '\0';
 
   telemetry::setSettleBand(pidtune_settle_band_deg);
 
+  int n = turnAngleCount();
   double home = getInertialHeading();
-  turnToAngle(home + pidtune_turn_deg, pidtune_move_limit_msec);
+  double raw[MAX_TURN_ANGLES];
+  double worst_over_at = 0;
+  bool all_settled = true;
 
-  const telemetry::MoveStats& st = telemetry::lastMove();
-  if (!st.valid) { t.reason = "no ticks recorded"; return t; }
-  t.score = scoreWindow(st.itae, st.final_err, st.elapsed_msec);
-  t.settle_msec = st.settle_msec;
-  t.overshoot = st.peak_overshoot;
-  t.final_err = st.final_err;
-  t.elapsed_msec = st.elapsed_msec;
-  t.reason = st.reason;
+  for (int i = 0; i < n; i++) {
+    raw[i] = 0;
+    for (int leg = 0; leg < 2; leg++) {
+      if (leg == 0) {
+        turnToAngle(home + pidtune_turn_angles_deg[i], vex::turnType::right,
+                    pidtune_move_limit_msec);
+      } else {
+        turnToAngle(home, vex::turnType::left, pidtune_move_limit_msec);
+      }
+
+      const telemetry::MoveStats& st = telemetry::lastMove();
+      if (!st.valid) { t.reason = "no ticks recorded"; return t; }
+      raw[i] += scoreWindow(st.itae, st.final_err, st.elapsed_msec);
+
+      // The worst leg speaks for the trial: one turn that overshoots or never
+      // settles is the thing to know about, and a mean would hide it.
+      if (st.peak_overshoot > t.overshoot) {
+        t.overshoot = st.peak_overshoot;
+        worst_over_at = pidtune_turn_angles_deg[i];
+      }
+      if (st.final_err > t.final_err) t.final_err = st.final_err;
+      if (st.settle_msec < 0) all_settled = false;
+      else if (st.settle_msec > t.settle_msec) t.settle_msec = st.settle_msec;
+      if (strcmp(st.reason, "arrived") != 0) t.reason = st.reason;
+      t.elapsed_msec += st.elapsed_msec;
+
+      wait(pidtune_settle_pause_msec, msec);
+    }
+  }
+  if (!all_settled) t.settle_msec = -1;
+
+  if (!turn_ref_set) {
+    for (int i = 0; i < n; i++) turn_ref[i] = raw[i];
+    turn_ref_set = true;
+  }
+
+  // The per-angle breakdown goes on the line under the trial, so a candidate
+  // that helped the 180s by hurting the 20s says so instead of hiding inside
+  // the mean.
+  double sum = 0;
+  int len = snprintf(t.detail, sizeof(t.detail), "%% of first run:");
+  for (int i = 0; i < n; i++) {
+    double pct = (turn_ref[i] > 0) ? 100.0 * raw[i] / turn_ref[i] : 100.0;
+    sum += pct;
+    if (len > 0 && len < (int)sizeof(t.detail)) {
+      len += snprintf(t.detail + len, sizeof(t.detail) - len, " %.0f=%.0f",
+                      pidtune_turn_angles_deg[i], pct);
+    }
+  }
+  if (t.overshoot > 0 && len > 0 && len < (int)sizeof(t.detail)) {
+    snprintf(t.detail + len, sizeof(t.detail) - len, "  worst over @%.0f",
+             worst_over_at);
+  }
+
+  t.score = sum / n;
   t.valid = true;
-
-  wait(pidtune_settle_pause_msec, msec);
-  turnToAngle(home, pidtune_move_limit_msec);
-  wait(pidtune_settle_pause_msec, msec);
   return t;
 }
 
@@ -162,6 +237,7 @@ static PidTrial runDriveTrial(bool score_heading) {
   PidTrial t;
   t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
   t.elapsed_msec = 0; t.reason = "not run"; t.valid = false;
+  t.detail[0] = '\0';
 
   telemetry::setSettleBand(score_heading ? pidtune_settle_band_deg
                                          : pidtune_settle_band_in);
@@ -205,89 +281,12 @@ static PidTrial runDriveTrial(bool score_heading) {
   return t;
 }
 
-/*
- * runCascadeTrial
- * One scored UP move of the lift, sampled by this function rather than through
- * the MoveStats hook.
- *
- * WHY NOT THE HOOK. cascade::pidTask() does not call telemetry::motion*, and it
- * must not start: cascade moves are NON-BLOCKING and run concurrently with
- * drive moves in real autons, so a single global MoveStats would have a lift
- * move and a drive move overwriting each other's scores. Sampling here keeps
- * the two independent, and costs nothing but this loop.
- *
- * Sampling for the whole window also means no tail term is needed -- the
- * settling is measured rather than extrapolated.
- *
- * The UP move is the one scored: it fights gravity the whole way and covers the
- * stall zone where up-moves are documented to settle short.
- */
-static PidTrial runCascadeTrial() {
-  PidTrial t;
-  t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
-  t.elapsed_msec = 0; t.reason = "not run"; t.valid = false;
-
-  // Get to the bottom of the cycle first, unscored.
-  cascade::moveTo(pidtune_cascade_low_in, pidtune_move_limit_msec);
-  double wait_start = Brain.timer(msec);
-  while (cascade::isPidActive() &&
-         Brain.timer(msec) - wait_start < pidtune_move_limit_msec + cascade_drop_grace_msec) {
-    wait(motion_tick_msec, msec);
-  }
-  wait(pidtune_settle_pause_msec, msec);
-
-  // The scored up-move.
-  double target = pidtune_cascade_high_in;
-  cascade::moveTo(target, pidtune_move_limit_msec);
-
-  double t0 = Brain.timer(msec);
-  double prev_t = t0;
-  double itae = 0, peak_over = 0, final_err = 0;
-  double settle_since = -1;
-  bool in_band = false;
-  int ticks = 0;
-
-  while (Brain.timer(msec) - t0 < pidtune_window_msec) {
-    double now = Brain.timer(msec);
-    double dt = (now - prev_t) / 1000.0;
-    prev_t = now;
-    double elapsed_s = (now - t0) / 1000.0;
-
-    double err = target - cascade::height();
-    if (dt > 0 && dt < 0.5) itae += elapsed_s * fabs(err) * dt;
-
-    // The move starts below the target, so the error starts POSITIVE and
-    // overshoot is it going negative.
-    if (-err > peak_over) peak_over = -err;
-
-    if (fabs(err) <= pidtune_settle_band_in) {
-      if (!in_band) { in_band = true; settle_since = now; }
-    } else {
-      in_band = false;
-      settle_since = -1;
-    }
-    final_err = fabs(err);
-    ticks++;
-    wait(motion_tick_msec, msec);
-  }
-
-  if (ticks == 0) { t.reason = "no samples"; return t; }
-  t.score = itae;  // full window sampled -- no tail term needed
-  t.settle_msec = (in_band && settle_since >= 0) ? settle_since - t0 : -1;
-  t.overshoot = peak_over;
-  t.final_err = final_err;
-  t.elapsed_msec = Brain.timer(msec) - t0;
-  t.reason = "window";
-  t.valid = true;
-  return t;
-}
-
 static PidTrial runTrial(const Mode& m) {
   switch (m.kind) {
     case TRIAL_TURN:    return runTurnTrial();
     case TRIAL_DRIVE:   return runDriveTrial(false);
     case TRIAL_HEADING: return runDriveTrial(true);
-    default:            return runCascadeTrial();
+    default:            return runDriveTrial(true);
   }
 }
 
@@ -361,8 +360,8 @@ static bool preflight(const Mode& m) {
   }
 
   // A zero proportional gain is not a starting point the search can work from:
-  // every multiplicative probe of 0 is 0, so the knob can never leave. (ki and
-  // kf legitimately start at 0 and are stepped off it -- kp is the one that
+  // every multiplicative probe of 0 is 0, so the knob can never leave. (ki
+  // legitimately starts at 0 and is stepped off it -- kp is the one that
   // must already be roughly right.)
   if (fabs(*m.knobs[0].value) < 1e-9) {
     printf("# REFUSING TO RUN: %s is zero. The probes here are MULTIPLICATIVE,\n",
@@ -371,38 +370,16 @@ static bool preflight(const Mode& m) {
     ok = false;
   }
 
+  if (m.kind == TRIAL_TURN && turnAngleCount() == 0) {
+    printf("# REFUSING TO RUN: pidtune_turn_angles_deg is empty -- its first\n");
+    printf("#   entry is 0, and the list ends at the first 0.\n");
+    ok = false;
+  }
+
   if (pidtune_window_msec <= 0 || pidtune_move_limit_msec <= 0) {
     printf("# REFUSING TO RUN: pidtune_window_msec / pidtune_move_limit_msec\n");
     printf("#   must both be positive.\n");
     ok = false;
-  }
-
-  if (m.kind == TRIAL_CASCADE) {
-    // A "low" target on the bottom stop ends on atBottom() rather than on the
-    // controller, so the trial would score the floor instead of the gains.
-    double floor_in = cascade_bottom_stop_in + cascade_bottom_arrive_in;
-    if (pidtune_cascade_low_in <= floor_in) {
-      printf("# REFUSING TO RUN: pidtune_cascade_low_in (%.2f) is at or below\n",
-             pidtune_cascade_low_in);
-      printf("#   the bottom stop (%.2f), so the move would end on the floor\n",
-             floor_in);
-      printf("#   rather than on the controller. Raise it.\n");
-      ok = false;
-    }
-    if (pidtune_cascade_high_in >= cascade_lidar_max_in) {
-      printf("# REFUSING TO RUN: pidtune_cascade_high_in (%.2f) is at or above\n",
-             pidtune_cascade_high_in);
-      printf("#   cascade_lidar_max_in (%.2f), where readings are thrown out as\n",
-             cascade_lidar_max_in);
-      printf("#   implausible -- the lift would go blind there. Lower it.\n");
-      ok = false;
-    }
-    if (!cascade_pid_moves) {
-      printf("# REFUSING TO RUN: cascade_pid_moves is false, so a cascade move is\n");
-      printf("#   bang-bang on the lidar and the gains this tunes are not read.\n");
-      printf("#   Set it true in config/tuning.cpp first.\n");
-      ok = false;
-    }
   }
 
   return ok;
@@ -438,8 +415,14 @@ static void tunePid(Mode m) {
   printf("# Scoring ITAE over a fixed %.0f ms window.\n", pidtune_window_msec);
   switch (m.kind) {
     case TRIAL_TURN:
-      printf("# Each trial turns %.0f deg and back. Needs no space beyond the robot.\n",
-             pidtune_turn_deg);
+      printf("# Each trial turns");
+      for (int i = 0; i < turnAngleCount(); i++) {
+        printf(" %.0f", pidtune_turn_angles_deg[i]);
+      }
+      printf(" deg, each right and back left, all scored.\n");
+      printf("# Score = mean over angles of each angle's ITAE as %% of the first\n");
+      printf("# run, so the baseline is ~100 and lower is better. Needs no space\n");
+      printf("# beyond the robot.\n");
       break;
     case TRIAL_DRIVE:
       printf("# Each trial drives %.0f in and back. NEEDS A CLEAR LANE.\n",
@@ -451,10 +434,6 @@ static void tunePid(Mode m) {
       printf("# Each trial starts %.0f deg off-heading and drives %.0f in, scoring\n",
              pidtune_heading_offset_deg, pidtune_drive_in);
       printf("# how well the heading loop pulls it straight. NEEDS A CLEAR LANE.\n");
-      break;
-    default:
-      printf("# Each trial raises the lift %.1f -> %.1f in. Keep hands clear.\n",
-             pidtune_cascade_low_in, pidtune_cascade_high_in);
       break;
   }
   printf("# Press and hold Button B at any trial boundary to abort.\n");
@@ -473,8 +452,6 @@ static void tunePid(Mode m) {
   printf("\n");
   controller_1.rumble("---");
   wait(2000, msec);
-
-  if (m.kind == TRIAL_CASCADE) cascade::start();
 
   int trials = 0;
   bool stop = false;
@@ -499,6 +476,7 @@ static void tunePid(Mode m) {
     printf("#  baseline %d/%d: score=%.1f settle=%.0fms over=%.2f%s final=%.2f%s (%s)%s\n",
            i + 1, n_base, r.score, r.settle_msec, r.overshoot, m.unit,
            r.final_err, m.unit, r.reason, r.valid ? "" : "  <-- REJECTED");
+    if (r.detail[0]) printf("#      %s\n", r.detail);
     if (!r.valid) {
       printf("# ABORTING: a baseline run produced no data. Nothing measured after\n");
       printf("#   this would mean anything.\n");
@@ -571,7 +549,7 @@ static void tunePid(Mode m) {
         double cand = pass_start * mult[p];
 
         // A gain sitting at exactly zero cannot be probed multiplicatively.
-        // ki and the cascade's kf legitimately start there, so step off zero
+        // ki legitimately starts there, so step off zero
         // once rather than skipping the knob for the whole run.
         if (fabs(pass_start) < 1e-12) {
           cand = (knob.hi > 0) ? fmin(0.01, knob.hi) : 0.0;
@@ -599,6 +577,7 @@ static void tunePid(Mode m) {
                !r.valid ? "REJECTED"
                         : (better ? "ACCEPTED" : "no better than noise"),
                railed ? "  [at rail]" : "");
+        if (r.detail[0]) printf("#      %s\n", r.detail);
 
         if (better) {
           incumbent = cand;
@@ -682,10 +661,12 @@ static void tunePid(Mode m) {
 }
 
 // ============================================================================
-// The four entry points
+// The three entry points
 // ============================================================================
 
 void tunePidTurn() {
+  // A new run measures its own per-angle reference -- see runTurnTrial.
+  turn_ref_set = false;
   Mode m;
   m.name = "TURN";
   m.unit = "deg";
@@ -718,22 +699,6 @@ void tunePidDrive() {
   m.knobs[0] = Knob{ "distance_kp", &distance_kp, pidtune_kp_lo, pidtune_kp_hi };
   m.knobs[1] = Knob{ "distance_ki", &distance_ki, pidtune_ki_lo, pidtune_ki_hi };
   m.knobs[2] = Knob{ "distance_kd", &distance_kd, pidtune_kd_lo, pidtune_kd_hi };
-  tunePid(m);
-}
-
-void tunePidCascade() {
-  Mode m;
-  m.name = "LIFT";
-  m.unit = "in";
-  m.kind = TRIAL_CASCADE;
-  m.knob_n = 4;
-  m.knobs[0] = Knob{ "cascade_kp", &cascade_kp, pidtune_kp_lo, pidtune_kp_hi };
-  // kf before ki and kd: the lift's standing complaint is up-moves settling
-  // short, and a gravity feedforward addresses that directly rather than by
-  // waiting for error to accumulate.
-  m.knobs[1] = Knob{ "cascade_kf", &cascade_kf, pidtune_kf_lo, pidtune_kf_hi };
-  m.knobs[2] = Knob{ "cascade_ki", &cascade_ki, pidtune_ki_lo, pidtune_ki_hi };
-  m.knobs[3] = Knob{ "cascade_kd", &cascade_kd, pidtune_kd_lo, pidtune_kd_hi };
   tunePid(m);
 }
 
