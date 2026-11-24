@@ -223,18 +223,18 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Port map
 
-**Every port is real except the IMU's** (re-motored 2026-11-19); 1, 8 and 21 are free. `config/devices.cpp` is the source of truth. The DEVICES tab on the brain prints the same table live.
+**Every port is real** (re-motored 2026-11-19); 5 and 21 are free. `config/devices.cpp` is the source of truth. The DEVICES tab on the brain prints the same table live.
 
 | Device | Port | Notes |
 |---|---|---|
 | `left_chassis1` / `2` | 2 / 3 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm |
 | `right_chassis1` / `2` | 9 / 10 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm. Driver and auton agree: stick up = forward, stick right = clockwise |
 | `left_cascade` / `mid_cascade` / `right_cascade` / `half_cascade` | 18 / 13 / 20 / 12 | `half` is a 5.5 W (18:1); `mid` and `right` reversed; **`reverse` = up**; their encoders are THE lift height, zeroed at power-on with the lift down |
-| `claw_motor` | 5 | ratchet claw, 5.5 W (18:1); `fwd` = open, `reverse` = close then rollers |
+| `claw_motor` | 8 | ratchet claw, 5.5 W (18:1); `fwd` = open, `reverse` = close then rollers |
 | `claw_sensor` | 4 | the claw lidar; a piece inside `claw_piece_in` stops the rollers |
-| `inertial_sensor` | 21 | **placeholder** — was 13, now a cascade motor; needs its real port |
+| `inertial_sensor` | 1 | |
 | `horizontal_tracker` / `vertical_tracker` | 16 / 17 | odom pods; `horizontal` reversed |
-| `front` / `left` / `right` / `back_sensor` | 6 / 14 / 7 / 15 | wall distance sensors; left/right offsets measured, front/back not yet |
+| `front` / `left` / `right` / `back_sensor` | 6 / 14 / 7 / 15 | wall distance sensors; offsets set 2026-11-23 (front/back Y unmeasured, likely body not face) |
 | `toggle_sensor1` / `toggle_sensor2` | 11 / 19 | optical, LEDs on from pre-auton; the toggle macro (B) |
 
 **3-wire:** none. There are no pneumatics on the rebuilt robot.

@@ -466,7 +466,7 @@ static MotorRow motor_rows[] = {
   {"Cascade M", 13, &mid_cascade},
   {"Cascade R", 20, &right_cascade},
   {"Cascade H", 12, &half_cascade},
-  {"Claw",  5, &claw_motor},
+  {"Claw",  8, &claw_motor},
 };
 static const int MOTOR_ROWS = sizeof(motor_rows) / sizeof(motor_rows[0]);
 
@@ -480,7 +480,7 @@ struct SensorRow {
 };
 
 static SensorRow sensor_rows[] = {
-  {"IMU", 21, [] { return inertial_sensor.installed(); },
+  {"IMU", 1, [] { return inertial_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f deg", getInertialHeading()); }},
   {"Rot horiz", 16, [] { return horizontal_tracker.installed(); },
    [](char* b, int n) {

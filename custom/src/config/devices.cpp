@@ -6,8 +6,8 @@
 /*  unplug something and move it, this is the only file that has to change    */
 /*  (plus the DEVICES tab tables in selector.cpp, which print these ports).    */
 /*                                                                            */
-/*  EVERY PORT HERE IS REAL as of 2026-11-19 (the robot was re-motored) EXCEPT */
-/*  THE IMU, which the user has not placed yet. Free ports: 1, 8 and 21.       */
+/*  EVERY PORT HERE IS REAL (re-motored 2026-11-19; IMU and claw motor placed  */
+/*  2026-11-23). Free ports: 5 and 21.                                         */
 /*                                                                            */
 /*  Declarations and per-device documentation are in config/devices.h.         */
 /*                                                                            */
@@ -93,7 +93,7 @@ motor half_cascade = motor(PORT12, ratio18_1, false);
 //
 // The suffix is on purpose: the bare name `claw` is the subsystem namespace in
 // subsystems/claw.h, and a global of the same name will not compile.
-motor claw_motor = motor(PORT5, ratio18_1, false);
+motor claw_motor = motor(PORT8, ratio18_1, false);
 
 // The claw lidar, looking into the claw's mouth: a piece inside claw_piece_in
 // stops the rollers (subsystems/claw.h).
@@ -111,10 +111,7 @@ optical toggle_sensor2 = optical(PORT19);
 // Odometry sensors
 // ============================================================================
 
-// PLACEHOLDER PORT: it was on 13, which is a cascade motor since the
-// 2026-11-19 re-motor, and the user has not said where it went. Until it has a
-// real port, heading -- and so all of odometry and turning -- does not work.
-inertial inertial_sensor = inertial(PORT21);
+inertial inertial_sensor = inertial(PORT1);
 
 // The odom pods. Odometry wants + for the robot moving forward (vertical) and
 // right (horizontal). Measured 2026-11-16 on the brain's own device screen,

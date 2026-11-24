@@ -190,10 +190,8 @@ const char* name(Routine id) {
  * skills
  */
 void skills() {
-  setPos(-64.75, -7.75, 180);
-  // Toggle (place holder)
+  setPos(-68, -9, 90);
   cascade::moveTo(10, 1000);
-  wait(1, sec);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 1000);
   wait(750, msec);

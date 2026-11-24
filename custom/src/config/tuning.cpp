@@ -146,24 +146,29 @@ double vertical_tracker_diameter = 2.012;
 //
 // Set both offsets of any sensor you are not using to 0.
 
-// PLACEHOLDERS: not measured. resetPositionFront() / resetPositionBack() put
-// the robot center ON the sensor's face until these are set, so do not call
-// them before then. (The values that were here were for the old mounting.)
-double front_sensor_offsetX = 0;
-double front_sensor_offsetY = 0;
+// Given by the user 2026-11-23, from the robot (probably the sensor BODY, not
+// its face). The two numbers that carry a reset are the along-beam ones:
+// left/right X and front/back Y.
+//
+// Front: 0.25 in forward, 3.5 in right. Back: 1.25 in back, 3.5 in left.
+// A body position is short of the face the beam leaves from, so front and back
+// Y may read the wall a little too far until measured the way left/right
+// was (wall to center, minus the reading).
+double front_sensor_offsetX = 3.5;
+double front_sensor_offsetY = 0.25;
 
-// Measured 2026-11-16: square to a wall on the robot's right, center 6.5 in
-// from it, the right sensor read 2.1 in -- so its face is 4.4 in right of
-// center. The left is mounted as its mirror image. Y not measured (0).
+// Left and right: 0.875 in back of center, 3.5 in out. X is NOT the 3.5: it
+// is the 4.4 measured 2026-11-16 -- square to a wall on the right, center 6.5 in
+// from it, the right sensor read 2.1 in, so its face is 4.4 in right of
+// center. The left is its mirror image.
 double left_sensor_offsetX = -4.4;
-double left_sensor_offsetY = 0;
+double left_sensor_offsetY = -0.875;
 
 double right_sensor_offsetX = 4.4;
-double right_sensor_offsetY = 0;
+double right_sensor_offsetY = -0.875;
 
-// PLACEHOLDERS, as front above.
-double back_sensor_offsetX = 0;
-double back_sensor_offsetY = 0;
+double back_sensor_offsetX = -3.5;
+double back_sensor_offsetY = -1.25;
 
 // ============================================================================
 // Field geometry
