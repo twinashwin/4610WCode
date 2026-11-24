@@ -19,6 +19,7 @@
 /*                                     -1 = backward                          */
 /*    boomerang(x, y, dir, angle, ...) arrive at a coordinate on a heading     */
 /*    swing(deg, side, dir, ms)        turn around one side of the drive       */
+/*    swingToPoint(x, y, dir, side, ms) swing until facing a coordinate        */
 /*    curveCircle(deg, radius, dir, ms) arc on a fixed radius to a heading;    */
 /*                                     +radius = center on the robot's right;  */
 /*                                     see docs/curve-circle.md                */
@@ -191,18 +192,160 @@ const char* name(Routine id) {
  */
 void skills() {
   setPos(-68, -9, 90);
+
+
   cascade::moveTo(10, 1000);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 1000);
-  wait(750, msec);
+  wait(750, msec); 
   claw::score();
   wait(250, msec);
   driveTo(-12, 1000);
+  turnToAngle(90, 1000);
+  moveToPoint(-35, -10.5, 1, 1000, false);
+  swingToPoint(-24, -24, 1, left, 1000, false);
+  claw::grabOnSight(true);
+  moveToPoint(-24, -24, 1, 1000);
+  turnToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(10, 1000);
+  moveToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000, false);
+  turnToPoint(-48, -48, 1, 1000);
+  claw::grabOnSight(true);
+  moveToPoint(-48, -48, 1, 1000);
+  turnToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(15, 1500);
+  moveToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-24, 1000);
+  turnToAngle(270, 1000);
   claw::intake();
-  turnToAngle(220, right, -1, 1000);
-  //driveTo(8.5, 1250);
-  moveToPoint(-62, -24, 1, 1000);
-  swing(270, left, 1, 1000);
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+  driveTo(-10, 1000);
+  claw::stop();
+  turnToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(20, 1500);
+  moveToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  turnToPoint(-64, -24, 1, 1000);
+  claw::intake();
+
+  moveToPoint(-64, -24, 1, 1000, false);
+  swing(270, right, 1, 1000, true);
+  wait(500, msec);
+  swingToPoint(-48, -38, -1, right, 1000);
+  moveToPoint(-48, -38, -1, 1000);
+  turnToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(20, 1500);
+  moveToPoint(-48, -24, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+
+  driveTo(-30, 1000);
+  turnToAngle(270, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  driveTo(-10, 1000, false);
+  cascade::moveTo(5, 1000);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+  
+  driveTo(-10, 1000, false);
+  cascade::moveTo(10, 1000);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  driveTo(-10, 1000, false);
+  cascade::moveTo(15, 1000);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  driveTo(-10, 1000, false);
+  cascade::moveTo(20, 1500);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  driveTo(-10, 1000, false);
+  cascade::moveTo(1500);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  driveTo(-10, 1000, false);
+  cascade::moveTo(30, 2000);
+  swingToPoint(-24, -48, 1, left, 1000);
+  moveToPoint(-24, -48, 1, 1000);
+  cascade::moveTo(0, 500);
+  wait(500, msec);
+  claw::score();
+  driveTo(-12, 1000);
+  swingToPoint(-66, -59, 1, right, 1000);
+  claw::intake();
+  boomerang(-66, -59, 1, 270, .4, 1000);
+  wait(500, msec);
+
+  
+
+
+
+
+  
+
+
+
+
+
 
 }
 

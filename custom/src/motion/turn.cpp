@@ -6,6 +6,7 @@
 /*    turnToAngle()   turn in place to a field heading                        */
 /*    swing()         turn around one side of the drive, the other held       */
 /*    turnToPoint()   turn in place until facing a coordinate                 */
+/*    swingToPoint()  swing about one side until facing a coordinate          */
 /*    correctHeading() THREAD: hold correct_angle whenever nothing else owns   */
 /*                    the chassis                                             */
 /*                                                                            */
@@ -392,6 +393,165 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, doub
   telemetry::turnPointEnd(exit_reason);  // before is_turning drops: see telemetry.h
   correct_angle = getInertialHeading(); // Update global heading
   is_turning = false;                   // Reset turning state
+}
+
+// ============================================================================
+// SWING TO FACE A POINT
+// ============================================================================
+
+/*
+ * The heading at which a robot pivoting about its held wheel ends up facing
+ * (x, y), worked out from the pose right now.
+ *
+ * This is not the bearing from the robot's center. The center moves during a
+ * swing, on a circle of radius r = distance_between_wheels / 2 around the held
+ * wheel, so the robot's centerline is always a line r inches from that wheel.
+ * Facing the point means that line passes through it, i.e. the centerline is
+ * TANGENT to the circle of radius r around the pivot, drawn from the point.
+ * With phi the bearing from the pivot to the point and D the distance, the
+ * tangent sits a = asin(r / D) off phi, toward the held side when facing
+ * forward and away from it when facing backward.
+ *
+ * The pivot is re-derived from the live pose every call. In ideal kinematics
+ * it never moves, so this gives the same answer every tick. On omnis the held
+ * side slides along its axle, so the pivot drifts, and re-deriving it is what
+ * keeps the aim on the point anyway, as long as odometry sees the slide.
+ *
+ * Inside the circle (D <= r) no heading can face the point; a = 90 deg is the
+ * nearest the centerline gets, so the ratio is clamped there.
+ */
+static double swingAimHeading(double x, double y, int dir, bool drive_left) {
+  double r = distance_between_wheels / 2;
+  double h = degToRad(getInertialHeading());
+  // +1 when the held wheel is on the robot's right. The robot's right-hand
+  // unit vector is (cos h, -sin h) in this compass frame.
+  double held = drive_left ? 1.0 : -1.0;
+  double pivot_x = x_pos + held * r * cos(h);
+  double pivot_y = y_pos - held * r * sin(h);
+
+  double dx = x - pivot_x, dy = y - pivot_y;
+  double dist = hypot(dx, dy);
+  double phi = radToDeg(atan2(dx, dy));
+  double a = radToDeg(asin(dist > r ? r / dist : 1.0));
+
+  if (dir == -1) return phi + 180 - held * a;
+  return phi + held * a;
+}
+
+/*
+ * swingToPoint
+ * Swings -- one side driving, the other held, exactly as swing() -- until the
+ * robot faces (x, y), with its front (dir 1) or its back (dir -1).
+ *
+ * - x, y: the point to face, field inches.
+ * - dir: 1 faces it with the front, -1 with the back.
+ * - drive_side: which side of the drive MOVES. The other one holds.
+ * - time_limit_msec: give up after this long.
+ * - exit: true settles on the target, false chains into the next movement.
+ * - max_output: volts, the cap on the driven side.
+ *
+ * No drive_direction, unlike swing(): the robot takes the short way round to
+ * the aim heading, and which way the driven side spins follows from that. The
+ * pivot stays put whichever way it goes, so the finishing pose is the same.
+ *
+ * The target is live, as in turnToPoint(), so it settles on turnToPoint's
+ * longer durations for the same reason. It is unwrapped against the previous
+ * tick's target rather than re-normalized against the heading each tick: a
+ * point that starts nearly 180 deg away would otherwise flip between +180 and
+ * -180 on sensor noise and reverse the driven side.
+ */
+void swingToPoint(double x, double y, int dir, vex::turnType drive_side, double time_limit_msec, bool exit, double max_output) {
+  stopChassis(vex::brakeType::coast);
+  is_turning = true;
+
+  bool drive_left = (drive_side == vex::turnType::left);
+  // Same mapping as swing(): a positive PID output (heading must increase)
+  // means the left side forward or the right side backward.
+  double motor_sign = drive_left ? 1.0 : -1.0;
+
+  double target = normalizeTarget(swingAimHeading(x, y, dir, drive_left));
+  // Which way a CHAINED swing sweeps. Fixed at the start: the live target only
+  // creeps, it does not change which side of the heading it is on.
+  double sweep_sign = (target >= getInertialHeading()) ? 1.0 : -1.0;
+
+  PID pid = PID(turn_kp, turn_ki, turn_kd);
+  pid.setTarget(target);
+  pid.setIntegralMax(turn_integral_max_volts);
+  pid.setIntegralRange(swing_integral_range_deg);
+  pid.setSmallBigErrorTolerance(turn_tolerance_deg,
+                                turn_tolerance_deg * turn_big_tolerance_scale);
+  pid.setSmallBigErrorDuration(turn_point_small_settle_msec,
+                               turn_point_big_settle_msec);
+  pid.setSettleRate(turn_settle_rate_deg_s);
+
+  double scale = motion::graphBegin(target);
+
+  double start_time = Brain.timer(msec);
+  double output = 0, raw_output = 0;
+  double current_heading = getInertialHeading();
+  double previous_heading = 0;
+  int index = 1;
+  telemetry::motionBegin("swingToPoint", target, 0, target, false, dir,
+                         max_output, time_limit_msec);
+  stallReset();
+  const char* exit_reason = nullptr;
+
+  while (Brain.timer(msec) - start_time <= time_limit_msec) {
+    double aim = swingAimHeading(x, y, dir, drive_left);
+    while (aim - target > 180) aim -= 360;
+    while (aim - target < -180) aim += 360;
+    target = aim;
+    pid.setTarget(target);
+
+    current_heading = getInertialHeading();
+
+    if (exit) {
+      if (pid.targetArrived()) { exit_reason = "arrived"; break; }
+    } else {
+      bool swept = (sweep_sign > 0) ? (current_heading >= target)
+                                    : (current_heading <= target);
+      if (swept) { exit_reason = "swept"; break; }
+    }
+
+    output = pid.update(current_heading);
+    raw_output = output;  // pre-clamp, for the motion log
+
+    motion::graphTick(index, previous_heading, current_heading, scale);
+    index++;
+    previous_heading = current_heading;
+
+    if (output > max_output) output = max_output;
+    else if (output < -max_output) output = -max_output;
+
+    double driven = output * motor_sign;
+    if (drive_left) {
+      left_chassis.spin(fwd, driven, volt);
+      right_chassis.stop(hold);
+      telemetry::motionTick(target - current_heading, raw_output, target, 0,
+                            driven, 0);
+    } else {
+      left_chassis.stop(hold);
+      right_chassis.spin(fwd, driven, volt);
+      telemetry::motionTick(target - current_heading, raw_output, target, 0,
+                            0, driven);
+    }
+
+    if (stallCheck(drive_left ? driven : 0, drive_left ? 0 : driven)) {
+      exit_reason = "stalled";
+      break;
+    }
+    wait(motion_tick_msec, msec);
+  }
+  if (!exit_reason) exit_reason = "timeout";
+
+  if (exit) {
+    stopChassis(vex::hold);
+  }
+  telemetry::motionEnd(exit_reason, exit);
+  // The last live target: the heading that faces the point from where the
+  // pivot actually ended up, which is what the heading hold should keep.
+  correct_angle = target;
+  is_turning = false;
 }
 
 // ============================================================================

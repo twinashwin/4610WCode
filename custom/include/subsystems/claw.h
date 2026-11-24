@@ -10,10 +10,16 @@
 /*  is a TIME: claw_close_msec of reverse from open. close() stops there;      */
 /*  intake() keeps going, and that is the rollers.                             */
 /*                                                                            */
-/*  A PIECE STOPS THE ROLLERS. While intaking, the claw lidar seeing a piece   */
-/*  closer than claw_piece_in stops the motor (hold); it starts again if the   */
-/*  piece goes. Not during the first claw_close_msec, while the claw is still  */
-/*  shutting -- a piece just let go of is usually still in the beam.           */
+/*  A PIECE STOPS IT CLOSING. While closing or intaking, the claw lidar seeing */
+/*  a piece closer than claw_stop_in (1 in) stops the motor; it starts again   */
+/*  if the piece goes.                                                        */
+/*                                                                            */
+/*  A STALL STOPS IT OPENING. While opening, the motor's torque staying above  */
+/*  claw_open_stop_torque_nm -- the claw all the way open and pushing -- stops */
+/*  it until the next command. Opening never looks at the lidar, so a press to */
+/*  open always opens, piece or no piece.                                      */
+/*                                                                            */
+/*  EVERY STOP HOLDS. Nothing in the claw coasts.                              */
 /*                                                                            */
 /*  A WORKER THREAD OWNS THE MOTOR. The commands only say what to do; the      */
 /*  worker applies it every tick, so autons get the same behavior as the      */
@@ -34,7 +40,10 @@ void start();
 
 // ===== Commands =====
 
-// Open: spin forward at 12 V until the next claw command.
+// Open: spin forward at 12 V until the next claw command -- or until the
+// torque stop: once the claw is all the way open and pushing, the torque
+// climbs past claw_open_stop_torque_nm and it stops and holds. Never blocked
+// by the lidar.
 void open();
 
 // Close, WITHOUT intaking: reverse at 12 V until the claw has had
@@ -43,8 +52,7 @@ void open();
 void close();
 
 // Close if it is not already shut, then run the rollers: reverse at 12 V,
-// stopping while a piece is inside claw_piece_in (once the claw has had
-// claw_close_msec to shut). run_ms < 0 (the default) runs until the next claw
+// stopping (hold) while a piece is inside claw_stop_in. run_ms < 0 (the default) runs until the next claw
 // command; run_ms >= 0 stops the rollers that many ms after this call and
 // holds the claw shut -- intake(1000). Repeating an untimed intake() while one
 // runs changes nothing.
@@ -66,40 +74,46 @@ void score();
 
 // What the motor is doing:
 //   Open      spinning forward
+//   Opened    an open stopped by the torque stop: all the way open, holding
 //   Closing   reverse, inside claw_close_msec -- the claw is still shutting
 //   Closed    shut and holding: a finished close(), or a timed intake() done
 //   Intaking  reverse past claw_close_msec -- the rollers are turning
-//   Holding   an intake() stopped on a piece
+//   Holding   a close or intake stopped on a piece (the lidar, claw_stop_in)
 //   Stopped   stop(), or nothing commanded yet
-enum class State { Stopped, Open, Closing, Closed, Intaking, Holding };
+enum class State { Stopped, Open, Opened, Closing, Closed, Intaking, Holding };
 State state();
 
 // The claw lidar's range in inches, or -1 when it sees nothing.
 double sensorIn();
 
-// A piece is inside claw_piece_in.
+// A piece is inside claw_stop_in -- what stops a close or intake.
 bool hasPiece();
 
 // ===== Auto-grab (autons) =====
 
-// Arm the NEXT driving move (driveTo, moveToPoint, boomerang, path::follow;
-// see stopNextMoveWhen() in motor-control.h). The first tick the claw lidar
-// sees a piece within within_in (-1 = claw_piece_in), close() if the claw is
-// open or stopped, and with end_move -- grabOnSight(true) -- end the move
-// where the robot is, so a back claw can drive AT the piece's coordinates
-// with dir = -1 and stop when the claw reaches it, not the robot's center.
+// open() the claw NOW, and arm the NEXT driving move (driveTo, moveToPoint,
+// boomerang, path::follow; see stopNextMoveWhen() in motor-control.h). The
+// claw stays open through the approach; the first tick the claw lidar sees a
+// piece within within_in (-1 = claw_piece_in), close() -- and with end_move,
+// grabOnSight(true), end the move where the robot is, so the robot stops at
+// the piece rather than driving its center onto the piece's coordinates.
 //
 // Call it on the line BEFORE the move: the move blocks, so a call after it is
-// too late. Arming does not touch the motor. If the move ends without seeing
-// anything, it drives to its target as usual and the grab is gone.
+// too late. Turns and swings before that move do not use it up, and the claw
+// is open through them too. If the move ends without seeing anything, it
+// drives to its target as usual, the claw STAYS OPEN, and the grab is gone.
+// Any other claw command before the sighting wins: the sighting then leaves
+// the claw alone.
 void grabOnSight(bool end_move = false, double within_in = -1);
 
 // ===== Driver control =====
 
-// THREAD. Each R2 PRESS (rising edge, not hold) alternates: from open to
-// intake(), from anything else to open(). Nothing happens between presses, so
-// the claw keeps spinning whichever way it was last sent. It goes by state(),
-// so the first press does the right thing whatever the auton left it doing.
+// THREAD. Each R2 PRESS (rising edge, not hold) alternates between the two
+// states: OPEN (open(): constantly opening, until the torque stop) and CLOSED
+// (intake(): constantly closing and intaking, until the lidar stop). It goes
+// by what was last COMMANDED, not by whether a stop has fired: a press after
+// the lidar stop always opens, and a press after the torque stop always
+// closes.
 void manualControl();
 
 }  // namespace claw

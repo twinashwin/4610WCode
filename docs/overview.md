@@ -272,7 +272,8 @@ custom/
       chassis-io.cpp         motor commands, encoders, output scaling, slew
       odometry.cpp           the four pose trackers, setPos, chassis velocity
       drive.cpp              driveTo
-      turn.cpp               turnToAngle, swing, turnToPoint, correctHeading
+      turn.cpp               turnToAngle, swing, turnToPoint, swingToPoint,
+                             correctHeading
       curve.cpp              curveCircle
       point.cpp              moveToPoint, boomerang
       stall.cpp              the stall watchdog
@@ -1729,7 +1730,7 @@ telemetry::motionBegin("driveTo",
 
 ## 9 · Turning: `turnToAngle`, `swing`, `turnToPoint`, `correctHeading`
 
-**File:** `custom/src/motion/turn.cpp` (370 lines)
+**File:** `custom/src/motion/turn.cpp` (596 lines)
 
 ### 9.1 `turnToAngle`
 
@@ -1860,7 +1861,46 @@ relative to the mathematical convention (§3.1).
 `turnToPoint` sets `correct_angle = getInertialHeading()` on exit — the *measured* heading, not a
 commanded one, because there was no single commanded angle.
 
-### 9.4 `correctHeading` — the heading-hold thread
+### 9.4 `swingToPoint` — swing until facing a point
+
+```cpp
+void swingToPoint(double x, double y, int dir, vex::turnType drive_side,
+                  double time_limit_msec, bool exit = true, double max_output = 12);
+```
+
+`swing`'s motion with `turnToPoint`'s target: `drive_side` moves, the other side holds, and the
+loop ends when the robot faces $(x, y)$ with its front (`dir = 1`) or back (`dir = -1`). There is
+no `drive_direction`. The robot takes the short way round, and the driven side spins whichever way
+that needs.
+
+**The aim is not the bearing from the robot's centre.** During a swing the centre travels on a
+circle of radius $r = \text{distance\_between\_wheels}/2$ around the held wheel, so the centreline
+is always $r$ from the pivot. Facing the point means the centreline is *tangent* to that circle
+from the point. With $\varphi$ the bearing from the pivot to the point and $D$ its distance:
+
+$$
+a = \arcsin\frac{r}{D}, \qquad
+\theta = \begin{cases}
+\varphi \pm a & \text{front} \\
+\varphi + 180^\circ \mp a & \text{back}
+\end{cases}
+$$
+
+The upper sign is for a held right side (left driven), the lower for a held left side. Inside the
+circle ($D \le r$) no heading faces the point, so the ratio clamps at 1.
+
+**The pivot is re-derived from the live pose every tick.** In ideal kinematics it never moves, so
+the target stays fixed. On omni wheels the held side slides along its axle. Re-deriving the pivot
+keeps the aim on the point anyway, as long as the tracking wheels see the slide. Because the
+target is live, it settles on `turnToPoint`'s longer durations (100 ms / 500 ms). It is unwrapped
+against the previous tick's target, not re-normalized against the heading. Otherwise a point that
+starts nearly 180° away could flip between ±180° on noise and reverse the driven side.
+
+Termination, the clamp and the motor mapping are `swing`'s (§9.2). The integral window is
+`swing_integral_range_deg`. On exit `correct_angle` is the last live target: the heading that
+faces the point from where the pivot actually ended up.
+
+### 9.5 `correctHeading` — the heading-hold thread
 
 ```cpp
 void correctHeading() {
@@ -1908,7 +1948,7 @@ Three lifecycle facts:
 Harmless only because `heading_correction_ki` is 0; it would have been an unbounded windup the
 moment it was not.
 
-### 9.5 The heading graph
+### 9.6 The heading graph
 
 Every turning movement draws a live trace on the brain screen — a green baseline at the target and
 a red line following the heading:
@@ -7472,6 +7512,7 @@ driveTo(3, 500, false);     // false = don't settle, chain into the next move
 | `driveTo(in, ms, exit, max, exit_radius)` | straight line, encoder-measured |
 | `turnToAngle(deg, ms, exit, max)` | turn in place |
 | `swing(deg, side, dir, ms, exit, max)` | pivot about one side |
+| `swingToPoint(x, y, dir, side, ms, exit, max)` | pivot about one side until facing a coordinate |
 | `curveCircle(deg, radius, dir, ms, exit, max)` | constant-radius arc |
 | `moveToPoint(x, y, dir, ms, ...)` | drive to a coordinate |
 | `boomerang(x, y, dir, angle, dlead, ms, ...)` | arrive at a coordinate **on a heading** |

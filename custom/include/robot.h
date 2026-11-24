@@ -23,7 +23,8 @@
 /*    chassis-io.cpp  motor commands, encoders, output scaling, slew           */
 /*    odometry.cpp    the four pose trackers, setPos, chassis velocity         */
 /*    drive.cpp       driveTo                                                  */
-/*    turn.cpp        turnToAngle, swing, turnToPoint, correctHeading          */
+/*    turn.cpp        turnToAngle, swing, turnToPoint, swingToPoint,           */
+/*                    correctHeading                                           */
 /*    curve.cpp       curveCircle                                              */
 /*    point.cpp       moveToPoint, boomerang                                   */
 /*    stall.cpp       the stall watchdog                                       */

@@ -1012,21 +1012,35 @@ double cascade_move_tolerance_in = 0.5;
 // ============================================================================
 //
 // The ratchet claw: one 5.5 W motor at 12 V. Forward opens it; reverse closes
-// it and, once it is shut, runs the rollers. Driver control holds it closing
-// (rollers in) except while R2 is held, which opens it. See subsystems/claw.h.
+// it and, once it is shut, runs the rollers. Each driver R2 press alternates
+// OPEN (constantly opening) and CLOSED (constantly closing and intaking). See
+// subsystems/claw.h.
 
-// A piece closer than this to the claw lidar, in inches, stops the rollers --
-// and ends a move claw::grabOnSight() armed. Measured from the sensor's face,
-// not the claw: hold a piece where the rollers should stop and read "Piece" in
-// the CLAW column of the DEBUG tab. The sensor is only good to about half an
-// inch this close, so leave that much margin.
+// claw::grabOnSight()'s default range, in inches: a piece this close to the
+// claw lidar closes the claw (and ends the move, with grabOnSight(true)).
+// Measured from the sensor's face, not the claw. The sensor is only good to
+// about half an inch this close, so leave that much margin.
 double claw_piece_in = 5;
 
-// A pincup this close to the claw lidar, in inches, stops the claw motor
-// whenever it would spin closed -- before it is fully shut, or with the rollers
-// running -- and holds. Not while opening. Inside claw_piece_in, which only
-// stops the rollers once the claw is shut.
+// THE CLOSED STATE'S STOP: a piece this close to the claw lidar, in inches,
+// stops the claw motor (hold) while it is closing or intaking -- shut or not.
+// Never while opening. Read "Piece" in the CLAW column of the DEBUG tab, green
+// once it is inside this.
 double claw_stop_in = 1;
+
+// THE OPEN STATE'S STOP. While opening, the claw motor's torque at or above
+// claw_open_stop_torque_nm, in N*m, for claw_torque_confirm_msec straight --
+// the claw all the way open and pushing against its stop -- stops it (hold)
+// until the next claw command. The first claw_torque_ignore_msec of an open
+// are not judged: the torque jumps while the motor spins up from a stop.
+//
+// PLACEHOLDER: read "Torq" in the CLAW column of the DEBUG tab while the claw
+// opens freely, and again once it is all the way open and still pushing; set
+// this about halfway between. Too low and it stops part-open; too high and it
+// never stops (it then just pushes at 12 V until the next press, as before).
+double claw_open_stop_torque_nm = 0.3;
+double claw_torque_ignore_msec = 200;
+double claw_torque_confirm_msec = 60;
 
 // How long reverse takes to shut the claw from fully open, in ms -- the only
 // thing that tells the code the claw is shut. claw::close() spins reverse this
@@ -1035,6 +1049,8 @@ double claw_stop_in = 1;
 // often still in the beam. Too SHORT and close() leaves the claw part open;
 // too long and close() runs the rollers for the difference. Time a close from
 // fully open and set it just past that. A STARTING GUESS until timed.
+// (It now matters only to close() and to which of CLOSE / INTAKE the DEBUG
+// tab shows -- the lidar stop no longer waits for it.)
 double claw_close_msec = 500;
 
 // ============================================================================

@@ -52,9 +52,16 @@ void runDriver() {
   claw::start();     // claw worker; applies open / close / the piece stop
 
   // ===== One thread per behavior =====
-  thread cascade_control = thread(cascade::manualControl);  // L1 / L2
-  thread claw_control = thread(claw::manualControl);        // R2
-  thread print_point = thread(macros::printPoint);          // X
+  //
+  // ALL `static`: started once per program run, on the first driver period.
+  // runDriver() runs again every time driver control is re-entered (a comp
+  // switch, re-enabling, auton then driver), and a thread outlives the period
+  // that started it -- without `static` every re-entry would add another copy
+  // polling the same button. Two R2 threads each saw one press, and the second
+  // turned the first's open() straight back into an intake().
+  static thread cascade_control = thread(cascade::manualControl);  // L1 / L2
+  static thread claw_control = thread(claw::manualControl);        // R2
+  static thread print_point = thread(macros::printPoint);          // X
 
   // B. `static` = exactly once per program run, like cascade::start(). It
   // outlives the driver period and stands itself down outside driver control

@@ -34,6 +34,12 @@ static volatile Mode mode = Mode::Stop;
 static volatile double close_t0 = 0;
 static volatile double intake_end = -1;
 
+// The open's torque stop. open_t0 is when the current open began (the first
+// claw_torque_ignore_msec of it are not judged); open_stalled latches once it
+// fires and is cleared only by the next new open.
+static volatile double open_t0 = 0;
+static volatile bool open_stalled = false;
+
 // What the worker last did, for state().
 static volatile State shown = State::Stopped;
 
@@ -48,10 +54,22 @@ double sensorIn() {
 
 bool hasPiece() {
   double d = sensorIn();
-  return d >= 0 && d < claw_piece_in;
+  return d >= 0 && d < claw_stop_in;
 }
 
 State state() { return shown; }
+
+static const char* stateName(State st) {
+  switch (st) {
+    case State::Open:     return "OPEN";
+    case State::Opened:   return "OPENED";
+    case State::Closing:  return "CLOSING";
+    case State::Closed:   return "SHUT";
+    case State::Intaking: return "INTAKE";
+    case State::Holding:  return "HOLD";
+    default:              return "STOPPED";
+  }
+}
 
 // ============================================================================
 // The worker
@@ -60,31 +78,47 @@ State state() { return shown; }
 /*
  * clawTask
  * THREAD. Applies `mode` every tick. "Shut" = claw_close_msec since close_t0.
- *   Open   -> forward, 12 V.
+ *   Open   -> forward, 12 V -- until the torque stop: past the first
+ *             claw_torque_ignore_msec, the torque at or above
+ *             claw_open_stop_torque_nm for claw_torque_confirm_msec straight
+ *             stops it (hold), latched until the next new open. The lidar is
+ *             never read here, so an open always opens.
  *   Close  -> reverse until shut, then stop(hold). A timed intake() past its
  *             end is treated as this: rollers off, claw held shut.
- *   Intake -> reverse -- except, once shut, stop(hold) while a piece is
- *             inside claw_piece_in. No latch: if the piece goes, the rollers
- *             start again.
+ *   Intake -> reverse, closing and then running the rollers.
  *   Stop   -> stop(hold).
- * A pincup inside claw_stop_in (1 in) stops the motor (hold) whenever it would
- * spin closed -- close, intake, or still shutting, shut or not. Opening is
- * never stopped by it, so a piece can always be let go of.
+ * Close and Intake both stop (hold) while a piece is inside claw_stop_in, from
+ * the first tick, shut or not. No latch: if the piece goes, they start again.
+ * Every stop holds; nothing here coasts.
  * Re-commanding a spin or a stop every tick is idempotent on the motor. The
  * worker never writes `mode`, so it cannot race a command.
  */
 static void clawTask() {
+  double over_since = -1;  // when the open's torque went over the line; -1 = not over
   while (true) {
     Mode m = mode;
     double now = Brain.timer(msec);
     bool shut = now - close_t0 >= claw_close_msec;
     bool timed_out = m == Mode::Intake && intake_end >= 0 && now >= intake_end;
-    double d = sensorIn();
-    bool touching = d >= 0 && d < claw_stop_in;
+    bool touching = hasPiece();
 
     if (m == Mode::Open) {
-      claw_motor.spin(fwd, CLAW_VOLTS, volt);
-      shown = State::Open;
+      // The torque has to stay over the line for claw_torque_confirm_msec, so
+      // one spike does not stop it part-open.
+      if (!open_stalled && now - open_t0 >= claw_torque_ignore_msec &&
+          claw_motor.torque(Nm) >= claw_open_stop_torque_nm) {
+        if (over_since < 0) over_since = now;
+        if (now - over_since >= claw_torque_confirm_msec) open_stalled = true;
+      } else {
+        over_since = -1;
+      }
+      if (open_stalled) {
+        claw_motor.stop(hold);
+        shown = State::Opened;
+      } else {
+        claw_motor.spin(fwd, CLAW_VOLTS, volt);
+        shown = State::Open;
+      }
     } else if (touching && (m == Mode::Close || m == Mode::Intake)) {
       claw_motor.stop(hold);
       shown = State::Holding;
@@ -97,13 +131,8 @@ static void clawTask() {
         shown = State::Closing;
       }
     } else if (m == Mode::Intake) {
-      if (shut && hasPiece()) {
-        claw_motor.stop(hold);
-        shown = State::Holding;
-      } else {
-        claw_motor.spin(vex::directionType::rev, CLAW_VOLTS, volt);
-        shown = shut ? State::Intaking : State::Closing;
-      }
+      claw_motor.spin(vex::directionType::rev, CLAW_VOLTS, volt);
+      shown = shut ? State::Intaking : State::Closing;
     } else {
       claw_motor.stop(hold);
       shown = State::Stopped;
@@ -139,6 +168,9 @@ static void beginShut() {
 
 static void setOpen() {
   start();
+  if (mode == Mode::Open) return;  // already opening: keep its torque stop
+  open_t0 = Brain.timer(msec);     // BEFORE the mode, as beginShut()
+  open_stalled = false;
   mode = Mode::Open;
 }
 
@@ -208,7 +240,8 @@ static volatile bool grabbed = false;
 /*
  * grabIfSeen
  * The stop condition: close() the first tick a piece is in range -- if the
- * claw is open or stopped; shut or intaking, it is left alone -- and return
+ * claw is still open from the grabOnSight(); if something since commanded it
+ * otherwise, that command wins and the claw is left alone -- and return
  * grab_ends_move. One reading is enough: every tick spent confirming it is
  * more ground covered past the piece. Fires once: when the move keeps going,
  * the rest of it is false.
@@ -218,7 +251,7 @@ static bool grabIfSeen() {
   double d = sensorIn();
   if (d < 0 || d > grab_within_in) return false;
   grabbed = true;
-  if (!shutOrShutting()) close();
+  if (mode == Mode::Open) close();
   telemetry::clawGrab(d, grab_within_in, grab_ends_move);
   return grab_ends_move;
 }
@@ -227,6 +260,7 @@ void grabOnSight(bool end_move, double within_in) {
   grab_within_in = within_in < 0 ? claw_piece_in : within_in;
   grab_ends_move = end_move;
   grabbed = false;
+  open();  // open through the approach; the sighting closes it
   if (!claw_sensor.installed()) {
     printf("# claw::grabOnSight: claw_sensor not plugged in -- the next move drives to its target\n");
   }
@@ -237,23 +271,42 @@ void grabOnSight(bool end_move, double within_in) {
 // Driver control
 // ============================================================================
 
+// Enabled driver control -- or no competition switch at all, which reads the
+// same. The same check macros.cpp uses.
+static bool driverEnabled() {
+  uint32_t comp = vexCompetitionStatus();
+  return !(comp & V5_COMP_BIT_EBL) && !(comp & V5_COMP_BIT_MODE);
+}
+
 /*
  * manualControl
  * THREAD. Each R2 PRESS (rising edge) alternates: from open to intake(), from
  * anything else to open(). It goes by what the claw is doing rather than a
  * toggle kept here, so the first press does the right thing whatever the auton
  * left it in -- and, with nothing commanded yet, the first press opens.
+ *
+ * EXACTLY ONE OF THESE MAY RUN. driver.cpp starts it once per program run
+ * (`static thread`): two would each see the same press, the second reading
+ * the first one's open() a tick later and turning it straight back into an
+ * intake() -- the claw would flick open and stay shut. Because it outlives the
+ * driver period, it ignores R2 outside enabled driver control.
  */
 void manualControl() {
   bool r2_was_down = false;
   while (true) {
     bool r2 = controller_1.ButtonR2.pressing();
-    if (r2 && !r2_was_down) {
-      if (state() == State::Open) {
+    if (r2 && !r2_was_down && driverEnabled()) {
+      State was = state();
+      bool opening = mode == Mode::Open;  // commanded, stopped or not
+      if (opening) {
         intake();
       } else {
         open();
       }
+      // One line per press, for checking the toggle on the robot.
+      printf("claw: R2 press, was %s -> %s, lidar %.1f in, torque %.2f Nm\n",
+             stateName(was), opening ? "intake" : "open", sensorIn(),
+             claw_motor.torque(Nm));
     }
     r2_was_down = r2;
     wait(button_poll_msec, msec);
