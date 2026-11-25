@@ -191,59 +191,103 @@ const char* name(Routine id) {
  * skills
  */
 void skills() {
+
+
+  // ---- Start ----------------------------------------------------------------
+  // Set the starting pose: on the left wall, 9 in below the wall's midpoint,
+  // heading 90.
   setPos(-68, -9, 90);
 
 
+  // ---- Goal A, delivery 1: preload ------------------------------------------
+  // Lift to 10, drive 25 in to goal A, lower the preload onto the goal.
   cascade::moveTo(10, 1000);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 1000);
-  wait(750, msec); 
-  claw::score();
-  wait(250, msec);
-  driveTo(-12, 1000);
+  wait(750, msec);                 // lift comes down before the release
+  claw::score();                   // release
+  wait(250, msec);                 // pause after the release
+  driveTo(-12, 1000);              // back away 12 in
+
+
+  // ---- Goal A, delivery 2: clear cup at (-24, -24) --------------------------
+  // Go around the +y side of goal A. Both moves pass false, so the robot
+  // keeps moving through the pass-through point and the swing.
   turnToAngle(90, 1000);
   moveToPoint(-35, -10.5, 1, 1000, false);
   swingToPoint(-24, -24, 1, left, 1000, false);
+
+  // Pick up: auto-grab on, then drive onto the cup.
   claw::grabOnSight(true);
   moveToPoint(-24, -24, 1, 1000);
+
+  // Deliver: face goal A, lift to 10, drive 24 in, lower, release.
   turnToPoint(-48, -24, 1, 1000);
   cascade::moveTo(10, 1000);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
-  driveTo(-12, 1000, false);
+  driveTo(-12, 1000, false);       // back away 12 in, no stop
+
+
+  // ---- Goal A, delivery 3: clear cup at (-48, -48) --------------------------
+  // Pick up: face the cup, auto-grab on, drive about 27 in onto it.
   turnToPoint(-48, -48, 1, 1000);
   claw::grabOnSight(true);
   moveToPoint(-48, -48, 1, 1000);
+
+  // Deliver: face goal A (heading 0), lift to 15, drive 24 in, lower, release.
   turnToPoint(-48, -24, 1, 1000);
   cascade::moveTo(15, 1500);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
-  driveTo(-24, 1000);
+  driveTo(-24, 1000);              // back away 24 in
+
+
+  // ---- Goal A, delivery 4: first loader load --------------------------------
+  // Face the left wall, intake on, then curve into the loader. boomerang
+  // ends at heading 270, so the robot arrives lined up with the loader.
+  // .4 is the lead: a higher lead gives a curvier approach.
   turnToAngle(270, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
-  wait(500, msec);
+  wait(500, msec);                 // hold at the loader for the pickup
+
+  // Back out 10 in and stop the intake.
   driveTo(-10, 1000);
   claw::stop();
+
+  // Deliver: face goal A, lift to 20, drive about 36 in, lower, release.
   turnToPoint(-48, -24, 1, 1000);
   cascade::moveTo(20, 1500);
   moveToPoint(-48, -24, 1, 1000);
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
-  driveTo(-12, 1000);
+  driveTo(-12, 1000);              // back away 12 in
+
+
+  // ---- Goal A, delivery 5: cup from the row on the left wall ----------------
+  // Face the cup row and turn the intake on.
   turnToPoint(-64, -24, 1, 1000);
   claw::intake();
 
+  // Drive in without stopping, then swing to heading 270 so the robot is
+  // square to the wall.
   moveToPoint(-64, -24, 1, 1000, false);
   swing(270, right, 1, 1000, true);
-  wait(500, msec);
+  wait(500, msec);                 // hold at the wall for the pickup
+
+  // Leave in reverse (dir -1): swing the back of the robot toward the
+  // staging point, then reverse to it. The staging point is 14 in below
+  // goal A, so the last drive to the goal is straight toward +y.
   swingToPoint(-48, -38, -1, right, 1000);
   moveToPoint(-48, -38, -1, 1000);
+
+  // Deliver: face goal A (heading 0), lift to 20, drive 14 in, lower, release.
   turnToPoint(-48, -24, 1, 1000);
   cascade::moveTo(20, 1500);
   moveToPoint(-48, -24, 1, 1000);
@@ -251,12 +295,21 @@ void skills() {
   wait(500, msec);
   claw::score();
 
+
+  // ---- Goal B: fetch the first load -----------------------------------------
+  // Back away 30 in, face the left wall, intake on, curve into the loader.
   driveTo(-30, 1000);
   turnToAngle(270, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
-  wait(500, msec);
+  wait(500, msec);                 // hold at the loader for the pickup
 
+
+  // ---- Goal B, delivery 1 (lift 5) ------------------------------------------
+  // Every goal B block below is this same trip. Only the lift height changes.
+  //
+  // Deliver: back out 10 in without stopping, lift to carry height, swing to
+  // face goal B, drive in, lower, release.
   driveTo(-10, 1000, false);
   cascade::moveTo(5, 1000);
   swingToPoint(-24, -48, 1, left, 1000);
@@ -264,12 +317,17 @@ void skills() {
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load: back away 12 in, swing to face the loader, intake
+  // on, curve in to heading 270, hold for the pickup.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
-  
+
+
+  // ---- Goal B, delivery 2 (lift 10) -----------------------------------------
   driveTo(-10, 1000, false);
   cascade::moveTo(10, 1000);
   swingToPoint(-24, -48, 1, left, 1000);
@@ -277,12 +335,16 @@ void skills() {
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
 
+
+  // ---- Goal B, delivery 3 (lift 15) -----------------------------------------
   driveTo(-10, 1000, false);
   cascade::moveTo(15, 1000);
   swingToPoint(-24, -48, 1, left, 1000);
@@ -290,12 +352,16 @@ void skills() {
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
 
+
+  // ---- Goal B, delivery 4 (lift 20) -----------------------------------------
   driveTo(-10, 1000, false);
   cascade::moveTo(20, 1500);
   swingToPoint(-24, -48, 1, left, 1000);
@@ -303,25 +369,33 @@ void skills() {
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
 
+
+  // ---- Goal B, delivery 5 ---------------------------------------------------
   driveTo(-10, 1000, false);
-  cascade::moveTo(1500);
+  cascade::moveTo(25, 1500);
   swingToPoint(-24, -48, 1, left, 1000);
   moveToPoint(-24, -48, 1, 1000);
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
 
+
+  // ---- Goal B, delivery 6 (lift 30) -----------------------------------------
   driveTo(-10, 1000, false);
   cascade::moveTo(30, 2000);
   swingToPoint(-24, -48, 1, left, 1000);
@@ -329,13 +403,15 @@ void skills() {
   cascade::moveTo(0, 500);
   wait(500, msec);
   claw::score();
+
+  // Fetch the next load.
   driveTo(-12, 1000);
   swingToPoint(-66, -59, 1, right, 1000);
   claw::intake();
   boomerang(-66, -59, 1, 270, .4, 1000);
   wait(500, msec);
 
-  
+
 
 
 
