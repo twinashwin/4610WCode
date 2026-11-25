@@ -196,7 +196,9 @@ void skills() {
   // ---- Start ----------------------------------------------------------------
   // Set the starting pose: on the left wall, 9 in below the wall's midpoint,
   // heading 90.
-  setPos(-68, -9, 90);
+  setPos(-68, -6, 90);
+  resetPositionBack();
+
 
 
   // ---- Goal A, delivery 1: preload ------------------------------------------
