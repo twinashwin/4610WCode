@@ -84,7 +84,11 @@ double point_distance_kd = 2;
 
 // PID for turning in place. Error is in degrees, output is in volts.
 //double turn_kp = 0.4, turn_ki = 0.02, turn_kd = 2.13;
-double turn_kp = 0.8, turn_ki = 0.01, turn_kd = 2.8755;
+// 2026-11-26: turn_kd 2.8755 -> 4.5 (hand-picked from the autotune trials:
+// kd 2.88 overshot 24-27 deg, 3.88 -> 9 deg, 5.75 -> 1.4 deg but small turns
+// stalled ~2 deg short). The autotune itself recommended nothing: its noise
+// floor was ~60 on a score of ~114, mostly from the 45 deg turn.
+double turn_kp = 0.8, turn_ki = 0.01, turn_kd = 4.5;
 // PID that keeps the heading steady during a straight move, and holds heading
 // while stationary when heading_correction is true.
 double heading_correction_kp = 0.6, heading_correction_ki = 0,
@@ -451,7 +455,7 @@ double stall_timeout_msec = 350;
 // exit = true) spends an extra 150 ms settling so the final error is measured
 // after the robot has actually stopped rolling rather than mid-coast. That is
 // 150 ms of auton time per move, and the printing itself costs loop time.
-bool motion_log = true;
+bool motion_log = false;  // 2026-11-26: off -- the log adds a 150 ms pause after every stopping move/turn. true to log again.
 
 // ============================================================================
 // Motion loop and slew
@@ -954,11 +958,14 @@ bool sysid_sd_capture = true;
 // A reading too SMALL fails safe: that motor says the lift is higher than it
 // is, so moves stop short. Too large over-drives, bounded only by the move's
 // time limit and, going up, cascade_top_deg.
-double cascade_ref_in = 44;
-double cascade_left_ref_deg = 1655;   // left_cascade,  PORT18
-double cascade_mid_ref_deg = 1723;    // mid_cascade,   PORT21
-double cascade_right_ref_deg = 1662;  // right_cascade, PORT5
-double cascade_half_ref_deg = 575;    // half_cascade,  PORT2 (5.5 W)
+// Re-measured 2026-11-26 after the switch to the CHAIN cascade: at 50 in all
+// four motors read 2500 deg. (Was 44 in / 1655, 1723, 1662, 575 on the old
+// string winch and old ports.)
+double cascade_ref_in = 50;
+double cascade_left_ref_deg = 2500;   // left_cascade,  PORT18
+double cascade_mid_ref_deg = 2500;    // mid_cascade,   PORT13
+double cascade_right_ref_deg = 2500;  // right_cascade, PORT20
+double cascade_half_ref_deg = 2500;   // half_cascade,  PORT12 (5.5 W)
 
 // LIFT DEGREES -- the unit of cascade_bottom_deg, cascade_top_deg, the
 // toggle_*_deg values below and "Deg" on the DEBUG tab -- are degrees of a
@@ -994,7 +1001,7 @@ double cascade_bottom_deg = -INFINITY;
 // winch-sensor degrees). At 12 V the lift carries a tick or two of travel past
 // this before hold catches it, so keep it at least that far under the hard
 // stop.
-double cascade_top_deg = 1940;
+double cascade_top_deg = 2500;  // 2026-11-26: = 50 in on the chain cascade (was 1940)
 
 // Arrival band of a height move, in inches. Inside it the move is done.
 //
@@ -1026,7 +1033,11 @@ double claw_piece_in = 5;
 // stops the claw motor (hold) while it is closing or intaking -- shut or not.
 // Never while opening. Read "Piece" in the CLAW column of the DEBUG tab, green
 // once it is inside this.
-double claw_stop_in = 1;
+// 2026-11-26: set to 0 (off). The lidar sees the claw's own flexwheels at
+// ~0.8 in once it is shut, so at 1 it stopped every intake instantly and the
+// rollers never spun. The ratchet claw needs the motor to keep running to
+// spin the rollers. Was 1.
+double claw_stop_in = 0;
 
 // THE OPEN STATE'S STOP. While opening, the claw motor's torque at or above
 // claw_open_stop_torque_nm, in N*m, for claw_torque_confirm_msec straight --

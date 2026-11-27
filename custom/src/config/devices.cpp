@@ -93,7 +93,7 @@ motor half_cascade = motor(PORT12, ratio18_1, false);
 //
 // The suffix is on purpose: the bare name `claw` is the subsystem namespace in
 // subsystems/claw.h, and a global of the same name will not compile.
-motor claw_motor = motor(PORT8, ratio18_1, false);
+motor claw_motor = motor(PORT8, ratio18_1, true);
 
 // The claw lidar, looking into the claw's mouth: a piece inside claw_piece_in
 // stops the rollers (subsystems/claw.h).
@@ -105,7 +105,7 @@ distance claw_sensor = distance(PORT4);
 
 // The toggle macro's two optical sensors.
 optical toggle_sensor1 = optical(PORT11);
-optical toggle_sensor2 = optical(PORT19);
+optical toggle_sensor2 = optical(PORT5);   // moved from 19 on 2026-11-26
 
 // ============================================================================
 // Odometry sensors
@@ -120,7 +120,7 @@ inertial inertial_sensor = inertial(PORT1);
 // Flipping a flag flips the sign of that pod's *_tracker_dist_from_center in
 // config/tuning.cpp too -- both were flipped together that day.
 rotation horizontal_tracker = rotation(PORT16, true);
-rotation vertical_tracker = rotation(PORT17, false);
+rotation vertical_tracker = rotation(PORT19, true);   // moved from 17 (bad port) on 2026-11-26; reversed: log showed it counting backwards
 
 // The four wall distance sensors feed the library's resetPosition*() and MCL.
 // Mounting offsets are in config/tuning.cpp.

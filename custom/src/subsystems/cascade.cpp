@@ -245,6 +245,40 @@ void cancelMove() {
   moving = false;
 }
 
+// Added 2026-11-26 for the CHAIN cascade, which has a hard stop at the
+// bottom (the old string winch had none, which is why this never existed).
+// Drives down at low volts until the motors stall on the hard stop, then
+// zeroes the encoders there. Blocking; see cascade.h.
+void zeroAtBottom(double volts, double timeLimitMsec) {
+  start();
+  cancelMove();                 // take the motors from any move
+  double t0 = Brain.timer(msec);
+  double still_since = -1;
+  const char* why = "timeout";
+  while (Brain.timer(msec) - t0 <= timeLimitMsec) {
+    liftSpin(-fabs(volts));     // straight to the motors: past the floor
+                                // refusal, which is what we are resetting
+    double v = fabs(left_cascade.velocity(rpm)) + fabs(mid_cascade.velocity(rpm)) +
+               fabs(right_cascade.velocity(rpm)) + fabs(half_cascade.velocity(rpm));
+    // Give it 150 ms to get moving before a stopped lift counts as stalled.
+    if (Brain.timer(msec) - t0 >= 150 && v / 4 < 5) {
+      if (still_since < 0) still_since = Brain.timer(msec);
+      if (Brain.timer(msec) - still_since >= 80) { why = "stalled"; break; }
+    } else {
+      still_since = -1;
+    }
+    wait(motion_tick_msec, msec);
+  }
+  double before_in = height();
+  liftStop(hold);
+  left_cascade.resetPosition();
+  mid_cascade.resetPosition();
+  right_cascade.resetPosition();
+  half_cascade.resetPosition();
+  printf("cascade: zeroAtBottom @ %g V | read %.2f in at the stop, now 0 | %.0f ms | %s\n",
+         volts, before_in, Brain.timer(msec) - t0, why);
+}
+
 bool isMoving() { return moving; }
 bool wasCancelled() { return cancelled; }
 double targetHeight() { return target_in; }

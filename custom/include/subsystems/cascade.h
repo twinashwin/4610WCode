@@ -122,6 +122,13 @@ void moveFor(double msec, double volts = 12, bool blocking = false);
 void moveToDeg(double deg, double toleranceDeg, double timeLimitMsec,
                double volts, bool belowFloor, bool blocking = false);
 
+// Drive the lift DOWN onto its bottom hard stop at `volts` until the motors
+// stall (or timeLimitMsec), then zero the encoders there. BLOCKING. Only safe
+// because the cascade is now a CHAIN with a hard stop (2026-11-26); on the old
+// string winch this would have unwound the string. skills() runs it in a
+// thread at the start of the auton.
+void zeroAtBottom(double volts = 4, double timeLimitMsec = 800);
+
 // Abandon the current move WITHOUT touching the motors. The caller owns them
 // now and must command them itself.
 void cancelMove();
