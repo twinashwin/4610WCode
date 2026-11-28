@@ -348,7 +348,9 @@ void motionEnd(const char* reason, bool exit) {
   // parked, and the difference is most of what a miss looks like on the field.
   // Only for moves that stop: a chained move is meant to still be moving here,
   // and waiting would inject a pause into the sequence.
-  if (exit) wait(150, msec);
+  // 2026-11-26: the 150 ms settle wait was removed -- it paused the robot
+  // after every stopping move. The pose below is read the instant the move ends.
+  // if (exit) wait(150, msec);
 
   double h = getInertialHeading();
   printf("# %s #%d END reason=%s t=%.0fms pose=(%.2f,%.2f,%.1f)", motion_kind,
@@ -537,7 +539,8 @@ void turnPointEnd(const char* reason) {
 
   // Watch the robot stop. The caller still holds is_turning, so the heading
   // hold is not driving and anything the heading does now is pure coast.
-  wait(150, msec);
+  // 2026-11-26: 150 ms wait removed (it paused the robot after every turn).
+  // wait(150, msec);
 
   double h = getInertialHeading();
   double tgt = normalizeTarget(

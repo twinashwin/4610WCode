@@ -25,6 +25,8 @@ namespace cascade {
 // The most any command drives at: the driver's bumpers always, and a move's
 // `volts` is capped to it.
 static const double LIFT_VOLTS = 12;
+// Driver L1 (manual down) speed. Slower than up so the lift doesn't slam down.
+static const double MANUAL_DOWN_VOLTS = 8;
 
 // How long a blocking call keeps waiting past the move's own time limit before
 // giving up. The worker enforces the real limit; this is the safety net so a
@@ -279,6 +281,61 @@ void zeroAtBottom(double volts, double timeLimitMsec) {
          volts, before_in, Brain.timer(msec) - t0, why);
 }
 
+// Added 2026-11-27. Reset the lift's zero right where it is -- no motion.
+// Only correct when the lift really is at the bottom.
+void zeroHere() {
+  start();
+  cancelMove();
+  liftStop(hold);
+  left_cascade.resetPosition();
+  mid_cascade.resetPosition();
+  right_cascade.resetPosition();
+  half_cascade.resetPosition();
+  printf("cascade: zeroHere | lift assumed at the bottom, now 0\n");
+}
+
+// Added 2026-11-26. Two-stage drop for scoring on a stack (see cascade.h):
+// speed1 down to height, then speed2 the rest of the way, ending the moment
+// the lift stops moving (landed on a pin or the floor) or on the time limit.
+void dropUntilStopped(double height_in, double speed1, double speed2,
+                      double timeLimitMsec) {
+  start();
+  cancelMove();                       // take the motors from any move
+  const double grace_ms = 150;        // let it start moving before checking
+  const double still_rpm = 5;         // average |rpm| below this = not moving
+  const double still_ms = 60;         // ...for this long = stopped
+  double t0 = Brain.timer(msec);
+  double phase_t0 = t0;
+  double still_since = -1;
+  bool slow = height() <= height_in;
+  double start_in = height();
+  double slow_at_in = slow ? start_in : 0;
+  const char* why = "timeout";
+  while (Brain.timer(msec) - t0 <= timeLimitMsec) {
+    if (!slow && height() <= height_in) {
+      slow = true;                    // stage 2: past the threshold
+      slow_at_in = height();
+      phase_t0 = Brain.timer(msec);   // fresh grace so the slowdown itself
+      still_since = -1;               // isn't mistaken for a stop
+    }
+    liftSpin(slow ? -fabs(speed2) : -fabs(speed1));
+    double v = (fabs(left_cascade.velocity(rpm)) + fabs(mid_cascade.velocity(rpm)) +
+                fabs(right_cascade.velocity(rpm)) + fabs(half_cascade.velocity(rpm))) / 4;
+    double now = Brain.timer(msec);
+    if (now - phase_t0 >= grace_ms && v < still_rpm) {
+      if (still_since < 0) still_since = now;
+      if (now - still_since >= still_ms) { why = "stopped"; break; }
+    } else {
+      still_since = -1;
+    }
+    wait(motion_tick_msec, msec);
+  }
+  liftStop(hold);
+  printf("cascade: dropUntilStopped | %.2f -> %.2f in, %g V then %g V below %.2f in (slowed at %.2f) | %.0f ms | %s\n",
+         start_in, height(), fabs(speed1), fabs(speed2), height_in, slow_at_in,
+         Brain.timer(msec) - t0, why);
+}
+
 bool isMoving() { return moving; }
 bool wasCancelled() { return cancelled; }
 double targetHeight() { return target_in; }
@@ -395,7 +452,7 @@ void start() {
 
 /*
  * manualControl
- * THREAD. L2 = up at 12 V until the top, L1 = down at 12 V until the bottom;
+ * THREAD. L2 = up at 12 V until the top, L1 = down at 8 V until the bottom;
  * at either end driveLift() swallows it and holds. Neither = stop(hold),
  * UNLESS a move owns the motors -- without that guard this 10 ms stop would
  * strobe against the worker's output and the lift would stutter.
@@ -416,7 +473,7 @@ void manualControl() {
       driveLift(LIFT_VOLTS);
     } else if (controller_1.ButtonL1.pressing()) {
       if (moving) cancelMove();
-      driveLift(-LIFT_VOLTS);
+      driveLift(-MANUAL_DOWN_VOLTS);
     } else if (!moving) {
       liftStop(hold);
     }

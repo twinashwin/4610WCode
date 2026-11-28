@@ -34,6 +34,13 @@ static volatile Mode mode = Mode::Stop;
 static volatile double close_t0 = 0;
 static volatile double intake_end = -1;
 
+// intake(run_ms, true): close once the lidar sees a cup inside.
+// cup_closed is set ONLY by the worker (the cup was seen) and cleared by every
+// new intake, so the worker never has to write `mode` itself.
+static volatile bool close_on_cup = false;
+static volatile bool cup_closed = false;
+static volatile double cup_seen_at = -1;  // when the cup was confirmed; -1 = not yet
+
 // The open's torque stop. open_t0 is when the current open began (the first
 // claw_torque_ignore_msec of it are not judged); open_stalled latches once it
 // fires and is cleared only by the next new open.
@@ -95,12 +102,39 @@ static const char* stateName(State st) {
  */
 static void clawTask() {
   double over_since = -1;  // when the open's torque went over the line; -1 = not over
+  double cup_since = -1;   // when the lidar first saw a cup inside; -1 = not seeing one
   while (true) {
     Mode m = mode;
     double now = Brain.timer(msec);
     bool shut = now - close_t0 >= claw_close_msec;
     bool timed_out = m == Mode::Intake && intake_end >= 0 && now >= intake_end;
     bool touching = hasPiece();
+
+    // intake(.., true): once shut, a cup inside the lidar window for
+    // claw_cup_confirm_msec latches cup_closed, which turns this intake into
+    // a close (rollers off, claw held shut).
+    if (m == Mode::Intake && close_on_cup && !cup_closed && cup_seen_at >= 0) {
+      // Cup already seen: keep intaking until the delay is up, then close.
+      if (now - cup_seen_at >= claw_cup_close_delay_msec) {
+        cup_closed = true;
+        printf("claw: %.0f ms after the cup -> intake switches to close\n",
+               claw_cup_close_delay_msec);
+      }
+    } else if (m == Mode::Intake && close_on_cup && !cup_closed && shut) {
+      double d = sensorIn();
+      if (d >= claw_cup_min_in && d <= claw_cup_max_in) {
+        if (cup_since < 0) cup_since = now;
+        if (now - cup_since >= claw_cup_confirm_msec) {
+          cup_seen_at = now;
+          printf("claw: cup inside (lidar %.2f in), closing in %.0f ms\n", d,
+                 claw_cup_close_delay_msec);
+        }
+      } else {
+        cup_since = -1;
+      }
+    } else {
+      cup_since = -1;
+    }
 
     if (m == Mode::Open) {
       // The torque has to stay over the line for claw_torque_confirm_msec, so
@@ -119,6 +153,11 @@ static void clawTask() {
         claw_motor.spin(fwd, CLAW_VOLTS, volt);
         shown = State::Open;
       }
+    } else if (m == Mode::Intake && cup_closed) {
+      // intake(.., true) after the pin is inside: rollers off, motor COAST
+      // (the ratchet keeps the claw shut). The one place the claw coasts.
+      claw_motor.stop(coast);
+      shown = State::Closed;
     } else if (touching && (m == Mode::Close || m == Mode::Intake)) {
       claw_motor.stop(hold);
       shown = State::Holding;
@@ -181,9 +220,13 @@ static void setClose() {
   mode = Mode::Close;
 }
 
-static void setIntake(double run_ms) {
+static void setIntake(double run_ms, bool close_cup) {
   start();
-  if (mode == Mode::Intake && run_ms < 0 && intake_end < 0) return;  // repeat
+  if (mode == Mode::Intake && run_ms < 0 && intake_end < 0 &&
+      close_on_cup == close_cup) return;  // repeat
+  cup_closed = false;
+  cup_seen_at = -1;
+  close_on_cup = close_cup;
   beginShut();
   intake_end = run_ms < 0 ? -1 : Brain.timer(msec) + run_ms;
   mode = Mode::Intake;
@@ -199,9 +242,9 @@ void close() {
   setClose();
 }
 
-void intake(double run_ms) {
+void intake(double run_ms, bool close_cup) {
   score_pending = false;
-  setIntake(run_ms);
+  setIntake(run_ms, close_cup);
 }
 
 void stop() {
@@ -218,10 +261,23 @@ static void closeAfterScore() {
   setClose();
 }
 
-void score() {
+void score(double min_ms, double max_ms) {
   setOpen();
   score_pending = true;
   afterNextMove(closeAfterScore);
+
+  // Wait for the claw to open: at least min_ms, then until it reports fully
+  // open, max_ms at most.
+  double t0 = Brain.timer(msec);
+  while (Brain.timer(msec) - t0 < max_ms &&
+         (Brain.timer(msec) - t0 < min_ms || state() != State::Opened)) {
+    wait(10, msec);
+  }
+  if (max_ms > 0) {
+    printf("claw: score | %s after %.0f ms, torque %.2f Nm\n",
+           state() == State::Opened ? "OPENED" : "NOT open (timed out)",
+           Brain.timer(msec) - t0, claw_motor.torque(Nm));
+  }
 }
 
 // ============================================================================
@@ -299,7 +355,7 @@ void manualControl() {
       State was = state();
       bool opening = mode == Mode::Open;  // commanded, stopped or not
       if (opening) {
-        intake();
+        intake(-1, true);  // intake, then closed (coast) once a pin is inside
       } else {
         open();
       }

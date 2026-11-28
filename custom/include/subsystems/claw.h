@@ -56,19 +56,33 @@ void close();
 // command; run_ms >= 0 stops the rollers that many ms after this call and
 // holds the claw shut -- intake(1000). Repeating an untimed intake() while one
 // runs changes nothing.
-void intake(double run_ms = -1);
+//
+// close_on_cup = true: once the claw is shut and the rollers are running, the
+// moment the claw lidar sees a cup inside (claw_cup_min_in..claw_cup_max_in,
+// for claw_cup_confirm_msec), wait claw_cup_close_delay_msec (0.5 s) more,
+// then switch to closed: rollers stop, motor set to COAST (the ratchet keeps
+// the claw shut), claw
+// held shut, state() reports Closed. Stays closed until the next claw command.
+// false (the default) = the old behavior, rollers keep running.
+void intake(double run_ms = -1, bool close_on_cup = false);
 
 // Stop, and hold.
 void stop();
 
 // Score: open() now, and close() when the NEXT driving move -- the driveTo /
 // moveToPoint (or boomerang / path::follow) that backs off the goal -- ends.
-// Turns in between do not count. Non-blocking: call it, then the move off:
+// Turns in between do not count. Call it, then the move off:
 //   claw::score();
 //   driveTo(-10, 1000);   // claw open the whole way, closes when this ends
 // Any other claw command before that move ends cancels the close (the newest
 // call wins), and so does driver control taking over.
-void score();
+//
+// WAITS for the claw to open before returning, so the move off the goal
+// doesn't drag the cup: at least min_ms, then until the claw reports fully
+// open, max_ms at most. The minimum matters -- if the claw snags on the cup
+// its torque stop can report "open" while it is still shut.
+// score(0, 0) = don't wait at all.
+void score(double min_ms = 350, double max_ms = 700);
 
 // ===== Reading it =====
 

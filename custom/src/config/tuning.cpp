@@ -455,7 +455,7 @@ double stall_timeout_msec = 350;
 // exit = true) spends an extra 150 ms settling so the final error is measured
 // after the robot has actually stopped rolling rather than mid-coast. That is
 // 150 ms of auton time per move, and the printing itself costs loop time.
-bool motion_log = false;  // 2026-11-26: off -- the log adds a 150 ms pause after every stopping move/turn. true to log again.
+bool motion_log = true;  // 2026-11-26: on again; its 150 ms pauses were removed from telemetry.cpp
 
 // ============================================================================
 // Motion loop and slew
@@ -1038,6 +1038,21 @@ double claw_piece_in = 5;
 // rollers never spun. The ratchet claw needs the motor to keep running to
 // spin the rollers. Was 1.
 double claw_stop_in = 0;
+
+// INTAKE -> CLOSE ON A CUP (claw::intake(run_ms, true)). Once the claw is
+// shut and the rollers are running, the claw lidar reading between
+// claw_cup_min_in and claw_cup_max_in for claw_cup_confirm_msec straight
+// means a cup is inside; claw_cup_close_delay_msec later the intake switches
+// to a close (rollers stop, claw held shut) until the next claw command.
+// A pin inside reads 35 mm or less. NOTE: an older note says the lidar saw
+// the claw's own flexwheels at ~0.8 in (20 mm) once shut -- if an empty claw
+// triggers this, raise claw_cup_min_in above what the flexwheels read.
+double claw_cup_min_in = 0;              // 0 = any reading counts (-1, nothing seen, never does)
+double claw_cup_max_in = 35.0 / 25.4;    // 35 mm: a pin inside reads at or under this (measured 2026-11-27)
+double claw_cup_confirm_msec = 30;
+// After the cup is seen, keep intaking this long before switching to close,
+// so the rollers pull the cup all the way in.
+double claw_cup_close_delay_msec = 500;
 
 // THE OPEN STATE'S STOP. While opening, the claw motor's torque at or above
 // claw_open_stop_torque_nm, in N*m, for claw_torque_confirm_msec straight --

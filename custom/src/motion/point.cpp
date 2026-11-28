@@ -410,6 +410,10 @@ void boomerang(double x, double y, int dir, double a, double dlead, double time_
   // correct_angle at a heading the robot is 110 degrees away from hands the
   // next driveTo a spin instead of a drive -- which is how a single failed
   // boomerang takes the rest of the routine with it.
-  correct_angle = reached_target ? a : getInertialHeading();
+  // normalizeTarget: `a` is a compass heading (0-360) but the inertial is a
+  // running total (can read 357 or 717). Unwrapped, a = 0 with the robot at
+  // 357 made the heading hold spin ~357 deg the long way -- on the goal,
+  // dragging the stack (2026-11-27, delivery 4).
+  correct_angle = reached_target ? normalizeTarget(a) : getInertialHeading();
   is_turning = false;     // Reset turning state
 }

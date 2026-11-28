@@ -53,7 +53,12 @@ void driveTo(double distance_in, double time_limit_msec, bool exit = true, doubl
 // turns; dir is 1 forward, -1 backing around the same circle. See
 // docs/curve-circle.md.
 void curveCircle(double result_angle_deg, double center_radius, int dir, double time_limit_msec, bool exit = true, double max_output = 12);
-void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit = true, double max_output = 12);
+// reverse_ratio (0-1): spin the OTHER side in reverse at this fraction of the
+// driven side. 0 = it holds still (a normal swing, pivot on that side's
+// wheels). Bigger = a tighter circle, so the robot shifts sideways less:
+// sideways shift over 180 deg ~= track width * (1 - r) / (1 + r).
+// 1 = spinning in place.
+void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit = true, double max_output = 12, double reverse_ratio = 0);
 
 void stopChassis(vex::brakeType type = vex::brake);
 void resetChassis();

@@ -210,7 +210,7 @@ void turnToAngle(double turn_angle, vex::turnType direction, double time_limit_m
  * turns are two independent facts, so they are now two variables read once,
  * exactly as curveCircle() does it.
  */
-void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit, double max_output) {
+void swing(double swing_angle, vex::turnType drive_side, double drive_direction, double time_limit_msec, bool exit, double max_output, double reverse_ratio) {
   stopChassis(vex::brakeType::coast); // Stop chassis before starting swing
   is_turning = true;                  // Set turning state
   PID pid = PID(turn_kp, turn_ki, turn_kd); // Initialize PID for turning
@@ -284,19 +284,25 @@ void swing(double swing_angle, vex::turnType drive_side, double drive_direction,
     else if (output < -max_output) output = -max_output;
 
     double driven = output * motor_sign;
+    // The other side: held still (normal swing), or spinning the opposite way
+    // at reverse_ratio of the driven side (tighter circle).
+    double other = -driven * reverse_ratio;
     if (drive_left) {
       left_chassis.spin(fwd, driven, volt);
-      right_chassis.stop(hold);
+      if (reverse_ratio > 0) right_chassis.spin(fwd, other, volt);
+      else right_chassis.stop(hold);
       telemetry::motionTick(swing_angle - current_heading, raw_output,
-                            swing_angle, 0, driven, 0);
+                            swing_angle, 0, driven, reverse_ratio > 0 ? other : 0);
     } else {
-      left_chassis.stop(hold);
+      if (reverse_ratio > 0) left_chassis.spin(fwd, other, volt);
+      else left_chassis.stop(hold);
       right_chassis.spin(fwd, driven, volt);
       telemetry::motionTick(swing_angle - current_heading, raw_output,
-                            swing_angle, 0, 0, driven);
+                            swing_angle, 0, reverse_ratio > 0 ? other : 0, driven);
     }
 
-    if (stallCheck(drive_left ? driven : 0, drive_left ? 0 : driven)) {
+    if (stallCheck(drive_left ? driven : (reverse_ratio > 0 ? other : 0),
+                   drive_left ? (reverse_ratio > 0 ? other : 0) : driven)) {
       exit_reason = "stalled";
       break;
     }
@@ -586,7 +592,9 @@ void correctHeading() {
 
   // Continuously correct heading while enabled
   while(heading_correction) {
-    pid.setTarget(correct_angle);
+    // Within 180 deg of where the robot points, so the hold never takes the
+    // long way round (a target of 0 with the robot at 357 = turn 3, not 357).
+    pid.setTarget(normalizeTarget(correct_angle));
     if(is_turning == false) {
       output = pid.update(getInertialHeading());
       driveChassis(output, -output); // Apply correction to chassis

@@ -129,6 +129,20 @@ void moveToDeg(double deg, double toleranceDeg, double timeLimitMsec,
 // thread at the start of the auton.
 void zeroAtBottom(double volts = 4, double timeLimitMsec = 800);
 
+// Reset the lift's zero where it is now, WITHOUT moving it. Use only when the
+// lift is known to be at the bottom (e.g. the start of an auton).
+void zeroHere();
+
+// Two-stage drop for scoring on a stack. BLOCKING.
+//   1. Down at speed1 volts until the lift is at height inches.
+//   2. Then down at speed2 volts the rest of the way.
+// Ends the moment the motors stop moving (it landed on a pin or the floor) --
+// it holds there -- or when timeLimitMsec runs out, whichever comes first.
+// Example: cascade::dropUntilStopped(10, 12, 6, 1000);
+//          full 12 V down to 10 in, then 6 V until it lands, 1 s at most.
+void dropUntilStopped(double height, double speed1, double speed2,
+                      double timeLimitMsec);
+
 // Abandon the current move WITHOUT touching the motors. The caller owns them
 // now and must command them itself.
 void cancelMove();
