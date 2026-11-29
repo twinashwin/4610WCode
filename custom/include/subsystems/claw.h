@@ -69,13 +69,6 @@ void intake(double run_ms = -1, bool close_on_cup = false);
 // Stop, and hold.
 void stop();
 
-// Run `fn` once, the moment an intake(.., true) sees a pin inside -- right
-// away, NOT after the claw_cup_close_delay_msec wait (the rollers keep
-// spinning through that wait, then stop and coast). Runs on the claw's thread, so fn must
-// not block (start moves, don't wait on them). nullptr (the default) = nothing.
-// Driver control sets this; the auton clears it.
-void onCupClosed(void (*fn)());
-
 // Score: open() now, and close() when the NEXT driving move -- the driveTo /
 // moveToPoint (or boomerang / path::follow) that backs off the goal -- ends.
 // Turns in between do not count. Call it, then the move off:

@@ -871,7 +871,6 @@ void calibratePID(int mode) {
  * at a glance whether the routine finished or ran out of match time.
  */
 void runAutonomous() {
-  claw::onCupClosed(nullptr);  // the driver-only "lift 5 in after a pin" is off in auton
   chassis::startTracking();  // no-op if pre-auton already started it
   cascade::start();             // no-op until a move is commanded
 

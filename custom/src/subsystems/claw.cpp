@@ -40,7 +40,6 @@ static volatile double intake_end = -1;
 static volatile bool close_on_cup = false;
 static volatile bool cup_closed = false;
 static volatile double cup_seen_at = -1;  // when the cup was confirmed; -1 = not yet
-static void (*volatile cup_closed_fn)() = nullptr;  // see onCupClosed()
 
 // The open's torque stop. open_t0 is when the current open began (the first
 // claw_torque_ignore_msec of it are not judged); open_stalled latches once it
@@ -129,8 +128,6 @@ static void clawTask() {
           cup_seen_at = now;
           printf("claw: cup inside (lidar %.2f in), closing in %.0f ms\n", d,
                  claw_cup_close_delay_msec);
-          void (*fn)() = cup_closed_fn;  // onCupClosed(): right away, not after the delay
-          if (fn) fn();
         }
       } else {
         cup_since = -1;
@@ -249,8 +246,6 @@ void intake(double run_ms, bool close_cup) {
   score_pending = false;
   setIntake(run_ms, close_cup);
 }
-
-void onCupClosed(void (*fn)()) { cup_closed_fn = fn; }
 
 void stop() {
   score_pending = false;
