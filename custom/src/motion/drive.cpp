@@ -109,7 +109,7 @@ void driveTo(double distance_in, double time_limit_msec, bool exit, double max_o
       exit_reason = "exit_radius";
       break;
     }
-    // stopNextMoveWhen()'s condition, e.g. claw::grabOnSight() seeing a piece.
+    // stopNextMoveWhen()'s condition, e.g. driveThroughGrab()'s closeOnCup().
     if (motion::stopWhenCheck()) {
       exit_reason = "stop_when";
       break;

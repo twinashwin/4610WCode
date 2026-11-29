@@ -180,17 +180,6 @@ void motionMark(const char* label) {
          getInertialHeading());
 }
 
-void clawGrab(double dist_in, double within_in, bool ends_move) {
-  // NOT gated on motion_log: one line per grab costs nothing worth saving.
-  // t is on the scoring clock, which runs log or no log and starts with the
-  // CSV's, so with the log on the grab still lines up with its row; -1 if no
-  // move is running.
-  double t = stats_active ? Brain.timer(msec) - stats_start : -1;
-  printf("# >> claw grab t=%.0fms saw=%.1fin (within %.1f) %s @ (%.2f,%.2f,%.1f)\n",
-         t, dist_in, within_in, ends_move ? "ending move" : "move carries on",
-         x_pos, y_pos, getInertialHeading());
-}
-
 void motionBegin(const char* kind, double tx, double ty, double ta,
                  bool point_target, int dir, double max_output,
                  double time_limit_msec) {

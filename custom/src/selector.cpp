@@ -488,8 +488,6 @@ static SensorRow sensor_rows[] = {
   {"Rot vert", 17, [] { return vertical_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", vertical_tracker.position(degrees)); }},
-  {"Claw lidar", 4, [] { return claw_sensor.installed(); },
-   [](char* b, int n) { snprintf(b, n, "%.0f mm", claw_sensor.objectDistance(mm)); }},
 
   {"Dist front", 6, [] { return front_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", front_sensor.objectDistance(mm)); }},
@@ -785,7 +783,7 @@ static void drawDebugTab() {
   text(330, TAB_H + 18, MUTED, "CLAW");
   // "Claw" is what the worker is doing: OPEN, OPENED (stopped on the torque
   // stop), CLOSE (still shutting), SHUT (shut and holding), INTAKE (rollers
-  // turning), HOLD (stopped on a piece) or - (stopped).
+  // turning) or - (stopped).
   claw::State cs = claw::state();
   kv(330, TAB_H + 40, "Claw", cs == claw::State::Stopped ? MUTED : ACCENT, "%s",
      cs == claw::State::Open       ? "OPEN"
@@ -793,17 +791,7 @@ static void drawDebugTab() {
      : cs == claw::State::Closing  ? "CLOSE"
      : cs == claw::State::Closed   ? "SHUT"
      : cs == claw::State::Intaking ? "INTAKE"
-     : cs == claw::State::Holding  ? "HOLD"
                                    : "-");
-  // "Piece" is the claw lidar in inches. Green = inside claw_stop_in, close
-  // enough to stop a close or intake.
-  double piece_in = claw::sensorIn();
-  if (piece_in < 0) {
-    kv(330, TAB_H + 60, "Piece", MUTED, "%s", "-");
-  } else {
-    kv(330, TAB_H + 60, "Piece", claw::hasPiece() ? OK_GREEN : TEXT, "%.1f in",
-       piece_in);
-  }
   // "Torq" is the claw motor's torque, the row claw_open_stop_torque_nm is
   // read off: note it while the claw opens freely and once it is pushing open.
   kv(330, TAB_H + 80, "Torq", TEXT, "%.2f Nm", claw_motor.torque(Nm));

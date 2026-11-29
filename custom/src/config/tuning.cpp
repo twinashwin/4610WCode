@@ -1020,39 +1020,8 @@ double cascade_move_tolerance_in = 0.5;
 //
 // The ratchet claw: one 5.5 W motor at 12 V. Forward opens it; reverse closes
 // it and, once it is shut, runs the rollers. Each driver R2 press alternates
-// OPEN (constantly opening) and CLOSED (constantly closing and intaking). See
+// OPEN (constantly opening) and INTAKE (closing, then running the rollers). See
 // subsystems/claw.h.
-
-// claw::grabOnSight()'s default range, in inches: a piece this close to the
-// claw lidar closes the claw (and ends the move, with grabOnSight(true)).
-// Measured from the sensor's face, not the claw. The sensor is only good to
-// about half an inch this close, so leave that much margin.
-double claw_piece_in = 5;
-
-// THE CLOSED STATE'S STOP: a piece this close to the claw lidar, in inches,
-// stops the claw motor (hold) while it is closing or intaking -- shut or not.
-// Never while opening. Read "Piece" in the CLAW column of the DEBUG tab, green
-// once it is inside this.
-// 2026-11-26: set to 0 (off). The lidar sees the claw's own flexwheels at
-// ~0.8 in once it is shut, so at 1 it stopped every intake instantly and the
-// rollers never spun. The ratchet claw needs the motor to keep running to
-// spin the rollers. Was 1.
-double claw_stop_in = 0;
-
-// INTAKE -> CLOSE ON A CUP (claw::intake(run_ms, true)). Once the claw is
-// shut and the rollers are running, the claw lidar reading between
-// claw_cup_min_in and claw_cup_max_in for claw_cup_confirm_msec straight
-// means a cup is inside; claw_cup_close_delay_msec later the intake switches
-// to a close (rollers stop, claw held shut) until the next claw command.
-// A pin inside reads 35 mm or less. NOTE: an older note says the lidar saw
-// the claw's own flexwheels at ~0.8 in (20 mm) once shut -- if an empty claw
-// triggers this, raise claw_cup_min_in above what the flexwheels read.
-double claw_cup_min_in = 0;              // 0 = any reading counts (-1, nothing seen, never does)
-double claw_cup_max_in = 35.0 / 25.4;    // 35 mm: a pin inside reads at or under this (measured 2026-11-27)
-double claw_cup_confirm_msec = 30;
-// After the cup is seen, keep intaking this long before switching to close,
-// so the rollers pull the cup all the way in.
-double claw_cup_close_delay_msec = 500;
 
 // THE OPEN STATE'S STOP. While opening, the claw motor's torque at or above
 // claw_open_stop_torque_nm, in N*m, for claw_torque_confirm_msec straight --
@@ -1070,13 +1039,11 @@ double claw_torque_confirm_msec = 60;
 
 // How long reverse takes to shut the claw from fully open, in ms -- the only
 // thing that tells the code the claw is shut. claw::close() spins reverse this
-// long and stops; intake() keeps going past it (that is the rollers), and only
-// after it may the lidar stop the rollers, because a piece just let go of is
-// often still in the beam. Too SHORT and close() leaves the claw part open;
-// too long and close() runs the rollers for the difference. Time a close from
-// fully open and set it just past that. A STARTING GUESS until timed.
-// (It now matters only to close() and to which of CLOSE / INTAKE the DEBUG
-// tab shows -- the lidar stop no longer waits for it.)
+// long and stops; intake() keeps going past it (that is the rollers). Too
+// SHORT and close() leaves the claw part open; too long and close() runs the
+// rollers for the difference. Time a close from fully open and set it just
+// past that. A STARTING GUESS until timed. (It also decides which of CLOSE /
+// INTAKE the DEBUG tab shows.)
 double claw_close_msec = 500;
 
 // ============================================================================

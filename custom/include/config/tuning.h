@@ -326,16 +326,10 @@ extern double cascade_move_tolerance_in;  // in, arrival band of a height move
 // Claw  (ours -- safe to rename)
 // ============================================================================
 
-extern double claw_piece_in;      // in, grabOnSight()'s default range
-extern double claw_stop_in;       // in, a piece this close stops the claw while closing or intaking
-extern double claw_cup_min_in;    // in, intake(.., true): lidar at/above this ...
-extern double claw_cup_max_in;    // in, ... and at/below this = a cup is inside -> switch to close
-extern double claw_cup_confirm_msec;  // ms, how long the reading must stay in that window
-extern double claw_cup_close_delay_msec;  // ms, keep intaking this long after the cup is seen, then close
 extern double claw_open_stop_torque_nm;   // N*m, the open state stops (hold) once the torque stays at/above this
 extern double claw_torque_ignore_msec;    // ms, start of an open not judged (spin-up)
 extern double claw_torque_confirm_msec;   // ms, how long the torque must stay over the line
-extern double claw_close_msec;    // ms, reverse from fully open to shut: close() stops here, intake()'s lidar rule starts here
+extern double claw_close_msec;    // ms, reverse from fully open to shut: close() stops here, intake()'s rollers start here
 
 // ============================================================================
 // Toggle macro  (ours -- safe to rename)

@@ -3,8 +3,7 @@
 /*  subsystems/claw.cpp                                                       */
 /*                                                                            */
 /*  The ratchet claw: one 5.5 W motor that opens forward and, in reverse,      */
-/*  closes and then runs the rollers, and a lidar that stops the rollers on a  */
-/*  piece. See subsystems/claw.h.                                             */
+/*  closes and then runs the rollers. See subsystems/claw.h.                  */
 /*                                                                            */
 /*  Callers write `mode` (and its times); the worker is the ONLY thing that    */
 /*  commands the motor, once a tick, so every rule runs the same whoever       */
@@ -34,13 +33,6 @@ static volatile Mode mode = Mode::Stop;
 static volatile double close_t0 = 0;
 static volatile double intake_end = -1;
 
-// intake(run_ms, true): close once the lidar sees a cup inside.
-// cup_closed is set ONLY by the worker (the cup was seen) and cleared by every
-// new intake, so the worker never has to write `mode` itself.
-static volatile bool close_on_cup = false;
-static volatile bool cup_closed = false;
-static volatile double cup_seen_at = -1;  // when the cup was confirmed; -1 = not yet
-
 // The open's torque stop. open_t0 is when the current open began (the first
 // claw_torque_ignore_msec of it are not judged); open_stalled latches once it
 // fires and is cleared only by the next new open.
@@ -54,16 +46,6 @@ static volatile State shown = State::Stopped;
 // Reading it
 // ============================================================================
 
-double sensorIn() {
-  if (!claw_sensor.isObjectDetected()) return -1;
-  return claw_sensor.objectDistance(inches);
-}
-
-bool hasPiece() {
-  double d = sensorIn();
-  return d >= 0 && d < claw_stop_in;
-}
-
 State state() { return shown; }
 
 static const char* stateName(State st) {
@@ -73,7 +55,6 @@ static const char* stateName(State st) {
     case State::Closing:  return "CLOSING";
     case State::Closed:   return "SHUT";
     case State::Intaking: return "INTAKE";
-    case State::Holding:  return "HOLD";
     default:              return "STOPPED";
   }
 }
@@ -88,53 +69,22 @@ static const char* stateName(State st) {
  *   Open   -> forward, 12 V -- until the torque stop: past the first
  *             claw_torque_ignore_msec, the torque at or above
  *             claw_open_stop_torque_nm for claw_torque_confirm_msec straight
- *             stops it (hold), latched until the next new open. The lidar is
- *             never read here, so an open always opens.
+ *             stops it (hold), latched until the next new open.
  *   Close  -> reverse until shut, then stop(hold). A timed intake() past its
  *             end is treated as this: rollers off, claw held shut.
  *   Intake -> reverse, closing and then running the rollers.
  *   Stop   -> stop(hold).
- * Close and Intake both stop (hold) while a piece is inside claw_stop_in, from
- * the first tick, shut or not. No latch: if the piece goes, they start again.
  * Every stop holds; nothing here coasts.
  * Re-commanding a spin or a stop every tick is idempotent on the motor. The
  * worker never writes `mode`, so it cannot race a command.
  */
 static void clawTask() {
   double over_since = -1;  // when the open's torque went over the line; -1 = not over
-  double cup_since = -1;   // when the lidar first saw a cup inside; -1 = not seeing one
   while (true) {
     Mode m = mode;
     double now = Brain.timer(msec);
     bool shut = now - close_t0 >= claw_close_msec;
     bool timed_out = m == Mode::Intake && intake_end >= 0 && now >= intake_end;
-    bool touching = hasPiece();
-
-    // intake(.., true): once shut, a cup inside the lidar window for
-    // claw_cup_confirm_msec latches cup_closed, which turns this intake into
-    // a close (rollers off, claw held shut).
-    if (m == Mode::Intake && close_on_cup && !cup_closed && cup_seen_at >= 0) {
-      // Cup already seen: keep intaking until the delay is up, then close.
-      if (now - cup_seen_at >= claw_cup_close_delay_msec) {
-        cup_closed = true;
-        printf("claw: %.0f ms after the cup -> intake switches to close\n",
-               claw_cup_close_delay_msec);
-      }
-    } else if (m == Mode::Intake && close_on_cup && !cup_closed && shut) {
-      double d = sensorIn();
-      if (d >= claw_cup_min_in && d <= claw_cup_max_in) {
-        if (cup_since < 0) cup_since = now;
-        if (now - cup_since >= claw_cup_confirm_msec) {
-          cup_seen_at = now;
-          printf("claw: cup inside (lidar %.2f in), closing in %.0f ms\n", d,
-                 claw_cup_close_delay_msec);
-        }
-      } else {
-        cup_since = -1;
-      }
-    } else {
-      cup_since = -1;
-    }
 
     if (m == Mode::Open) {
       // The torque has to stay over the line for claw_torque_confirm_msec, so
@@ -153,14 +103,6 @@ static void clawTask() {
         claw_motor.spin(fwd, CLAW_VOLTS, volt);
         shown = State::Open;
       }
-    } else if (m == Mode::Intake && cup_closed) {
-      // intake(.., true) after the pin is inside: rollers off, motor COAST
-      // (the ratchet keeps the claw shut). The one place the claw coasts.
-      claw_motor.stop(coast);
-      shown = State::Closed;
-    } else if (touching && (m == Mode::Close || m == Mode::Intake)) {
-      claw_motor.stop(hold);
-      shown = State::Holding;
     } else if (m == Mode::Close || timed_out) {
       if (shut) {
         claw_motor.stop(hold);
@@ -220,13 +162,9 @@ static void setClose() {
   mode = Mode::Close;
 }
 
-static void setIntake(double run_ms, bool close_cup) {
+static void setIntake(double run_ms) {
   start();
-  if (mode == Mode::Intake && run_ms < 0 && intake_end < 0 &&
-      close_on_cup == close_cup) return;  // repeat
-  cup_closed = false;
-  cup_seen_at = -1;
-  close_on_cup = close_cup;
+  if (mode == Mode::Intake && run_ms < 0 && intake_end < 0) return;  // repeat
   beginShut();
   intake_end = run_ms < 0 ? -1 : Brain.timer(msec) + run_ms;
   mode = Mode::Intake;
@@ -242,9 +180,9 @@ void close() {
   setClose();
 }
 
-void intake(double run_ms, bool close_cup) {
+void intake(double run_ms) {
   score_pending = false;
-  setIntake(run_ms, close_cup);
+  setIntake(run_ms);
 }
 
 void stop() {
@@ -281,49 +219,6 @@ void score(double min_ms, double max_ms) {
 }
 
 // ============================================================================
-// Auto-grab
-//
-// The check runs on the MOVE's thread, as the condition it hands
-// stopNextMoveWhen(), so the tick the piece is seen is the tick the move ends.
-// ============================================================================
-
-// What the last grabOnSight() armed: the range in inches, whether the grab
-// ends the move, and whether it has fired yet.
-static volatile double grab_within_in = 0;
-static volatile bool grab_ends_move = false;
-static volatile bool grabbed = false;
-
-/*
- * grabIfSeen
- * The stop condition: close() the first tick a piece is in range -- if the
- * claw is still open from the grabOnSight(); if something since commanded it
- * otherwise, that command wins and the claw is left alone -- and return
- * grab_ends_move. One reading is enough: every tick spent confirming it is
- * more ground covered past the piece. Fires once: when the move keeps going,
- * the rest of it is false.
- */
-static bool grabIfSeen() {
-  if (grabbed) return false;
-  double d = sensorIn();
-  if (d < 0 || d > grab_within_in) return false;
-  grabbed = true;
-  if (mode == Mode::Open) close();
-  telemetry::clawGrab(d, grab_within_in, grab_ends_move);
-  return grab_ends_move;
-}
-
-void grabOnSight(bool end_move, double within_in) {
-  grab_within_in = within_in < 0 ? claw_piece_in : within_in;
-  grab_ends_move = end_move;
-  grabbed = false;
-  open();  // open through the approach; the sighting closes it
-  if (!claw_sensor.installed()) {
-    printf("# claw::grabOnSight: claw_sensor not plugged in -- the next move drives to its target\n");
-  }
-  stopNextMoveWhen(grabIfSeen);
-}
-
-// ============================================================================
 // Driver control
 // ============================================================================
 
@@ -355,13 +250,13 @@ void manualControl() {
       State was = state();
       bool opening = mode == Mode::Open;  // commanded, stopped or not
       if (opening) {
-        intake(-1, true);  // intake, then closed (coast) once a pin is inside
+        intake();  // close, then rollers until the next press
       } else {
         open();
       }
       // One line per press, for checking the toggle on the robot.
-      printf("claw: R2 press, was %s -> %s, lidar %.1f in, torque %.2f Nm\n",
-             stateName(was), opening ? "intake" : "open", sensorIn(),
+      printf("claw: R2 press, was %s -> %s, torque %.2f Nm\n",
+             stateName(was), opening ? "intake" : "open",
              claw_motor.torque(Nm));
     }
     r2_was_down = r2;

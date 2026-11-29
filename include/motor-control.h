@@ -95,8 +95,7 @@ bool stallCheck(double left_v, double right_v);
 // logged as "stop_when", the first tick it returns true; exit decides whether
 // it then stops or chains, as for any other exit. Only that one move uses it,
 // whether it fires or not. Turns and curveCircle neither check it nor use it
-// up. nullptr cancels one no move has taken yet. claw::grabOnSight() is built
-// on this.
+// up. nullptr cancels one no move has taken yet.
 void stopNextMoveWhen(bool (*cond)());
 
 // One-shot callback for the END of the NEXT driving move -- the same four, the

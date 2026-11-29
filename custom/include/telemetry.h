@@ -50,14 +50,6 @@ void startMotionRun(const char* name);
 // move's fault or the fault of whatever put the robot there.
 void motionMark(const char* label);
 
-// claw::grabOnSight() just closed the claw on a piece claw_sensor saw at
-// dist_in (armed for within_in). Called from the move's own thread, so it lands
-// inside that move's capture, stamped with the move's t -- the CSV's first
-// column -- and the pose where the piece was seen. ends_move says whether the
-// move stops here (grabOnSight(true)) or carries on to its target. The one
-// call in this section that prints whether or not `motion_log` is on.
-void clawGrab(double dist_in, double within_in, bool ends_move);
-
 // Open a capture. `kind` names the motion function. For point moves pass the
 // target coordinate, its final angle, and point_target = true; for driveTo /
 // turnToAngle pass the scalar target as tx with point_target = false.

@@ -83,12 +83,6 @@ extern motor half_cascade;
 // subsystems/claw.h.
 extern motor claw_motor;
 
-// The claw lidar, looking into the claw's mouth: a piece inside claw_piece_in
-// stops the rollers, and ends a move claw::grabOnSight() armed. Mount it so
-// that only a piece in the mouth is in the beam, not the claw itself or the
-// floor. Not a wall sensor: MCL and the wall resets never read it.
-extern distance claw_sensor;
-
 // ============================================================================
 // Toggle sensors
 // ============================================================================

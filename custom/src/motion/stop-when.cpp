@@ -4,8 +4,8 @@
 /*                                                                            */
 /*  stopNextMoveWhen(): a one-shot early exit for the next driving move, for   */
 /*  anything that knows better than odometry when that move should end.        */
-/*  claw::grabOnSight() is the one that exists -- a piece in the claw ends the */
-/*  move wherever the robot is.                                                */
+/*  The skills auton's driveThroughGrab() uses it to start the intake as the   */
+/*  robot passes the cup.                                                      */
 /*                                                                            */
 /*  The condition waits in `pending` until a driving move starts and takes it  */
 /*  with stopWhenBegin(); from then on only that move calls it. The next       */

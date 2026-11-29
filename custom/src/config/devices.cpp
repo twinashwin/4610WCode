@@ -95,10 +95,6 @@ motor half_cascade = motor(PORT12, ratio18_1, false);
 // subsystems/claw.h, and a global of the same name will not compile.
 motor claw_motor = motor(PORT7, ratio18_1, false);
 
-// The claw lidar, looking into the claw's mouth: a piece inside claw_piece_in
-// stops the rollers (subsystems/claw.h).
-distance claw_sensor = distance(PORT4);
-
 // ============================================================================
 // Toggle sensors
 // ============================================================================

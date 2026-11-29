@@ -187,18 +187,10 @@ const char* name(Routine id) {
 // instead of stopping on the cup and then closing (the hard stop knocked the
 // cup over). The robot only slows down AFTER the claw has started closing.
 //
-// When to close -- whichever happens first:
-//   1. LIDAR: the claw lidar sees the cup between grab_min_in and grab_max_in.
-//      Only checked while the claw is open, and readings closer than
-//      grab_min_in are ignored, because the lidar sees the claw's own
-//      flexwheels when the claw is shut (that is what broke grabOnSight).
-//   2. BACKUP: the robot reaches the cup's coordinates, in case the lidar
-//      never sees it.
+// When to close: once the robot gets within early_in of the cup's
+// coordinates.
 // ============================================================================
 
-static bool grab_use_lidar = false;  // false = close ONLY on the robot's position (coordinate trigger); true = lidar can close it too
-static double grab_min_in = 1.4;   // closer than this = the claw itself (seen at 0.6-1.0 in), ignore
-static double grab_max_in = 50.0 / 25.4;  // close only when the cup is within 50 mm (1.97 in)
 static double grab_early_in = 3.0;  // set per call by driveThroughGrab's early_in (default 3)
 static double grab_lift_in = 8.0;  // lift this high once the claw is shut, so
                                    // the cup doesn't drag on the ground
@@ -214,10 +206,9 @@ static void liftIfShut() {
   if (!grab_closed || grab_lifted) return;
   // Only once the claw REPORTS shut. (Checking "not Closing" was wrong: on
   // the tick intake() is called the state still reads Open, so it lifted at
-  // once.) Intaking = shut and rollers running; Closed/Holding = shut.
+  // once.) Intaking = shut and rollers running; Closed = shut.
   claw::State st = claw::state();
-  if (st != claw::State::Intaking && st != claw::State::Closed &&
-      st != claw::State::Holding) return;
+  if (st != claw::State::Intaking && st != claw::State::Closed) return;
   cascade::moveTo(grab_lift_in, 1000);
   grab_lifted = true;
   printf("# drive-through grab: claw shut, lifting to %.1f in @ (%.1f, %.1f)\n",
@@ -225,32 +216,26 @@ static void liftIfShut() {
 }
 
 // Runs every tick of the drive (via stopNextMoveWhen). Starts the intake once
-// when the robot reaches the cup (it switches itself to closed once the lidar
-// sees the cup inside), lifts once the claw is shut, and always returns false so the drive keeps going -- we only
-// want the claw to act here, not the robot to stop.
+// when the robot reaches the cup, lifts once the claw is shut, and always
+// returns false so the drive keeps going -- we only want the claw to act here,
+// not the robot to stop.
 static bool closeOnCup() {
   if (!grab_closed) {
-    bool claw_open = (claw::state() == claw::State::Open ||
-                      claw::state() == claw::State::Opened);
-    double d = claw::sensorIn();  // -1 = sees nothing
-    bool lidar_sees_cup = grab_use_lidar && claw_open && d >= grab_min_in && d <= grab_max_in;
-
     // Distance left to the stopping point. The cup is grab_past_in before
     // it, so this dropping to grab_past_in means the robot is level with it.
     bool at_cup = hypot(grab_end_x - x_pos, grab_end_y - y_pos) <= grab_past_in + grab_early_in;
 
-    if (lidar_sees_cup || at_cup) {
+    if (at_cup) {
       claw::intake();  // intake (rollers run until the next claw command)
       grab_closed = true;
-      printf("# drive-through grab: intake by %s (lidar %.1f in) @ (%.1f, %.1f)\n",
-             lidar_sees_cup ? "LIDAR" : "COORDINATE", d, x_pos, y_pos);
+      printf("# drive-through grab: intake @ (%.1f, %.1f)\n", x_pos, y_pos);
     }
   }
   liftIfShut();
   return false;
 }
 
-// Drive through (cup_x, cup_y) at max_volts, intake (closes once the cup is in) on
+// Drive through (cup_x, cup_y) at max_volts, intake on
 // the way past, lift once it is shut, and slow to a stop past_in inches
 // beyond the cup. Waits for the claw to finish shutting before returning, so
 // the next turn has a held cup.
@@ -286,8 +271,7 @@ static void driveThroughGrab(double cup_x, double cup_y, double past_in,
   double t0 = Brain.timer(msec);
   while (Brain.timer(msec) - t0 < 800) {
     claw::State st = claw::state();
-    if (st == claw::State::Intaking || st == claw::State::Closed ||
-        st == claw::State::Holding) break;
+    if (st == claw::State::Intaking || st == claw::State::Closed) break;
     wait(10, msec);
   }
   if (!grab_lifted) {
@@ -377,7 +361,6 @@ static double swingDownTo(double target) {
  *   cascade::moveTo(h, ms, volts, true) move the lift and WAIT until there.
  *   moveLiftDelayed(h, wait, ms)       move the lift to h after `wait` ms (doesn't wait).
  *   claw::intake()                     intake; rollers run until the next claw command.
- *                                      (The lidar auto-close, intake(-1, true), is driver only.)
  *   claw::score()                      open to let go (waits for it to open).
  *
  * WALL RESETS

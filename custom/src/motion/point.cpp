@@ -96,7 +96,7 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
       exit_reason = "exit_radius";
       break;
     }
-    // stopNextMoveWhen()'s condition, e.g. claw::grabOnSight() seeing a piece.
+    // stopNextMoveWhen()'s condition, e.g. driveThroughGrab()'s closeOnCup().
     if(motion::stopWhenCheck()) {
       exit_reason = "stop_when";
       break;
