@@ -488,13 +488,11 @@ void skills() {
   }
 
   // Out of the loader and into goal A.
-  moveToPoint(-53, y_pos, -1, 650, false);
-  moveLiftDelayed(35, 100, 2000);              // back straight out, no stop
-  turnToPoint(-49.5, -29.5, 1, 600);                       // face goal A
+  moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
+  moveLiftDelayed(35, 100, 2000);                      // lift to 35 in 0.1 s from now (background)
+  turnToPoint(-49.5, -29.5, 1, 600);                   // face goal A
 
-                         // start lifting now (background)
-
-  moveToPoint(-49.5, -29.5, 1, 850);                       // touching spot + 1 in
+  moveToPoint(-49.5, -29.5, 1, 850);                   // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
 
   cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
@@ -511,11 +509,11 @@ void skills() {
   driveTo(-10, 550);                                   // back away
   cascade::moveTo(0, 500);                             // lift down
 
-  turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
-  claw::intake();                                        // rollers off on the way to the cup row
+  turnToPoint(-64, -25.75, 1, 520);                    // face the cup row
+  claw::intake();                                      // rollers on the whole way in
 
   // Drive in slowly so it doesn't knock the pin over, swing square to the
-  // wall, then intake while easing forward onto the cup.
+  // wall, then ease forward onto the cup.
   moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
   driveTo(6, 250);                        // let the claw pick up the cup
@@ -573,8 +571,7 @@ void skills() {
     resetPositionFront();
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::stop();                                        // rollers off before leaving the loader
+  }                                       // rollers off before leaving the loader
 
   moveToPoint(-50, y_pos, -1, 560, false);             // back straight out of the loader
   cascade::moveTo(10, 2000);                           // lift
