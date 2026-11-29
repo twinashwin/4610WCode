@@ -466,7 +466,7 @@ void skills() {
 
   turnToPoint(-50, -29.5, 1, 700);                       // face goal A
   cascade::moveTo(25, 1500);                           // lift while driving
-  moveToPoint(-50, -29.5, 1, 1000, true, 7);            // 8 V so it doesn't bounce off; touching spot + 1 in
+  moveToPoint(-50, -29.5, 1, 1000, true, 7);           // 7 V so it doesn't bounce off; touching spot + 1 in
 
   cascade::moveTo(15, 200, 12, true);                  // lower onto the goal
   claw::score();                                       // let go
@@ -508,7 +508,7 @@ void skills() {
   moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
   turnToPoint(-49, -29.5, 1, 600);                       // face goal A
 
-  moveLiftDelayed(35, 0, 2000);                      // lift starts 0.1 s into the drive
+  moveLiftDelayed(35, 0, 2000);                        // start lifting now (background)
 
   moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
@@ -528,11 +528,11 @@ void skills() {
   cascade::moveTo(0, 500);                             // lift down
 
   turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
-  claw::stop();                                      // intake (rollers run until the next claw command)
+  claw::stop();                                        // rollers off on the way to the cup row
 
-  // Fast, then slow for the last stretch so it doesn't knock the pin over,
-  // then swing square to the wall.
-  moveToPoint(-64, -25.75, 1, 550, false, 6);             // the rest at 5 V
+  // Drive in slowly so it doesn't knock the pin over, swing square to the
+  // wall, then intake while easing forward onto the cup.
+  moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
   claw::intake();
   driveTo(6, 250);                        // let the claw pick up the cup
@@ -591,7 +591,7 @@ void skills() {
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
   }
-  claw::stop();
+  claw::stop();                                        // rollers off before leaving the loader
 
   moveToPoint(-50, y_pos, -1, 560, false);             // back straight out of the loader
   cascade::moveTo(10, 2000);                           // lift
@@ -871,7 +871,7 @@ void calibratePID(int mode) {
  * at a glance whether the routine finished or ran out of match time.
  */
 void runAutonomous() {
-  claw::onCupClosed(nullptr);  // the driver-only "lift 10 in after a pin" is off in auton
+  claw::onCupClosed(nullptr);  // the driver-only "lift 5 in after a pin" is off in auton
   chassis::startTracking();  // no-op if pre-auton already started it
   cascade::start();             // no-op until a move is commanded
 
