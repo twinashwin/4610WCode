@@ -26,6 +26,14 @@
 #include "subsystems/chassis.h"
 #include "subsystems/claw.h"
 
+// The moment the claw lidar sees a pin inside, lift the cascade 5 in from
+// wherever it is, so the pin clears the floor. The rollers keep spinning for
+// the 0.5 s wait (claw_cup_close_delay_msec), then stop and coast. Doesn't wait -- the lift moves in the background. Pressing L1 / L2
+// takes over the lift at any time.
+static void liftAfterPin() {
+  cascade::moveTo(cascade::height() + 5, 1500);
+}
+
 void runDriver() {
   stopChassis(coast);
 
@@ -50,6 +58,7 @@ void runDriver() {
 
   cascade::start();  // move worker; idle until something commands a move
   claw::start();     // claw worker; applies open / close / the piece stop
+  claw::onCupClosed(liftAfterPin);  // pin seen -> lift 5 in right away
 
   // ===== One thread per behavior =====
   //

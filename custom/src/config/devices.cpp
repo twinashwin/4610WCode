@@ -93,7 +93,7 @@ motor half_cascade = motor(PORT12, ratio18_1, false);
 //
 // The suffix is on purpose: the bare name `claw` is the subsystem namespace in
 // subsystems/claw.h, and a global of the same name will not compile.
-motor claw_motor = motor(PORT8, ratio18_1, true);
+motor claw_motor = motor(PORT7, ratio18_1, false);
 
 // The claw lidar, looking into the claw's mouth: a piece inside claw_piece_in
 // stops the rollers (subsystems/claw.h).
@@ -126,7 +126,7 @@ rotation vertical_tracker = rotation(PORT19, true);   // moved from 17 (bad port
 // Mounting offsets are in config/tuning.cpp.
 distance front_sensor = distance(PORT6);
 distance left_sensor = distance(PORT14);
-distance right_sensor = distance(PORT7);
+distance right_sensor = distance(PORT8);
 distance back_sensor = distance(PORT15);
 
 // ============================================================================

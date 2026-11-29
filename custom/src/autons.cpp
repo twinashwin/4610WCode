@@ -240,7 +240,7 @@ static bool closeOnCup() {
     bool at_cup = hypot(grab_end_x - x_pos, grab_end_y - y_pos) <= grab_past_in + grab_early_in;
 
     if (lidar_sees_cup || at_cup) {
-      claw::intake(-1, true);  // intake; switches to closed once the cup is inside
+      claw::intake();  // intake (rollers run until the next claw command)
       grab_closed = true;
       printf("# drive-through grab: intake by %s (lidar %.1f in) @ (%.1f, %.1f)\n",
              lidar_sees_cup ? "LIDAR" : "COORDINATE", d, x_pos, y_pos);
@@ -277,7 +277,7 @@ static void driveThroughGrab(double cup_x, double cup_y, double past_in,
   moveToPoint(grab_end_x, grab_end_y, 1, time_limit_msec, true, max_volts);
 
   if (!grab_closed) {  // ran out of time before reaching the cup
-    claw::intake(-1, true);
+    claw::intake();
     grab_closed = true;
     printf("# drive-through grab: move ended before the cup, intaking anyway\n");
   }
@@ -312,13 +312,35 @@ static void zeroLiftInBackground() {
   cascade::zeroAtBottom();
 }
 
-// Runs in its own thread: wait 0.5 s, then lower the lift to the bottom.
-// Started right as the robot begins backing off a goal, so the lift clears
-// the stack first and then comes down while the robot is still backing up --
-// one motion, and the robot isn't driving far with the lift up (tippy).
-static void lowerLiftAfterHalfSecond() {
-  wait(500, msec);
-  cascade::moveTo(0, 1500);
+// Move the lift LATER, without making the robot wait: starts its own thread
+// that waits `wait_ms`, then moves the lift to `height` inches (giving that
+// move `timeout_ms`). Returns right away, so the next drive starts now.
+// Used right as the robot starts backing off a goal: the lift clears the
+// stack first, then comes down while the robot is still backing up -- one
+// motion, and the robot isn't driving far with the lift up (tippy).
+//   moveLiftDelayed(0, 500, 1500) = in 0.5 s, lower to 0 in (1.5 s max)
+struct LiftDelayedArgs { double height, wait_ms, timeout_ms; };
+static void moveLiftDelayedWorker(void* p) {
+  LiftDelayedArgs* a = (LiftDelayedArgs*)p;
+  wait(a->wait_ms, msec);
+  cascade::moveTo(a->height, a->timeout_ms);
+  delete a;
+}
+static void moveLiftDelayed(double height, double wait_ms, double timeout_ms) {
+  // Each call gets its own copy of the numbers, and the thread object is
+  // never destroyed, so calls can overlap safely. (A few bytes per call.)
+  new thread(moveLiftDelayedWorker, new LiftDelayedArgs{height, wait_ms, timeout_ms});
+}
+
+// The heading to give swing() so it ends EXACTLY on `target` (e.g. 90 or 270)
+// while always turning the same way (heading going down). swing() takes the
+// shorter way round, so this caps the turn at 179.5 deg to keep the direction.
+static double swingDownTo(double target) {
+  double h = getInertialHeading();
+  double down = fmod(h - target, 360.0);
+  if (down < 0) down += 360.0;
+  if (down > 179.5) down = 179.5;
+  return h - down;
 }
 
 /*
@@ -327,505 +349,419 @@ static void lowerLiftAfterHalfSecond() {
  * The skills autonomous, top to bottom.
  *
  * FIELD COORDINATES (inches, (0, 0) = field center, walls at +-70)
- *   From the driver's spot, with the robot starting at heading 90:
+ *   Seen from the driver's spot:
  *     +x = away from you        -x = toward you (the "near wall")
  *     +y = to your left         -y = to your right (the "right wall")
- *   Heading: 0 = +y, 90 = +x, 180 = -y, 270 = -x (toward you).
+ *   Heading: 0 = left (+y), 90 = away (+x), 180 = right (-y), 270 = toward you (-x).
  *
  * THE ROUTE
  *   Goal A (-48, -24): delivery 1 = preload, 2 = cup at (-24, -24),
  *                      3 = cup at (-48, -48), 4 = loader load,
- *                      5 = cup from the left-wall row.
- *   Goal B (-24, -48): six loader loads, each stacked 5 in higher.
- *   Loader: on the near wall at about (-67, -60).
+ *                      5 = cup from the row on the near wall.
+ *   Goal B (-24, -48): five loader loads, each stacked on the last.
+ *   Loader: on the near wall, at about (-65, -59).
+ *   Then the right toggle and the center goal.
  *
- * READING THE MOTION CALLS (the last number is always a time limit in ms;
- * a move ends as soon as it arrives, the limit only cuts it short)
- *   moveToPoint(x, y, dir, ms, ...)  drive to a point. dir 1 = forward,
- *                                    -1 = backward. A 'false' after the time
- *                                    means "don't stop, roll into the next move".
- *   turnToPoint(x, y, dir, ms)       turn in place to face a point.
- *   turnToAngle(heading, ms)         turn in place to a heading.
- *   swingToPoint(x, y, dir, side, ms) turn by driving one side only.
- *   boomerang(x, y, dir, heading, curve, ms)  curve to a point and arrive on
- *                                    a heading (curve .4 = how wide the arc is).
- *   driveTo(inches, ms, ...)         drive straight; negative = backward.
+ * READING THE MOTION CALLS (ms is always a time limit: a move ends as soon
+ * as it arrives, the limit only cuts it short)
+ *   moveToPoint(x, y, dir, ms, ...)    drive to a point. dir 1 = forward,
+ *                                      -1 = backward. 'false' after the time =
+ *                                      don't stop, roll into the next move.
+ *   turnToPoint(x, y, dir, ms)         turn in place to face a point.
+ *   turnToAngle(heading, ms)           turn in place to a heading.
+ *   swing(heading, side, dir, ms, ...) turn by driving mainly one side.
+ *   driveTo(inches, ms)                drive straight; negative = backward.
  *
  * LIFT AND CLAW
- *   cascade::moveTo(h, ms)           start lifting to h inches (doesn't wait).
- *   cascade::moveTo(h, ms, volts, true)  lower/raise to h and WAIT until
- *                                    there (ms max). Used for every drop.
- *   claw::open() / claw::intake()    open / close with the rollers spinning.
- *   claw::intake(-1, true)           intake, then switch to closed (rollers
- *                                    off) the moment the lidar sees a cup.
- *   claw::score()                    open to release (waits 350-700 ms
- *                                    for the claw to open), re-close after
- *                                    the next drive.
+ *   cascade::moveTo(h, ms)             start moving the lift to h in (doesn't wait).
+ *   cascade::moveTo(h, ms, volts, true) move the lift and WAIT until there.
+ *   moveLiftDelayed(h, wait, ms)       move the lift to h after `wait` ms (doesn't wait).
+ *   claw::intake()                     intake; rollers run until the next claw command.
+ *                                      (The lidar auto-close, intake(-1, true), is driver only.)
+ *   claw::score()                      open to let go (waits for it to open).
  *
  * WALL RESETS
- *   resetPositionLeft() fixes ONE coordinate using the distance sensor on the
- *   robot's left side, from whichever wall it sees. It skips itself if the
- *   reading looks wrong (bad angle, too near a corner, more than 8 in off).
+ *   resetPositionLeft() / Front() / Back() fix ONE coordinate from the wall
+ *   that sensor sees. Each skips itself if the reading looks wrong.
  */
 void skills() {
-  // Print when this program was built, so the terminal shows which version
-  // is actually on the brain.
+  // Print the build time, so the terminal shows which version is on the brain.
   printf("# skills: built %s %s\n", __DATE__, __TIME__);
 
+#pragma region START
   // ==========================================================================
   // START
   // ==========================================================================
 
-  // The robot starts against the near wall, facing 90 (away from the driver).
-  // The back distance sensor then corrects the starting x.
+  // Against the near wall, facing away from you. The back sensor fixes x.
   setPos(-68, -6, 90);
   resetPositionBack();
 
-  // The lift starts at the bottom, so call that height 0 (nothing moves).
+  // The lift starts at the bottom: call that 0.
   cascade::zeroHere();
+#pragma endregion
 
 
+#pragma region DELIVERY 1 -- preload onto goal A
   // ==========================================================================
-  // DELIVERY 1 -- score the preload on goal A
+  // DELIVERY 1 -- preload onto goal A
   // ==========================================================================
 
-  // Lift the preload to 10 in. This runs in the background while the robot
-  // drives.
-  cascade::moveTo(10, 2000, 12);
+  cascade::moveTo(10, 2000, 12);                       // lift the preload while driving
+  moveToPoint(-51, -22, 1, 650, true, 12);             // touching spot + 1 in
 
-  // Arc into goal A with two chained drives:
-  //   1. Short drive forward to (-59, -7). 'false' + the 4 at the end mean it
-  //      hands off to the next drive 4 in early without slowing down.
-  //   2. Curve into goal A at 8 V (not 12) so it doesn't ram the goal and
-  //      rock front to back. Still rocking -> lower the 8.
-  // Wider arc: move point 1's x further from the wall. Tighter: closer.
-  moveToPoint(-59, -7, 1, 500, false, 12, false, 4);
-  moveToPoint(-51, -22, 1, 650, true, 12);  // touching spot + 1 in, so it seats on the goal
+  cascade::moveTo(0, 150, 12, true);                   // lower onto the goal
+  claw::score();                                       // let go
+#pragma endregion
 
-  // Lower the preload onto goal A and let go.
-  cascade::moveTo(0, 150, 12, true);          // lower to 0 in at 12 V, wait until there (150 ms max)
-  claw::score();                               // let go (waits for the claw to open)
 
-  // Back away from goal A.
-  driveTo(-19, 600);
+#pragma region DELIVERY 2 -- cup at (-24, -24) onto goal A
+  // ==========================================================================
+  // DELIVERY 2 -- cup at (-24, -24) onto goal A
+  // ==========================================================================
 
-  // Re-zero the lift on its bottom stop in the background (the robot keeps
-  // moving), and open the claw for the next cup.
-  thread zero_lift(zeroLiftInBackground);
+  // Swing out of the goal, back up 6 in, turn to the cup -- chained, so it
+  // never stops in between ('false' = hand off without stopping):
+  //   1. Swing: the right side drives BACKWARD (left side holds) until facing
+  //      180 (your right), pulling the robot off the goal and to your left.
+  //      Hands off the moment it reaches 180.
+  //   2. Back up 6 in, handing off 2 in early (the last number).
+  //   3. Turn to face the cup.
+  swing(180, right, -1, 200, false, 12);
+  driveTo(-6, 400, false, 12, 2);
+
+  thread zero_lift(zeroLiftInBackground);              // re-zero the lift on its bottom stop (background)
   claw::open();
 
+  turnToPoint(-24, -24, 1, 450);                       // face the cup (~80 deg from 180)
 
+  // Drive through the cup and grab it on the way past.
+  //   aim point, inches past it, max volts, time limit, close this many in early
+  driveThroughGrab(-30.4, -22, 7, 9, 700, 5);
+
+  turnToPoint(-48, -26, 1, 600);                       // face goal A
+  cascade::moveTo(20, 2000);                           // lift while driving
+  moveToPoint(-47.5, -26, 1, 590);                     // touching spot + 1 in
+
+  cascade::moveTo(10, 300, 12, true);                  // lower onto the goal
+  claw::score();                                       // let go
+#pragma endregion
+
+
+#pragma region DELIVERY 3 -- cup at (-48, -48) onto goal A
   // ==========================================================================
-  // DELIVERY 2 -- grab the cup at (-24, -24)
-  // ==========================================================================
-
-  // Face the cup.
-  turnToPoint(-24, -24, 1, 300);
-
-  // Drive THROUGH the cup and close on it as the robot passes, based on the
-  // robot's position (see driveThroughGrab above). The numbers:
-  //   (-30.4, -23) = where to aim, 7 = drive this many inches past it,
-  //   9 = max volts, 1500 = time limit.
-  driveThroughGrab(-30.4, -22.25, 7, 9, 900, 5);  // closes 5 in before the cup (was the default 3)
-
-
-  // ==========================================================================
-  // DELIVERY 2 -- score the cup on goal A
-  // ==========================================================================
-
-  // Face goal A, start lifting to 20 in, and drive in. The lift rises while
-  // the robot drives.
-  turnToPoint(-48, -26, 1, 720);
-  cascade::moveTo(20, 2000);
-  moveToPoint(-47.5, -26, 1, 700);             // touching spot (logs: x -46.3) + 1 in, so it seats
-
-  // Lower onto the goal and let go.
-  cascade::moveTo(10, 300, 12, true);         // lower to 10 in at 12 V, wait until there (300 ms max)
-  claw::score();                               // let go (waits for the claw to open)
-
-  // Back away from goal A and lower the lift.
-  driveTo(-10, 500);
-  cascade::moveTo(0, 500);
-
-
-  // ==========================================================================
-  // DELIVERY 3 -- grab the cup at (-48, -48)
+  // DELIVERY 3 -- cup at (-48, -48) onto goal A
   // ==========================================================================
 
-  // Open the claw and turn in place to face the cup.
+  driveTo(-10, 430);                                   // back away
+  cascade::moveTo(0, 500);                             // lift down
+
   claw::open();
-  turnToPoint(-48, -47.5, 1, 380);
+  turnToPoint(-48, -47.5, 1, 320);                     // face the cup
 
-  // Drive through the cup and close on it as the robot passes.
-  //   (-48, -48) = aim point, 6 = inches past it, 10 = max volts,
-  //   900 = time limit, 8 = close this many inches early.
-  //   Robot passes LEFT of the cup  -> make the y more negative.
-  //   Robot passes RIGHT of the cup -> make the y less negative.
-  driveThroughGrab(-48, -47.25, 6, 8, 900, 9);
+  // Drive through the cup and grab it on the way past.
+  //   Passes LEFT of the cup  -> make the y more negative.
+  //   Passes RIGHT of the cup -> make the y less negative.
+  driveThroughGrab(-48, -47.25, 6, 9, 900, 9);
+
+  turnToPoint(-50, -29.5, 1, 700);                       // face goal A
+  cascade::moveTo(25, 1500);                           // lift while driving
+  moveToPoint(-50, -29.5, 1, 1000, true, 7);            // 8 V so it doesn't bounce off; touching spot + 1 in
+
+  cascade::moveTo(15, 200, 12, true);                  // lower onto the goal
+  claw::score();                                       // let go
+#pragma endregion
 
 
+#pragma region DELIVERY 4 -- loader load onto goal A
   // ==========================================================================
-  // DELIVERY 3 -- score the cup on goal A
-  // ==========================================================================
-
-  // Face goal A, start lifting to 25 in, and drive in at 8 V (slower) so the
-  // robot doesn't bounce off the goal.
-  turnToPoint(-50.5, -22, 1, 660);
-  cascade::moveTo(25, 1500);
-  moveToPoint(-50.5, -30.5, 1, 780, true, 8);      // touching spot (logs: y -29 to -31) + 1 in, so it seats
-
-  // Lower onto the goal and let go.
-  cascade::moveTo(15, 200, 12, true);         // lower to 15 in at 12 V, wait until there (200 ms max)
-  claw::score();                               // let go (waits for the claw to open)
-
-  // Back away on a slight diagonal toward the loader, so the next drive into
-  // the loader is short. Then lower the lift.
-  moveToPoint(-53, -62, -1, 900, true, 12);
-  cascade::moveTo(0, 500);
-
-
-  // ==========================================================================
-  // DELIVERY 4 -- pick up a load from the loader
+  // DELIVERY 4 -- loader load onto goal A
   // ==========================================================================
 
-  // Face the near wall (270), start the claw intaking, and drive straight
-  // into the loader.
-  turnToAngle(270, 700);
+  moveToPoint(-53, -46, -1, 840, true, 12);            // back away toward the loader
+  cascade::moveTo(0, 500);                             // lift down
+
+  // Into the loader, square up, then reset off the walls while it loads.
+  turnToPoint(-62.5, -56, 1, 450);                     // face the loader
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-62.5, -56, 1, 550);                     // drive into the loader
   {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
+    // Square up to 270 (facing you). Drives the side that turns it the right
+    // way FORWARD, so it keeps pushing into the loader.
+    double err = fmod(270 - getInertialHeading(), 360.0);
+    if (err > 180) err -= 360;
+    if (err < -180) err += 360;
+    swing(270, err > 0 ? left : right, 1, 400, true, 12);
+  }
+  {
+    // Wall resets, at least 250 ms total:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
     double t0 = Brain.timer(msec);
     resetPositionLeft();
     resetPositionFront();
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
   }
-  claw::intake(-1, true);            
-  turnToPoint(-61.5, -58.5, 1, 500);           // intake; closes the moment the lidar sees the cup inside
-  moveToPoint(-61.5, -58.5, 1, 750);
-  wait(100, msec);                // loader point, measured on the robot
+
+  // Out of the loader and into goal A.
+  moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
+  turnToPoint(-49, -29.5, 1, 600);                       // face goal A
+
+  moveLiftDelayed(35, 0, 2000);                      // lift starts 0.1 s into the drive
+
+  moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
+  wait(100, msec);                                     // settle before the drop
+
+  cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
+
+  claw::score();                                       // let go
+#pragma endregion
 
 
+#pragma region DELIVERY 5 -- cup from the row on the near wall onto goal A
   // ==========================================================================
-  // DELIVERY 4 -- score the loader load on goal A
-  // ==========================================================================
-
-  // From the loader into goal A:
-  //   1. Back straight out to x = -50 ('false' = don't stop).
-  //   2. Start lifting to 35 in (background).
-  //   3. Turn to face the goal.
-  //   4. Drive straight in. (x was already reset at the loader.)
-  moveToPoint(-52, y_pos, -1, 750, false);
-  cascade::moveTo(35, 2000);
-  turnToPoint(-49, -30, 1, 750);
-
-  moveToPoint(-49, -30, 1, 1100);
-  wait(100, msec);           // touching spot (log: y -29.1) + 1 in, so it doesn't ram
-
-  // Lower onto the goal. 800 ms: at 400 it timed out with the lift still at
-  // 7 in (a 35 in drop takes ~750 ms).
-  cascade::moveTo(30, 300, 12, true);         // lower to 30 in at 12 V, wait until there (300 ms max)
-
-  // Let go, back away, and bring the lift all the way down for delivery 5.
-  claw::score();
-  driveTo(-12, 700);
-  cascade::moveTo(0, 500);
-
-
-  // ==========================================================================
-  // DELIVERY 5 -- pick up a cup from the row on the near wall
+  // DELIVERY 5 -- cup from the row on the near wall onto goal A
   // ==========================================================================
 
-  // Face the cup row and start the claw intaking.
-  turnToPoint(-64, -27.5, 1, 7500);
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
+  driveTo(-10, 550);                                   // back away
+  cascade::moveTo(0, 500);                             // lift down
 
-  // Drive in without stopping, then swing to 270 so the robot is square to
-  // the wall. Fast-then-slow so it doesn't knock the pin over:
-  //   1. 12 V until 10 in from the pin (the 10 at the end = hand off there,
-  //      'false' = don't slow down first).
-  //   2. The last 10 in at 6 V, rolling straight into the swing.
-  //   3. The swing at 6 V too.
-  moveToPoint(-64, -27.5, 1, 700, false, 9, false, 17);
-  moveToPoint(-64, -27.5, 1, 800, false, 5);
-  swing(270, right, 1, 500, true, 12);
+  turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
+  claw::stop();                                      // intake (rollers run until the next claw command)
 
-  // Hold at the wall while the claw picks up the cup.
-  wait(350, msec);
+  // Fast, then slow for the last stretch so it doesn't knock the pin over,
+  // then swing square to the wall.
+  moveToPoint(-64, -25.75, 1, 550, false, 6);             // the rest at 5 V
+  swing(270, right, 1, 300, true, 7);
+  claw::intake();
+  driveTo(6, 250);                        // let the claw pick up the cup
 
-
-  // Leave the wall in two straight pieces:
-  //   1. Turn to heading 340, so the BACK of the robot points mostly to your
-  //      right, angled 20 deg toward the far wall.
-  //   2. Back straight up 13 in along that line. From about (-62, -19) that
-  //      ends near (-58, -31).
-  // Was 315 (a 45 deg line), but that line runs ~7 in from goal A and the
-  // robot clipped the goal. 340 clears it by ~11 in. Still clips -> raise 340
-  // toward 360 (straight down the wall). Longer back-up -> bigger 13.
-  turnToAngle(330, 650);
+  // Leave the wall: turn so the back points down the wall (away from goal A),
+  // lift, and back up. Clips goal A -> raise the 330 toward 360.
+  turnToAngle(330, 500);
   cascade::moveTo(45, 1500);
-  driveTo(-19, 800);
+  driveTo(-19, 650);
+
+  turnToPoint(-48, -26.5, 1, 550);                       // face goal A
+  moveToPoint(-48, -26.5, 1, 900, true, 8);              // drive in at 8 V
 
 
+  cascade::moveTo(35, 450, 12, true);                  // lower onto the goal
+  claw::score();                                       // let go
+#pragma endregion
+
+
+#pragma region DELIVERY 6 -- loader load onto goal B (stack 1: lift 10, drop 0)
   // ==========================================================================
-  // DELIVERY 5 -- score the cup on goal A
+  // DELIVERY 6 -- loader load onto goal B (stack 1: lift 10, drop 0)
+  //
+  // Deliveries 6-10 all go loader -> goal B. Each one: back away from the
+  // last goal, into the loader (square up + wall resets), back straight out,
+  // swing to face 90 (the swing shifts the robot onto goal B's line, so the
+  // drive in is straight), drive in, lower, let go. Only the lift and drop
+  // heights change, so each load stacks on the one before.
+  //
+  // Tuning the swings (the last number): the other side spins backward at
+  // that fraction of the driven side. Smaller = wider swing, more sideways
+  // shift. Ends short of the line -> lower it. Past it -> raise it.
   // ==========================================================================
 
-  // Turn so the FRONT faces goal A, then drive in.
-  turnToPoint(-48, -24, 1, 800);
-  moveToPoint(-48, -24, 1, 1050);
-
-  // X reset: the left sensor looks at the near wall (x = -70).
-  // Pauses at least 250 ms (longer only if the reset needs it).
+  // Lower the lift 0.5 s into the back-up: it clears the stack first, and the
+  // robot doesn't drive far with the lift up (tippy).
+  moveLiftDelayed(0, 500, 1500);
+  moveToPoint(-50, -48.5, -1, 750, true, 12);          // back away from goal A
+  turnToPoint(-65, -57, 1, 750);                     // face the loader
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-64.5, -57, 1, 750, true, 6);                     // drive into the loader
   {
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
+    // Square up to 270 (facing you), pushing into the loader.
+    double err = fmod(270 - getInertialHeading(), 360.0);
+    if (err > 180) err -= 360;
+    if (err < -180) err += 360;
+    swing(270, err > 0 ? left : right, 1, 400, true, 12);
   }
-
-  // Lower onto the goal and let go.
-  cascade::moveTo(35, 450, 12, true);         // lower to 35 in at 12 V, wait until there (450 ms max)
-  claw::score();
-
-
-  // ==========================================================================
-  // GOAL B -- go to the loader for the first goal B load
-  // ==========================================================================
-
-  // Back away from goal A, face the near wall, start intaking, and drive
-  // straight into the loader (same as delivery 4).
-  // The lift can't drop on the goal (full stack below), but backing up with
-  // it high is tippy: start backing up, and 0.5 s in, the thread starts
-  // lowering it -- so it comes down during the back-up.
-  thread lower_lift(lowerLiftAfterHalfSecond);
-  moveToPoint(-50, -59, -1, 900, true, 12);
-  turnToAngle(270, 700);
   {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    resetPositionFront();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::intake(-1, true);            
-  turnToPoint(-63, -59, 1, 500);           // intake; closes the moment the lidar sees the cup inside
-  moveToPoint(-63, -59, 1, 750);
-  wait(150, msec);              // drive into the loader (sits here while it loads)
-
-
-  // ==========================================================================
-  // GOAL B, TRIPS 1-5
-  // All five trips are the same; only the lift and drop heights change so
-  // each load stacks on the one before. The loader part copies
-  // delivery 4 (which works). Each trip starts with the robot sitting in the
-  // loader, intaking:
-  //   1. Back straight out to x = -50, then start lifting.
-  //   2. Swing 180 on the right wheels to face 90. Pivoting on one side
-  //      shifts the robot ~12 in to your left, onto goal B's line (y = -48),
-  //      so the drive in is straight.
-  //   3. Lower onto goal B and let go.
-  //   4. Reload: back away, then the reverse swing -- 180 on the right
-  //      wheels to face 270, shifting ~12 in to your right onto the loader's
-  //      line -- then the resets (250 ms), intake, and drive straight in.
-  // ==========================================================================
-
-  // ---- GOAL B, TRIP 1 (lift 10 in, drop to 0 in) -------------------------------------
-  moveToPoint(-50, y_pos, -1, 750, false);      // back straight out of the loader to x = -50
-  cascade::moveTo(10, 2000);                    // then start lifting to 10 in
-  // ONE 180 swing, 270 -> 90. Left side backs up, right side spins forward
-  // at 0.3 of it (the last number) -- a tighter circle, so it doesn't shift
-  // too far left. Shifts too far -> raise 0.3.
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  moveToPoint(-24, -48, 1, 1200);               // drive to goal B
-
-  cascade::moveTo(0, 850, 12, true);            // lower to 0 in at 12 V, wait until there (850 ms max)
-  claw::score();
-  thread lower_lift_b1(lowerLiftAfterHalfSecond);  // 0.5 s into the back-away, lower the lift
-  
-                                  // let go
-
-  driveTo(-12, 700);                            // reload: back away
-  // reverse: ONE 180 swing, 90 -> 270, same tighter circle (0.3).
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
+    // Wall resets, at least 250 ms total:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
     double t0 = Brain.timer(msec);
     resetPositionLeft();
     resetPositionFront();
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
   }
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
-  turnToPoint(-61.5, -58.5, 1, 500);            // face the loader point
-  moveToPoint(-61.5, -58.5, 1, 750);            // drive into the loader (point measured on the robot)
-  wait(100, msec);                              // sit in the loader while it loads
+  claw::stop();
+
+  moveToPoint(-50, y_pos, -1, 560, false);             // back straight out of the loader
+  cascade::moveTo(10, 2000);                           // lift
+  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.18);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -47.5, 1, 1100);                    // into goal B: touching spot + 1 in
+
+  cascade::moveTo(0, 850, 12, true);                   // lower onto the goal
+  claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
+#pragma endregion
 
 
-  // ---- GOAL B, TRIP 2 (lift 20 in, drop to 10 in) ------------------------------------
-  moveToPoint(-50, y_pos, -1, 750, false);      // back straight out of the loader to x = -50
-  cascade::moveTo(20, 2000);                    // then start lifting to 20 in
-  // ONE 180 swing, 270 -> 90. Left side backs up, right side spins forward
-  // at 0.3 of it (the last number) -- a tighter circle, so it doesn't shift
-  // too far left. Shifts too far -> raise 0.3.
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  moveToPoint(-24, -48, 1, 1200);               // drive to goal B
-
-  cascade::moveTo(10, 850, 12, true);           // lower to 10 in at 12 V, wait until there (850 ms max)
-  claw::score();                                // let go
-  thread lower_lift_b2(lowerLiftAfterHalfSecond);  // 0.5 s into the back-away, lower the lift
-
-  driveTo(-12, 700);                            // reload: back away
-  // reverse: ONE 180 swing, 90 -> 270, same tighter circle (0.3).
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    resetPositionFront();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
-  turnToPoint(-61.5, -58.5, 1, 500);            // face the loader point
-  moveToPoint(-61.5, -58.5, 1, 750);            // drive into the loader (point measured on the robot)
-  wait(100, msec);                              // sit in the loader while it loads
-
-
-  // ---- GOAL B, TRIP 3 (lift 25 in, drop to 15 in) ------------------------------------
-  moveToPoint(-50, y_pos, -1, 750, false);      // back straight out of the loader to x = -50
-  cascade::moveTo(25, 2000);                    // then start lifting to 25 in
-  // ONE 180 swing, 270 -> 90. Left side backs up, right side spins forward
-  // at 0.3 of it (the last number) -- a tighter circle, so it doesn't shift
-  // too far left. Shifts too far -> raise 0.3.
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  moveToPoint(-24, -48, 1, 1200);               // drive to goal B
-
-  cascade::moveTo(15, 850, 12, true);           // lower to 15 in at 12 V, wait until there (850 ms max)
-  claw::score();                                // let go
-  thread lower_lift_b3(lowerLiftAfterHalfSecond);  // 0.5 s into the back-away, lower the lift
-
-  driveTo(-12, 700);                            // reload: back away
-  // reverse: ONE 180 swing, 90 -> 270, same tighter circle (0.3).
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    resetPositionFront();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
-  turnToPoint(-61.5, -58.5, 1, 500);            // face the loader point
-  moveToPoint(-61.5, -58.5, 1, 750);            // drive into the loader (point measured on the robot)
-  wait(100, msec);                              // sit in the loader while it loads
-
-
-  // ---- GOAL B, TRIP 4 (lift 35 in, drop to 30 in) ------------------------------------
-  moveToPoint(-50, y_pos, -1, 750, false);      // back straight out of the loader to x = -50
-  cascade::moveTo(35, 2000);                    // then start lifting to 35 in
-  // ONE 180 swing, 270 -> 90. Left side backs up, right side spins forward
-  // at 0.3 of it (the last number) -- a tighter circle, so it doesn't shift
-  // too far left. Shifts too far -> raise 0.3.
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  moveToPoint(-24, -48, 1, 1200);               // drive to goal B
-
-  cascade::moveTo(30, 850, 12, true);           // lower to 30 in at 12 V, wait until there (850 ms max)
-  claw::score();                                // let go
-  thread lower_lift_b4(lowerLiftAfterHalfSecond);  // 0.5 s into the back-away, lower the lift
-
-  driveTo(-12, 700);                            // reload: back away
-  // reverse: ONE 180 swing, 90 -> 270, same tighter circle (0.3).
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    resetPositionFront();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
-  turnToPoint(-61.5, -58.5, 1, 500);            // face the loader point
-  moveToPoint(-61.5, -58.5, 1, 750);            // drive into the loader (point measured on the robot)
-  wait(100, msec);                              // sit in the loader while it loads
-
-
-  // ---- GOAL B, TRIP 5 (lift 45 in, drop to 35 in) ------------------------------------
-  moveToPoint(-50, y_pos, -1, 750, false);      // back straight out of the loader to x = -50
-  cascade::moveTo(45, 2000);                    // then start lifting to 45 in
-  // ONE 180 swing, 270 -> 90. Left side backs up, right side spins forward
-  // at 0.3 of it (the last number) -- a tighter circle, so it doesn't shift
-  // too far left. Shifts too far -> raise 0.3.
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  moveToPoint(-24, -48, 1, 1200);               // drive to goal B
-
-  cascade::moveTo(35, 850, 12, true);           // lower to 35 in at 12 V, wait until there (850 ms max)
-  claw::score();                                // let go
-  thread lower_lift_b5(lowerLiftAfterHalfSecond);  // 0.5 s into the back-away, lower the lift
-
-  driveTo(-12, 700);                            // reload: back away
-  // reverse: ONE 180 swing, 90 -> 270, same tighter circle (0.3).
-  swing(getInertialHeading() - 179.5, left, -1, 1200, true, 12, 0.3);
-  {
-    // Two resets, at least 250 ms total, before the drive in so it aims from
-    // the corrected position:
-    //   left sensor  -> right wall (y = -70) -> fixes y
-    //   front sensor -> near wall  (x = -70) -> fixes x
-    double t0 = Brain.timer(msec);
-    resetPositionLeft();
-    resetPositionFront();
-    double left_ms = 250 - (Brain.timer(msec) - t0);
-    if (left_ms > 0) wait(left_ms, msec);
-  }
-  claw::intake(-1, true);                       // intake; closes the moment the lidar sees the cup inside
-  turnToPoint(-61.5, -58.5, 1, 500);            // face the loader point
-  moveToPoint(-61.5, -58.5, 1, 750);            // drive into the loader (point measured on the robot)
-  wait(100, msec);
-  
-  // sit in the loader while it loads
-
+#pragma region DELIVERY 7 -- loader load onto goal B (stack 2: lift 20, drop 10)
   // ==========================================================================
-  // RIGHT TOGGLE, THEN THE CENTER GOAL -- with the last loader load
+  // DELIVERY 7 -- loader load onto goal B (stack 2: lift 20, drop 10)
   // ==========================================================================
 
-  // Back out of the loader through (-24, -58) to (0, -58). Backward the whole
-  // way (the robot is facing the loader), chained so it doesn't stop at the
-  // pass-through point.
-  moveToPoint(-24, -58, -1, 1000, false);       // pass through (-24, -58), roll on
-  moveToPoint(0, -58, -1, 1000);                // to (0, -58)
+  moveLiftDelayed(0, 500, 1500);                       // lift down 0.5 s into the back-away
+  driveTo(-12, 700, false, 12, 3);                     // back away, no stop (hands off 3 in early)
+  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2); // swing onto the loader's line, no settle
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-61.5, -58, 1, 750);                   // into the loader
+  {
+    // Wall resets IN the loader, at least 250 ms -- doubles as the load time:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
+    double t0 = Brain.timer(msec);
+    resetPositionLeft();
+    resetPositionFront();
+    double left_ms = 250 - (Brain.timer(msec) - t0);
+    if (left_ms > 0) wait(left_ms, msec);
+  }
 
-  // Flip the right toggle with the BACK of the robot: face 0 (your left), so
-  // the back points at the toggle on the right wall, and back 12 in into it.
+  moveToPoint(-50, y_pos, -1, 750, false);             // back straight out of the loader
+  cascade::moveTo(20, 2000);                           // lift
+  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -48, 1, 1200);                    // into goal B: touching spot + 1 in
+
+  cascade::moveTo(10, 850, 12, true);                  // lower onto the goal
+  claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
+#pragma endregion
+
+
+#pragma region DELIVERY 8 -- loader load onto goal B (stack 3: lift 25, drop 15)
+  // ==========================================================================
+  // DELIVERY 8 -- loader load onto goal B (stack 3: lift 25, drop 15)
+  // ==========================================================================
+
+  moveLiftDelayed(0, 500, 1500);                       // lift down 0.5 s into the back-away
+  driveTo(-12, 700, false, 12, 3);                     // back away, no stop (hands off 3 in early)
+  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2); // swing onto the loader's line, no settle
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-62, -57.5, 1, 750);                   // into the loader
+  {
+    // Wall resets IN the loader, at least 250 ms -- doubles as the load time:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
+    double t0 = Brain.timer(msec);
+    resetPositionLeft();
+    resetPositionFront();
+    double left_ms = 250 - (Brain.timer(msec) - t0);
+    if (left_ms > 0) wait(left_ms, msec);
+  }
+
+  moveToPoint(-50, y_pos, -1, 750, false);             // back straight out of the loader
+  cascade::moveTo(35, 2000);                           // lift
+  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -48, 1, 1200);                    // into goal B: touching spot + 1 in
+
+  cascade::moveTo(15, 850, 12, true);                  // lower onto the goal
+  claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
+#pragma endregion
+
+
+#pragma region DELIVERY 9 -- loader load onto goal B (stack 4: lift 35, drop 30)
+  // ==========================================================================
+  // DELIVERY 9 -- loader load onto goal B (stack 4: lift 35, drop 30)
+  // ==========================================================================
+
+  moveLiftDelayed(0, 500, 1500);                       // lift down 0.5 s into the back-away
+  driveTo(-12, 700, false, 12, 3);                     // back away, no stop (hands off 3 in early)
+  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2); // swing onto the loader's line, no settle
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-61.5, -57.5, 1, 750);                   // into the loader
+  {
+    // Wall resets IN the loader, at least 250 ms -- doubles as the load time:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
+    double t0 = Brain.timer(msec);
+    resetPositionLeft();
+    resetPositionFront();
+    double left_ms = 250 - (Brain.timer(msec) - t0);
+    if (left_ms > 0) wait(left_ms, msec);
+  }
+
+  moveToPoint(-50, y_pos, -1, 750, false);             // back straight out of the loader
+  cascade::moveTo(40, 2000);                           // lift
+  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -48, 1, 1200);                    // into goal B: touching spot + 1 in
+
+  cascade::moveTo(30, 850, 12, true);                  // lower onto the goal
+  claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
+#pragma endregion
+
+
+#pragma region DELIVERY 10 -- loader load onto goal B (stack 5: lift 45, drop 35)
+  // ==========================================================================
+  // DELIVERY 10 -- loader load onto goal B (stack 5: lift 45, drop 35)
+  // ==========================================================================
+
+  moveLiftDelayed(0, 500, 1500);                       // lift down 0.5 s into the back-away
+  driveTo(-12, 700, false, 12, 3);                     // back away, no stop (hands off 3 in early)
+  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2); // swing onto the loader's line, no settle
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-61.5, -57.5, 1, 750);                   // into the loader
+  {
+    // Wall resets IN the loader, at least 250 ms -- doubles as the load time:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
+    double t0 = Brain.timer(msec);
+    resetPositionLeft();
+    resetPositionFront();
+    double left_ms = 250 - (Brain.timer(msec) - t0);
+    if (left_ms > 0) wait(left_ms, msec);
+  }
+
+  moveToPoint(-50, y_pos, -1, 750, false);             // back straight out of the loader
+  cascade::moveTo(45, 2000);                           // lift
+  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.25);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -48, 1, 1200);                    // into goal B: touching spot + 1 in
+
+  cascade::moveTo(35, 850, 12, true);                  // lower onto the goal
+  claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
+#pragma endregion
+
+
+#pragma region DELIVERY 11 -- last loader load: right toggle, then the center goal
+  // ==========================================================================
+  // DELIVERY 11 -- last loader load: right toggle, then the center goal
+  // ==========================================================================
+
+  moveLiftDelayed(0, 500, 1500);                       // lift down 0.5 s into the back-away
+  driveTo(-12, 700, false, 12, 3);                     // back away, no stop (hands off 3 in early)
+  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.1); // swing onto the loader's line, no settle
+  claw::intake();                                      // intake (rollers run until the next claw command)
+  moveToPoint(-61.5, -57.5, 1, 750);                   // into the loader
+  {
+    // Wall resets IN the loader, at least 250 ms -- doubles as the load time:
+    //   left sensor  -> right wall -> fixes y
+    //   front sensor -> near wall  -> fixes x
+    double t0 = Brain.timer(msec);
+    resetPositionLeft();
+    resetPositionFront();
+    double left_ms = 250 - (Brain.timer(msec) - t0);
+    if (left_ms > 0) wait(left_ms, msec);
+  }
+
+  // Back out of the loader along the right wall, without stopping at (-24, -58).
+  moveToPoint(-24, -58, -1, 1000, false);
+  moveToPoint(0, -58, -1, 1000);
+
+  // Face 0 (your left) so the back points at the toggle, and back into it.
   turnToAngle(0, 800);
-  driveTo(-12, 600);                            // back into the toggle
+  driveTo(-20, 600);
 
-  // Lift to 20 in and drive forward all the way to the center goal.
-  cascade::moveTo(20, 1500);                    // start lifting to 20 in (background)
-  moveToPoint(0, 0, 1, 2000);                   // straight ahead to the center goal
+  cascade::moveTo(20, 1500);                           // lift while driving
+  moveToPoint(0, -10, 1, 2000);                        // to the center goal: touching spot + 1 in
 
-  // Lower to 10 in and score the pin.
-  cascade::moveTo(10, 800, 12, true);           // lower to 10 in at 12 V, wait until there (800 ms max)
-  claw::score();                                // let go
+  cascade::moveTo(10, 800, 12, true);                  // lower onto the goal
+  claw::score();                                       // let go
+#pragma endregion
 }
 
 /*
@@ -935,6 +871,7 @@ void calibratePID(int mode) {
  * at a glance whether the routine finished or ran out of match time.
  */
 void runAutonomous() {
+  claw::onCupClosed(nullptr);  // the driver-only "lift 10 in after a pin" is off in auton
   chassis::startTracking();  // no-op if pre-auton already started it
   cascade::start();             // no-op until a move is commanded
 
