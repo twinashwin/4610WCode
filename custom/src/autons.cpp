@@ -488,12 +488,13 @@ void skills() {
   }
 
   // Out of the loader and into goal A.
-  moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
-  turnToPoint(-49, -29.5, 1, 600);                       // face goal A
+  moveToPoint(-53, y_pos, -1, 650, false);
+  moveLiftDelayed(35, 100, 2000);              // back straight out, no stop
+  turnToPoint(-49.5, -29.5, 1, 600);                       // face goal A
 
-  moveLiftDelayed(35, 0, 2000);                        // start lifting now (background)
+                         // start lifting now (background)
 
-  moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
+  moveToPoint(-49.5, -29.5, 1, 850);                       // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
 
   cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
@@ -511,13 +512,12 @@ void skills() {
   cascade::moveTo(0, 500);                             // lift down
 
   turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
-  claw::stop();                                        // rollers off on the way to the cup row
+  claw::intake();                                        // rollers off on the way to the cup row
 
   // Drive in slowly so it doesn't knock the pin over, swing square to the
   // wall, then intake while easing forward onto the cup.
   moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
-  claw::intake();
   driveTo(6, 250);                        // let the claw pick up the cup
 
   // Leave the wall: turn so the back points down the wall (away from goal A),
@@ -526,8 +526,8 @@ void skills() {
   cascade::moveTo(45, 1500);
   driveTo(-19, 650);
 
-  turnToPoint(-48, -26.5, 1, 550);                       // face goal A
-  moveToPoint(-48, -26.5, 1, 900, true, 8);              // drive in at 8 V
+  turnToPoint(-48.5, -26.5, 1, 550);                       // face goal A
+  moveToPoint(-48.5, -26.5, 1, 900, true, 8);              // drive in at 8 V
 
 
   cascade::moveTo(35, 450, 12, true);                  // lower onto the goal
