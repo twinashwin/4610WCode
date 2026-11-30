@@ -447,7 +447,7 @@ void skills() {
   //   Passes RIGHT of the cup -> make the y less negative.
   driveThroughGrab(-48, -47.25, 6, 9, 900, 9);
 
-  turnToPoint(-50, -29.5, 1, 700);                       // face goal A
+  turnToPoint(-50, -29.5, 1, 700);                     // face goal A
   cascade::moveTo(25, 1500);                           // lift while driving
   moveToPoint(-50, -29.5, 1, 1000, true, 7);           // 7 V so it doesn't bounce off; touching spot + 1 in
 
@@ -488,13 +488,11 @@ void skills() {
   }
 
   // Out of the loader and into goal A.
-  moveToPoint(-53, y_pos, -1, 650, false);
-  moveLiftDelayed(35, 100, 2000);              // back straight out, no stop
-  turnToPoint(-49, -29.5, 1, 600);                       // face goal A
+  moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
+  turnToPoint(-49, -29.5, 1, 600);                     // face goal A
+  moveLiftDelayed(35, 0, 2000);                        // start lifting now (background)
 
-                         // start lifting now (background)
-
-  moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
+  moveToPoint(-49, -29.5, 1, 850);                     // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
 
   cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
@@ -511,14 +509,14 @@ void skills() {
   driveTo(-10, 550);                                   // back away
   cascade::moveTo(0, 500);                             // lift down
 
-  turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
-  claw::intake();                                        // rollers off on the way to the cup row
+  turnToPoint(-64, -25.75, 1, 520);                    // face the cup row
+  claw::intake();                                      // rollers on the whole way in
 
   // Drive in slowly so it doesn't knock the pin over, swing square to the
-  // wall, then intake while easing forward onto the cup.
+  // wall, then ease forward onto the cup.
   moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
-  driveTo(6, 450);                        // let the claw pick up the cup
+  driveTo(6, 450);                                     // let the claw pick up the cup
 
   // Leave the wall: turn so the back points down the wall (away from goal A),
   // lift, and back up. Clips goal A -> raise the 330 toward 360.
@@ -526,18 +524,17 @@ void skills() {
   cascade::moveTo(45, 1500);
   driveTo(-19, 650);
 
-  turnToPoint(-48, -26.5, 1, 550);                       // face goal A
-  moveToPoint(-48, -26.5, 1, 900, true, 8);              // drive in at 8 V
-
+  turnToPoint(-48, -26.5, 1, 550);                     // face goal A
+  moveToPoint(-48, -26.5, 1, 900, true, 8);            // drive in at 8 V
 
   cascade::moveTo(35, 450, 12, true);                  // lower onto the goal
   claw::score();                                       // let go
 #pragma endregion
 
 
-#pragma region DELIVERY 6 -- loader load onto goal B (stack 1: lift 10, drop 0)
+#pragma region DELIVERY 6 -- loader load onto goal B (stack 1: lift 13, drop 0)
   // ==========================================================================
-  // DELIVERY 6 -- loader load onto goal B (stack 1: lift 10, drop 0)
+  // DELIVERY 6 -- loader load onto goal B (stack 1: lift 13, drop 0)
   //
   // Deliveries 6-10 all go loader -> goal B. Each one: back away from the
   // last goal, into the loader (square up + wall resets), back straight out,
@@ -554,9 +551,9 @@ void skills() {
   // robot doesn't drive far with the lift up (tippy).
   moveLiftDelayed(0, 500, 1500);
   moveToPoint(-50, -48.5, -1, 750, true, 12);          // back away from goal A
-  turnToPoint(-65, -57, 1, 750);                     // face the loader
+  turnToPoint(-65, -57, 1, 750);                       // face the loader
   claw::intake();                                      // intake (rollers run until the next claw command)
-  moveToPoint(-64.5, -58, 1, 750, true, 6);                     // drive into the loader
+  moveToPoint(-64.5, -58, 1, 750, true, 6);            // drive into the loader at 6 V
   {
     // Square up to 270 (facing you), pushing into the loader.
     double err = fmod(270 - getInertialHeading(), 360.0);
@@ -573,12 +570,12 @@ void skills() {
     resetPositionFront();
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
-  }                                        // rollers off before leaving the loader
+  }
 
   moveToPoint(-50, y_pos, -1, 560, false);             // back straight out of the loader
   cascade::moveTo(13, 2000);                           // lift
-  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.18);  // swing onto goal B's line, no settle
-  moveToPoint(-27.5, -47.5, 1, 1100);                    // into goal B: touching spot + 1 in
+  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.2);  // swing onto goal B's line, no settle
+  moveToPoint(-27.5, -47.5, 1, 1100);                  // into goal B: touching spot + 1 in
 
   cascade::moveTo(0, 850, 12, true);                   // lower onto the goal
   claw::score(250, 700);                               // let go (waits >= 250 ms for it to open)
