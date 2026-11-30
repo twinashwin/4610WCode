@@ -518,7 +518,7 @@ void skills() {
   // wall, then intake while easing forward onto the cup.
   moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
-  driveTo(6, 250);                        // let the claw pick up the cup
+  driveTo(6, 450);                        // let the claw pick up the cup
 
   // Leave the wall: turn so the back points down the wall (away from goal A),
   // lift, and back up. Clips goal A -> raise the 330 toward 360.
