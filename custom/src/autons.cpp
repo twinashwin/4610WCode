@@ -488,11 +488,13 @@ void skills() {
   }
 
   // Out of the loader and into goal A.
-  moveToPoint(-53, y_pos, -1, 650, false);             // back straight out, no stop
-  moveLiftDelayed(35, 100, 2000);                      // lift to 35 in 0.1 s from now (background)
-  turnToPoint(-49, -29.5, 1, 600);                     // face goal A
+  moveToPoint(-53, y_pos, -1, 650, false);
+  moveLiftDelayed(35, 100, 2000);              // back straight out, no stop
+  turnToPoint(-49, -29.5, 1, 600);                       // face goal A
 
-  moveToPoint(-49, -29.5, 1, 850);                     // touching spot + 1 in
+                         // start lifting now (background)
+
+  moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
 
   cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
@@ -509,14 +511,14 @@ void skills() {
   driveTo(-10, 550);                                   // back away
   cascade::moveTo(0, 500);                             // lift down
 
-  turnToPoint(-64, -25.75, 1, 520);                    // face the cup row
-  claw::intake();                                      // rollers on the whole way in
+  turnToPoint(-64, -25.75, 1, 520);                       // face the cup row
+  claw::intake();                                        // rollers off on the way to the cup row
 
   // Drive in slowly so it doesn't knock the pin over, swing square to the
-  // wall, then ease forward onto the cup.
-  moveToPoint(-64.5, -25.75, 1, 620, false, 6);        // 6 V, no stop
+  // wall, then intake while easing forward onto the cup.
+  moveToPoint(-64, -25.75, 1, 550, false, 6);          // 6 V, no stop
   swing(270, right, 1, 300, true, 7);
-  driveTo(6, 450);                        // let the claw pick up the cup
+  driveTo(6, 250);                        // let the claw pick up the cup
 
   // Leave the wall: turn so the back points down the wall (away from goal A),
   // lift, and back up. Clips goal A -> raise the 330 toward 360.
@@ -524,8 +526,8 @@ void skills() {
   cascade::moveTo(45, 1500);
   driveTo(-19, 650);
 
-  turnToPoint(-48, -26.5, 1, 550);                     // face goal A
-  moveToPoint(-48, -26.5, 1, 900, true, 8);            // drive in at 8 V
+  turnToPoint(-48, -26.5, 1, 550);                       // face goal A
+  moveToPoint(-48, -26.5, 1, 900, true, 8);              // drive in at 8 V
 
 
   cascade::moveTo(35, 450, 12, true);                  // lower onto the goal
@@ -571,7 +573,7 @@ void skills() {
     resetPositionFront();
     double left_ms = 250 - (Brain.timer(msec) - t0);
     if (left_ms > 0) wait(left_ms, msec);
-  }
+  }                                        // rollers off before leaving the loader
 
   moveToPoint(-50, y_pos, -1, 560, false);             // back straight out of the loader
   cascade::moveTo(10, 2000);                           // lift
