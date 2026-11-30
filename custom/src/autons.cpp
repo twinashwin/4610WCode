@@ -205,110 +205,111 @@ void skills() {
   cascade::zeroHere();
 
   // delivery 1: preload -> goal A
-  cascade::moveTo(10, 2000, 12);
-  moveToPoint(-51, -22, 1, 650, true, 12);
+  cascade::moveTo(13, 2000, 12);
+  moveToPoint(-51, -22, 1, 750, true, 12);
   cascade::moveTo(0, 150, 12, true);
   claw::score();
 
   // delivery 2: cup (-24, -24) -> goal A
   swing(180, right, -1, 200, false, 12);
-  driveTo(-6, 400, false, 12, 2);
+  driveTo(-6, 400);
   thread zero_lift(zeroLiftInBackground);
   claw::open();
-  turnToPoint(-24, -24, 1, 450, false);
-  driveThroughGrab(-30.4, -22, 7, 9, 650, 5);
+  turnToPoint(-24, -24, 1, 450);
+  driveThroughGrab(-30.4, -22, 7, 9, 850, 0);
 
-  turnToPoint(-48, -26, 1, 600, false);
-  cascade::moveTo(20, 2000);
-  moveToPoint(-47.5, -26, 1, 590);
+  turnToPoint(-48, -25.75, 1, 600);
+  cascade::moveTo(16, 2000);
+  moveToPoint(-47.5, -25.75, 1, 800);
   cascade::moveTo(10, 300, 12, true);
   claw::score();
 
   // delivery 3: cup (-48, -48) -> goal A
-  driveTo(-10, 430, false, 12, 2);
+  driveTo(-10, 430);
   cascade::moveTo(0, 500);
   claw::open();
-  turnToPoint(-48, -47.5, 1, 320, false);
-  driveThroughGrab(-48, -47.25, 6, 9, 900, 9);
+  turnToPoint(-48, -47.5, 1, 320);
+  driveThroughGrab(-48, -47.5, 6, 9, 900, 4);
 
-  turnToPoint(-50, -29.5, 1, 700, false);
+  turnToPoint(-50, -29.25, 1, 700);
   cascade::moveTo(25, 1500);
-  moveToPoint(-50, -29.5, 1, 1000, true, 7);
+  moveToPoint(-50, -29.25, 1, 1000, true, 7);
   cascade::moveTo(15, 200, 12, true);
   claw::score();
 
   // delivery 4: loader -> goal A
-  moveToPoint(-53, -46, -1, 840, false, 12);
+  moveToPoint(-53, -46, -1, 840, true, 12);
   cascade::moveTo(0, 500);
-  turnToPoint(-62.5, -56, 1, 450, false);
+  turnToPoint(-62.5, -55, 1, 450);
   claw::intake();
-  moveToPoint(-62.5, -56, 1, 550);
+  moveToPoint(-62.5, -55, 1, 600);
   squareUp(270, 400);
   loaderReset();
 
-  moveToPoint(-53, y_pos, -1, 650, false);
-  turnToPoint(-49, -29.5, 1, 600, false);
+  moveToPoint(-53, y_pos, -1, 650);
+  turnToPoint(-48.25, -28, 1, 600);
   moveLiftDelayed(35, 0, 2000);
-  moveToPoint(-49, -29.5, 1, 850);
+  moveToPoint(-48.25, -28.5, 1, 850);
   wait(100, msec);
   cascade::moveTo(30, 300, 11, true);
   claw::score();
 
   // delivery 5: near-wall cup row -> goal A
-  driveTo(-10, 550, false, 12, 2);
+  driveTo(-10, 550);
   cascade::moveTo(0, 500);
-  turnToPoint(-64, -25.75, 1, 520, false);
+  turnToPoint(-64, -25.4, 1, 520);
   claw::intake();
-  moveToPoint(-64, -25.75, 1, 550, false, 6);
+  moveToPoint(-64, -25.4, 1, 700, false, 6);
   swing(270, right, 1, 300, true, 7);
   driveTo(6, 450);
 
-  turnToAngle(330, 500, false);
+  turnToAngle(330, 500);
   cascade::moveTo(45, 1500);
-  driveTo(-19, 650, false, 12, 2);
-  turnToPoint(-48, -26.5, 1, 550, false);
-  moveToPoint(-48, -26.5, 1, 900, true, 8);
+  driveTo(-19, 650);
+  turnToPoint(-47, -26.25, 1, 550);
+  moveToPoint(-47, -26.25, 1, 900, true, 8);
   cascade::moveTo(35, 450, 12, true);
   claw::score();
 
   // delivery 6: loader -> goal B, stack 1
   moveLiftDelayed(0, 500, 1500);
-  moveToPoint(-50, -48.5, -1, 750, false, 12);
-  turnToPoint(-65, -57, 1, 750, false);
+  moveToPoint(-50, -48.5, -1, 750, true, 12);
+  turnToPoint(-65, -57, 1, 750);
   claw::intake();
-  moveToPoint(-64.5, -58, 1, 600, true, 6);
+  moveToPoint(-64.5, -57.75, 1, 750, true, 6);
   squareUp(270, 400);
+  claw::stop();
   loaderReset();
 
   moveToPoint(-50, y_pos, -1, 560, false);
   cascade::moveTo(13, 2000);
-  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.2);
-  moveToPoint(-27.5, -47.5, 1, 1100);
+  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.25);
+  moveToPoint(-27.3, -46, 1, 1100);
   cascade::moveTo(0, 850, 12, true);
   claw::score(250, 700);
 
   // delivery 7: right-wall cup -> goal B, stack 2
-  driveTo(-10, 550, false, 12, 2);
+  driveTo(-10, 550);
   cascade::moveTo(0, 500);
-  turnToPoint(-25.75, -64, 1, 520, false);
+  turnToPoint(-24.5, -63, 1, 520);
   claw::intake();
-  moveToPoint(-25.75, -64, 1, 550, false, 6);
+  moveToPoint(-24.5, -63, 1, 700, false, 6);
   swing(180, left, 1, 300, true, 7);
   driveTo(6, 450);
 
-  turnToAngle(120, 500, false);
+  turnToAngle(120, 500);
   cascade::moveTo(20, 1500);
-  driveTo(-19, 650, false, 12, 2);
-  turnToPoint(-26.5, -48, 1, 550, false);
+  driveTo(-19, 650);
+  turnToPoint(-26.5, -48, 1, 550);
   moveToPoint(-26.5, -48, 1, 900, true, 8);
   cascade::moveTo(10, 450, 12, true);
   claw::score();
 
   // delivery 8: loader -> goal B, stack 3
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 700, false, 12, 3);
+  driveTo(-12, 700);
   claw::intake();
-  turnToPoint(-61.5, -58, 1, 900, false);
+  turnToPoint(-61.5, -58, 1, 900);
   moveToPoint(-61.5, -58, 1, 1000);
   loaderReset();
 
@@ -373,8 +374,8 @@ void skills() {
   loaderReset();
 
   moveToPoint(-24, -58, -1, 1000, false);
-  moveToPoint(0, -58, -1, 1000, false);
-  turnToAngle(0, 800, false);
+  moveToPoint(0, -58, -1, 1000);
+  turnToAngle(0, 800);
   driveTo(-20, 600);
 
   cascade::moveTo(20, 1500);
