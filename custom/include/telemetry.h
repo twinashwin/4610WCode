@@ -65,8 +65,8 @@ void motionTick(double err, double out, double head_target, double hout,
                 double left_v, double right_v);
 
 // Close the capture and print the summary. `reason` is which exit fired.
-// When `exit` is true this waits 150 ms first so the final pose is read after
-// the robot has stopped rolling.
+// The final pose is read the instant the move ends, without waiting for the
+// robot to stop rolling.
 void motionEnd(const char* reason, bool exit);
 
 // ----------------------------------------------------------------------------
@@ -95,8 +95,7 @@ void turnPointTick(double target_deg, double heading, double err_rate,
                    double p, double i, double d, double out, double cmd);
 
 // Close the capture and print the summary. Call AFTER stopping the chassis and
-// BEFORE releasing is_turning: it waits 150 ms to measure the coast with nothing
-// else driving, then reads the target off the settled pose.
+// BEFORE releasing is_turning. It reads the pose at once (no coast wait).
 void turnPointEnd(const char* reason);
 
 // ----------------------------------------------------------------------------

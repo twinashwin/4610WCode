@@ -346,9 +346,9 @@ void follow(const Trajectory& tr, double time_limit_msec, bool exit,
   telemetry::motionEnd(exit_reason, exit);
   motion::stopWhenEnd();
 
-  // Recorded after motionEnd, which waits 150 ms for the robot to stop rolling
-  // when exit is true -- so final_pos_err is the settled miss, not the miss at
-  // the instant the loop broke.
+  // Recorded after motionEnd. motionEnd no longer waits for the robot to stop
+  // rolling (its 150 ms settle was removed 2026-11-26), so final_pos_err is the
+  // miss at the instant the loop broke, not the settled miss.
   last_stats.rms_cross = (cross_n > 0) ? sqrt(cross_sum2 / cross_n) : 0;
   last_stats.max_cross = cross_max;
   last_stats.final_pos_err = hypot(tr.s[tr.n-1].x - x_pos, tr.s[tr.n-1].y - y_pos);

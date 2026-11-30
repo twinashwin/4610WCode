@@ -466,7 +466,7 @@ static MotorRow motor_rows[] = {
   {"Cascade M", 13, &mid_cascade},
   {"Cascade R", 20, &right_cascade},
   {"Cascade H", 12, &half_cascade},
-  {"Claw",  8, &claw_motor},
+  {"Claw",  7, &claw_motor},
 };
 static const int MOTOR_ROWS = sizeof(motor_rows) / sizeof(motor_rows[0]);
 
@@ -485,7 +485,7 @@ static SensorRow sensor_rows[] = {
   {"Rot horiz", 16, [] { return horizontal_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", horizontal_tracker.position(degrees)); }},
-  {"Rot vert", 17, [] { return vertical_tracker.installed(); },
+  {"Rot vert", 19, [] { return vertical_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", vertical_tracker.position(degrees)); }},
 
@@ -493,13 +493,13 @@ static SensorRow sensor_rows[] = {
    [](char* b, int n) { snprintf(b, n, "%.0f mm", front_sensor.objectDistance(mm)); }},
   {"Dist left", 14, [] { return left_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", left_sensor.objectDistance(mm)); }},
-  {"Dist right", 7, [] { return right_sensor.installed(); },
+  {"Dist right", 8, [] { return right_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", right_sensor.objectDistance(mm)); }},
   {"Dist back", 15, [] { return back_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", back_sensor.objectDistance(mm)); }},
   {"Toggle 1", 11, [] { return toggle_sensor1.installed(); },
    [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor1.hue()); }},
-  {"Toggle 2", 19, [] { return toggle_sensor2.installed(); },
+  {"Toggle 2", 5, [] { return toggle_sensor2.installed(); },
    [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor2.hue()); }},
 };
 static const int SENSOR_ROWS = sizeof(sensor_rows) / sizeof(sensor_rows[0]);

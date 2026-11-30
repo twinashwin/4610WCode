@@ -451,11 +451,11 @@ double stall_timeout_msec = 350;
 // capture to take when a move is landing in the wrong place -- see the drive
 // motion log section of telemetry.cpp for what the columns mean.
 //
-// TURN THIS OFF AT A COMPETITION. While it is on, every move that stops (i.e.
-// exit = true) spends an extra 150 ms settling so the final error is measured
-// after the robot has actually stopped rolling rather than mid-coast. That is
-// 150 ms of auton time per move, and the printing itself costs loop time.
-bool motion_log = true;  // 2026-11-26: on again; its 150 ms pauses were removed from telemetry.cpp
+// It no longer pauses the robot (the 150 ms settle after each move and turn
+// was removed 2026-11-26), so the final error is measured the instant a move
+// ends, mid-coast. The printing still costs loop time: consider turning it off
+// at a competition.
+bool motion_log = true;
 
 // ============================================================================
 // Motion loop and slew
