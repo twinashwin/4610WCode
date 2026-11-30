@@ -447,9 +447,9 @@ void skills() {
   //   Passes RIGHT of the cup -> make the y less negative.
   driveThroughGrab(-48, -47.25, 6, 9, 900, 9);
 
-  turnToPoint(-50, -29.5, 1, 700);                       // face goal A
+  turnToPoint(-49.5, -29, 1, 700);                       // face goal A
   cascade::moveTo(25, 1500);                           // lift while driving
-  moveToPoint(-50, -29.5, 1, 1000, true, 7);           // 7 V so it doesn't bounce off; touching spot + 1 in
+  moveToPoint(-49.5, -29, 1, 1000, true, 7);           // 7 V so it doesn't bounce off; touching spot + 1 in
 
   cascade::moveTo(15, 200, 12, true);                  // lower onto the goal
   claw::score();                                       // let go
@@ -490,11 +490,11 @@ void skills() {
   // Out of the loader and into goal A.
   moveToPoint(-53, y_pos, -1, 650, false);
   moveLiftDelayed(35, 100, 2000);              // back straight out, no stop
-  turnToPoint(-49, -29.5, 1, 600);                       // face goal A
+  turnToPoint(-48.5, -29.5, 1, 600);                       // face goal A
 
                          // start lifting now (background)
 
-  moveToPoint(-49, -29.5, 1, 850);                       // touching spot + 1 in
+  moveToPoint(-48.5, -29.5, 1, 850);                       // touching spot + 1 in
   wait(100, msec);                                     // settle before the drop
 
   cascade::moveTo(30, 300, 11, true);                  // lower onto the goal
