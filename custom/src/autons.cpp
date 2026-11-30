@@ -556,7 +556,7 @@ void skills() {
   moveToPoint(-50, -48.5, -1, 750, true, 12);          // back away from goal A
   turnToPoint(-65, -57, 1, 750);                     // face the loader
   claw::intake();                                      // intake (rollers run until the next claw command)
-  moveToPoint(-64.5, -57, 1, 750, true, 6);                     // drive into the loader
+  moveToPoint(-64.5, -58, 1, 750, true, 6);                     // drive into the loader
   {
     // Square up to 270 (facing you), pushing into the loader.
     double err = fmod(270 - getInertialHeading(), 360.0);
