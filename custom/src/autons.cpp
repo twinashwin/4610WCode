@@ -388,6 +388,50 @@ void skills() {
  * sawp
  */
 void sawp() {
+  printf("# sawp: built %s %s\n", __DATE__, __TIME__);
+
+  setPos(-68, -6, 90);
+  resetPositionBack();
+  cascade::zeroHere();
+
+  // delivery 1: preload -> goal A
+  cascade::moveTo(13, 2000, 12);
+  moveToPoint(-51, -22, 1, 750, true, 12);
+  cascade::moveTo(0, 150, 12, true);
+  claw::score();
+
+  //
+/*
+  // delivery 2: cup (-24, -24) -> goal A
+  swing(180, right, -1, 200, false, 12);
+  driveTo(-6, 400);
+  thread zero_lift(zeroLiftInBackground);
+  claw::open();
+  turnToPoint(-24, -24, 1, 450);
+  driveThroughGrab(-30.4, -22, 7, 9, 850, 0)
+
+  turnToPoint(-48, -25.75, 1, 600);
+  cascade::moveTo(16, 2000);
+  moveToPoint(-47.5, -25.75, 1, 800);
+  cascade::moveTo(10, 300, 12, true);
+  claw::score();
+
+  // delivery 3: cup (-48, -48) -> goal B
+  driveTo(-10, 430);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-48, -47.5, 1, 320);
+  driveThroughGrab(-48, -47.5, 6, 9, 900, 4);
+  //idk if this works yet
+  cascade::moveTo(20, 1500);
+  driveTo(-19, 650);
+  turnToPoint(-26.5, -48, 1, 550);
+  moveToPoint(-26.5, -48, 1, 900, true, 8);
+  cascade::moveTo(10, 450, 12, true);
+  claw::score();
+  
+  //delivery 4: 
+*/
 }
 
 /*
