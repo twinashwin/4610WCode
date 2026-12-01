@@ -23,9 +23,15 @@ namespace autons {
 // the lift to 8 in once the claw reports shut. Returns once the claw reports
 // shut (800 ms cap) with the lift moving, so the next turn has a held cup.
 // Uses stopNextMoveWhen() as a per-tick hook; it never ends the move early.
+//
+// exit = false CHAINS, like moveToPoint(): the drive doesn't brake at the end
+// and this returns at once, so the next move (the turn to the goal) starts
+// while the claw may still be shutting. The wait for "shut" and the lift to
+// 8 in then run on their own thread, and step aside if the routine commands
+// the lift in the meantime.
 void driveThroughGrab(double cup_x, double cup_y, double past_in,
                       double max_volts, double time_limit_msec,
-                      double early_in = 3.0);
+                      double early_in = 3.0, bool exit = true);
 
 // ===== Lift in the background =====
 

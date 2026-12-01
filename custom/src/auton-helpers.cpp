@@ -12,6 +12,7 @@
 #include "subsystems/cascade.h"
 #include "subsystems/claw.h"
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 
 namespace autons {
@@ -31,7 +32,8 @@ static double grab_lift_in = 8.0;   // lift this high once the claw is shut, so
 static double grab_end_x = 0, grab_end_y = 0;  // where the robot slows to a stop
 static double grab_past_in = 0;                // how far past the cup that is
 static bool grab_closed = false;   // claw told to close (intake) yet?
-static bool grab_lifted = false;   // lift started yet?
+static volatile bool grab_lifted = false;  // lift started yet? (also read and
+                                           // set by liftWhenShutWorker)
 
 // Once the claw REPORTS shut, start the lift up (not blocking). Checking "not
 // Closing" instead would lift at once: on the tick intake() is called the
@@ -63,9 +65,33 @@ static bool closeOnCup() {
   return false;
 }
 
+// Wait for the claw to REPORT shut, 800 ms at most.
+static void waitForShut() {
+  double t0 = Brain.timer(msec);
+  while (Brain.timer(msec) - t0 < 800) {
+    claw::State st = claw::state();
+    if (st == claw::State::Intaking || st == claw::State::Closed) break;
+    wait(10, msec);
+  }
+}
+
+// Chained grabs: the same wait-then-lift as a stopping grab, on its own thread
+// so the next move starts at once. `p` is cascade::commandCount() as the drive
+// ended. If the lift has been commanded since -- the routine's own
+// cascade::moveTo() after the turn -- that command wins and this does nothing.
+static void liftWhenShutWorker(void* p) {
+  int count_at_end = (int)(intptr_t)p;
+  waitForShut();
+  if (grab_lifted || cascade::commandCount() != count_at_end) return;
+  cascade::moveTo(grab_lift_in, 1000);
+  grab_lifted = true;
+  printf("# drive-through grab: claw shut after the drive, lifting to %.1f in\n",
+         grab_lift_in);
+}
+
 void driveThroughGrab(double cup_x, double cup_y, double past_in,
                       double max_volts, double time_limit_msec,
-                      double early_in) {
+                      double early_in, bool exit) {
   grab_early_in = early_in;
   claw::open();
   double dx = cup_x - x_pos, dy = cup_y - y_pos;
@@ -78,19 +104,20 @@ void driveThroughGrab(double cup_x, double cup_y, double past_in,
   grab_lifted = false;
 
   stopNextMoveWhen(closeOnCup);
-  moveToPoint(grab_end_x, grab_end_y, 1, time_limit_msec, true, max_volts);
+  moveToPoint(grab_end_x, grab_end_y, 1, time_limit_msec, exit, max_volts);
 
   if (!grab_closed) {  // ran out of time before reaching the cup
     claw::intake();
     grab_closed = true;
     printf("# drive-through grab: move ended before the cup, intaking anyway\n");
   }
-  double t0 = Brain.timer(msec);
-  while (Brain.timer(msec) - t0 < 800) {
-    claw::State st = claw::state();
-    if (st == claw::State::Intaking || st == claw::State::Closed) break;
-    wait(10, msec);
+  if (!exit) {
+    if (!grab_lifted) {
+      new thread(liftWhenShutWorker, (void*)(intptr_t)cascade::commandCount());
+    }
+    return;
   }
+  waitForShut();
   if (!grab_lifted) {
     cascade::moveTo(grab_lift_in, 1000);
     grab_lifted = true;

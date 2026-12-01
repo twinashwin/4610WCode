@@ -345,6 +345,7 @@ void dropUntilStopped(double height_in, double speed1, double speed2,
 }
 
 bool isMoving() { return moving; }
+int commandCount() { return cmd_gen; }
 bool wasCancelled() { return cancelled; }
 double targetHeight() { return target_in; }
 bool isTimedMove() { return timed_move; }

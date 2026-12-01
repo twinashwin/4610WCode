@@ -151,6 +151,11 @@ void cancelMove();
 // A move owns the motors right now.
 bool isMoving();
 
+// Goes up by one with every move command (moveTo, moveToDeg, moveBy,
+// moveFor). Read it, and later compare, to ask "has anyone commanded the lift
+// since?" -- driveThroughGrab()'s background lift uses it to step aside.
+int commandCount();
+
 // The last move was cancelled by cancelMove() -- a driver bumper, normally --
 // rather than ending on its own. Stays true until the next move is commanded,
 // so a caller polling isMoving() can tell "my move finished" from "the driver

@@ -44,9 +44,13 @@ The code is `skills()` in `custom/src/autons.cpp`. The helpers it calls (`driveT
 
 ## Tuning notes
 
-**Drive-through grabs (deliveries 2 and 3).** The call is `driveThroughGrab(aim x, aim y, inches past, max volts, time limit, close-early inches)`. The robot drives *through* the cup instead of stopping on it, intakes once it is within the close-early distance, and starts lifting to 8 in once the claw reports shut. For delivery 3: if the robot passes **left** of the cup, make the aim y more negative; if it passes **right**, make it less negative.
+**Drive-through grabs (deliveries 2 and 3).** The call is `driveThroughGrab(aim x, aim y, inches past, max volts, time limit, close-early inches, exit)`. The robot drives *through* the cup instead of stopping on it, intakes once it is within the close-early distance, and starts lifting to 8 in once the claw reports shut. For delivery 3: if the robot passes **left** of the cup, make the aim y more negative; if it passes **right**, make it less negative.
 
-**Delivery 2** leaves goal A without stopping: it swings back to 180 on the right side, backs up 6 in, and turns to the cup. Meanwhile `zeroLiftInBackground` re-zeroes the lift on its bottom stop.
+The last argument, `exit`, defaults to `true`: the robot stops, then waits for the claw to report shut. With `false`, as in deliveries 2 and 3, the grab **chains**: the drive doesn't brake, the turn to the goal starts at once, and the lift to 8 in happens in the background once the claw is shut. If the routine commands the lift first, the routine's lift move wins.
+
+**Delivery 2:** the robot swings back to 180 on the right side, then backs up 8 in. From there every step chains into the next without stopping: the back-up into `turnToAngle(110)`, the turn into the drive-through grab, and the grab into the turn to goal A. Meanwhile `zeroLiftInBackground` re-zeroes the lift on its bottom stop. The 110 is estimated from the path geometry, not read off a log.
+
+**Delivery 3:** the 10 in back-up off goal A chains into the turn to the cup, the turn into the drive-through grab, and the grab into the turn to goal A.
 
 **Delivery 3** drives into goal A at 7 V so it doesn't bounce off.
 
