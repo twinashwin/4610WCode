@@ -328,9 +328,6 @@ void swing(double swing_angle, vex::turnType drive_side, double drive_direction,
  * - x, y: Coordinates of the target point.
  * - direction: Direction to face the point (1 for forward, -1 for backward).
  * - time_limit_msec: Maximum time allowed for the turn (in milliseconds).
- * - exit: true (the default) settles on the heading and stops. false chains,
- *   the same way turnToAngle() does: it ends the moment the heading reaches
- *   the point, still turning, and hands straight off to the next move.
  * - max_output: volts, the cap on each side. Defaults to 12, which is what this
  *   function effectively ran at before it had the parameter -- it commanded the
  *   PID output raw, and at turn_kp = 0.4 a 180 degree error asks for 72 V. The
@@ -338,7 +335,7 @@ void swing(double swing_angle, vex::turnType drive_side, double drive_direction,
  *   robot never received, and there was no way to ask for a gentler turn the way
  *   turnToAngle() and swing() allow.
  */
-void turnToPoint(double x, double y, int direction, double time_limit_msec, bool exit, double max_output) {
+void turnToPoint(double x, double y, int direction, double time_limit_msec, double max_output) {
   stopChassis(vex::brakeType::coast); // Stop chassis before turning
   is_turning = true;                  // Set turning state
   double add = 0;
@@ -370,18 +367,9 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, bool
   double previous_heading = 0;
   int index = 1;
   stallReset();
-  // Chained (exit = false): which way it is sweeping, fixed at the start. It
-  // ends the first tick the heading reaches the (live) target.
-  bool sweeping_right = getInertialHeading() < turn_angle;
-  while (Brain.timer(msec) - start_time <= time_limit_msec) {
+  while (!pid.targetArrived() && Brain.timer(msec) - start_time <= time_limit_msec) {
     // Continuously update target as robot moves
     double target = normalizeTarget(radToDeg(atan2(x - x_pos, y - y_pos)) + add);
-    if (exit) {
-      if (pid.targetArrived()) break;
-    } else {
-      double h = getInertialHeading();
-      if (sweeping_right ? h >= target : h <= target) { exit_reason = "swept"; break; }
-    }
     pid.setTarget(target);
     current_heading = getInertialHeading();
     output = pid.update(current_heading);
@@ -391,11 +379,6 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, bool
     index++;
     previous_heading = current_heading;
 
-    // Chained: floor the magnitude so it never crawls into the hand-off.
-    if (!exit) {
-      if (output > 0 && output < min_output) output = min_output;
-      else if (output < 0 && output > -min_output) output = -min_output;
-    }
     // Symmetric clamp, as turnToAngle's settling branch and swing() both do.
     if(output > max_output) output = max_output;
     else if(output < -max_output) output = -max_output;
@@ -412,7 +395,7 @@ void turnToPoint(double x, double y, int direction, double time_limit_msec, bool
     wait(motion_tick_msec, msec);
   }
   if (!exit_reason) exit_reason = pid.targetArrived() ? "arrived" : "timeout";
-  if (exit) stopChassis(vex::hold); // Stop at end (chained: keep turning into the next move)
+  stopChassis(vex::hold); // Stop at end
   telemetry::turnPointEnd(exit_reason);  // before is_turning drops: see telemetry.h
   correct_angle = getInertialHeading(); // Update global heading
   is_turning = false;                   // Reset turning state

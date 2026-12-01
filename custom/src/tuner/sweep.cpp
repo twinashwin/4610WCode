@@ -70,8 +70,8 @@ static SweepResult runTrial(double p1, double p2, const char* n1, const char* n2
 // ============================================================================
 
 void sweepRamsete() {
-  // The per-tick CSV perturbs the very loop being scored. Off for the
-  // duration.
+  // The per-tick CSV perturbs the very loop being scored, and motionEnd's
+  // 150 ms settle adds up over seven trials. Off for the duration.
   bool saved_log = motion_log;
   Follower saved_follower = path_follower;
   double saved_b = ramsete_b, saved_zeta = ramsete_zeta;

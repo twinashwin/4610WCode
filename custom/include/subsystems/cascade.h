@@ -13,15 +13,15 @@
 /*  blue cascade motor's degrees, the unit the toggle macro and the two end    */
 /*  stops are set in. Raising the lift means spin(reverse, ...) on all four.   */
 /*                                                                            */
-/*  ZEROED at power-on with the lift DOWN (pre-auton), and again only by       */
-/*  zeroHere() / zeroAtBottom(), which skills calls. A re-zero with the lift   */
-/*  up moves the floor up with it and lets the lift drive past the real one.   */
-/*  If the robot was powered on raised, power-cycle it down.                   */
+/*  ZEROED ONCE, at power-on, with the lift DOWN. pre-auton resets the four    */
+/*  encoders and nothing else ever does: a re-zero with the lift up would     */
+/*  move the floor up with it and let the winch drive past the real one. If    */
+/*  the robot was powered on raised, power-cycle it down.                      */
 /*                                                                            */
 /*  12 V UNLESS A MOVE ASKS FOR LESS. Every move takes a `volts` argument,     */
 /*  default 12, for when a slower lift is worth more than a fast one. The      */
-/*  driver's L2 (up) is 12 V and L1 (down) 8 V. Too few volts going up and the */
-/*  lift stalls against gravity and the move ends on its time limit.           */
+/*  driver's bumpers are always 12 V. Too few volts going up and the lift      */
+/*  stalls against gravity and the move ends on its time limit.                */
 /*                                                                            */
 /*  THE BOTTOM IS THE ANTI-BACKDRIVE. The lift hangs on a string wound on a    */
 /*  winch. Once the lift is resting on the floor, further winch rotation pays  */
@@ -32,8 +32,7 @@
 /*  moves and the driver's L1 alike, and holds there instead. The ONE          */
 /*  exception is a moveToDeg() with belowFloor set: the toggle macro's stroke, */
 /*  which spins the winch past the floor on purpose, to its own target and     */
-/*  back (macros.h). (Written for the string winch. Since 2026-11-26 the lift  */
-/*  is a CHAIN with a bottom hard stop, and cascade_bottom_deg is -INFINITY.)  */
+/*  back (macros.h).                                                           */
 /*                                                                            */
 /*  THE TOP IS THE SAME RULE THE OTHER WAY: every up command at or above       */
 /*  cascade_top_deg is refused and the lift holds, so nothing drives it into   */
@@ -127,7 +126,7 @@ void moveToDeg(double deg, double toleranceDeg, double timeLimitMsec,
 // stall (or timeLimitMsec), then zero the encoders there. BLOCKING. Only safe
 // because the cascade is now a CHAIN with a hard stop (2026-11-26); on the old
 // string winch this would have unwound the string. skills() runs it in a
-// background thread right after delivery 1.
+// thread at the start of the auton.
 void zeroAtBottom(double volts = 4, double timeLimitMsec = 800);
 
 // Reset the lift's zero where it is now, WITHOUT moving it. Use only when the
@@ -150,11 +149,6 @@ void cancelMove();
 
 // A move owns the motors right now.
 bool isMoving();
-
-// Goes up by one with every move command (moveTo, moveToDeg, moveBy,
-// moveFor). Read it, and later compare, to ask "has anyone commanded the lift
-// since?" -- driveThroughGrab()'s background lift uses it to step aside.
-int commandCount();
 
 // The last move was cancelled by cancelMove() -- a driver bumper, normally --
 // rather than ending on its own. Stays true until the next move is commanded,
