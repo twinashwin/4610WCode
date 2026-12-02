@@ -58,8 +58,9 @@ const char* name(Routine id);
 
 // ===== The routines themselves =====
 
-// The ten selector slots, in table order. All empty until written; the
-// routines they replaced are in archive/custom/src/autons-2026-11-16.cpp.
+// The ten selector slots, in table order. skills() is written (route and
+// tuning notes in docs/skills.md); the other nine are empty until written, and
+// the routines they replaced are in archive/custom/src/autons-2026-11-16.cpp.
 void skills();         // programming skills
 void sawp();           // solo autonomous win point
 void closeWallCups();  // close quadrant: 2 wall cups

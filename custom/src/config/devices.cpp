@@ -112,11 +112,15 @@ inertial inertial_sensor = inertial(PORT1);
 // The odom pods. Odometry wants + for the robot moving forward (vertical) and
 // right (horizontal). Measured 2026-11-16 on the brain's own device screen,
 // which ignores these flags: the horizontal pod reads NEGATIVE pushed right,
-// so it is reversed; the vertical reads positive pushed forward, so it is not.
-// Flipping a flag flips the sign of that pod's *_tracker_dist_from_center in
-// config/tuning.cpp too -- both were flipped together that day.
+// so it is reversed. Flipping a flag flips the sign of that pod's
+// *_tracker_dist_from_center in config/tuning.cpp too -- both were flipped
+// together that day.
+//
+// 2026-11-26: the vertical pod moved from 17 (bad port) to 19 and was set
+// reversed (the log showed it counting backwards). Its dist_from_center was
+// NOT flipped with it -- re-run Tune: Odom to confirm the sign.
 rotation horizontal_tracker = rotation(PORT16, true);
-rotation vertical_tracker = rotation(PORT19, true);   // moved from 17 (bad port) on 2026-11-26; reversed: log showed it counting backwards
+rotation vertical_tracker = rotation(PORT19, true);
 
 // The four wall distance sensors feed the library's resetPosition*() and MCL.
 // Mounting offsets are in config/tuning.cpp.
