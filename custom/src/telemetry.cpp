@@ -338,8 +338,9 @@ void motionTick(double err, double out, double head_target, double hout,
 }
 
 void motionEnd(const char* reason, bool exit) {
-  // Close the scoring record first, before the CSV's final-pose printing
-  // below, so the move's elapsed time is the move's alone.
+  // Close the scoring record first, before the 150 ms settle wait below -- that
+  // wait belongs to the CSV's final-pose reading, and charging it to the move's
+  // elapsed time would make every logged move look slower than it was.
   if (stats_active) {
     stats_active = false;
     move_stats.elapsed_msec = Brain.timer(msec) - stats_start;
@@ -357,10 +358,14 @@ void motionEnd(const char* reason, bool exit) {
   motion_active = false;
   double elapsed = Brain.timer(msec) - motion_start;
 
-  // The pose is read the instant the move ends, so it is where the robot was
-  // when the loop gave up, not where it parked: expect a stopping move to
-  // coast a little past this. There used to be a 150 ms settle wait here
-  // (removed 2026-11-26: it paused the robot after every stopping move).
+  // Read the pose AFTER the robot has stopped rolling. Sampling the instant the
+  // loop breaks measures where the robot was when it gave up, not where it
+  // parked, and the difference is most of what a miss looks like on the field.
+  // Only for moves that stop: a chained move is meant to still be moving here,
+  // and waiting would inject a pause into the sequence.
+  // 2026-11-26: the 150 ms settle wait was removed -- it paused the robot
+  // after every stopping move. The pose below is read the instant the move ends.
+  // if (exit) wait(150, msec);
 
   double h = getInertialHeading();
   if (!motion_log_csv) {
@@ -570,9 +575,10 @@ void turnPointEnd(const char* reason) {
   double exit_h = getInertialHeading();
   double exit_w = robot_omega_deg_s;
 
-  // No coast wait: the 150 ms one that was here paused the robot after every
-  // turn (removed 2026-11-26), so the "settled pose" below is read at once and
-  // "coasted" reads about 0.
+  // Watch the robot stop. The caller still holds is_turning, so the heading
+  // hold is not driving and anything the heading does now is pure coast.
+  // 2026-11-26: 150 ms wait removed (it paused the robot after every turn).
+  // wait(150, msec);
 
   double h = getInertialHeading();
   double tgt = normalizeTarget(

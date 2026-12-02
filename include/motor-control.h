@@ -70,9 +70,7 @@ void trackNoOdomWheel();
 void trackXYOdomWheel();
 void trackXOdomWheel();
 void trackYOdomWheel();
-// exit = false chains, like turnToAngle(): ends the moment it faces the point,
-// still turning, and hands off to the next move.
-void turnToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12);
+void turnToPoint(double x, double y, int dir, double time_limit_msec, double max_output = 12);
 // swing() until facing (x, y): drive_side moves, the other side holds, and the
 // robot takes the short way round. dir is 1 front toward the point, -1 back.
 void swingToPoint(double x, double y, int dir, vex::turnType drive_side, double time_limit_msec, bool exit = true, double max_output = 12);

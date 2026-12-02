@@ -70,7 +70,7 @@ The intake, the color sorter, every pneumatic (claw pistons, pin swap, wing) and
 |---|---|---|
 | Sticks | Normalized split arcade: left stick up/down drives (Axis3), right stick left/right turns (Axis1), deadbanded. Same directions as auton | `subsystems/chassis.cpp` |
 | **L2** | Cascade up, 12 V; refused at the top | `subsystems/cascade.cpp` |
-| **L1** | Cascade down, 8 V; refused at the bottom | `subsystems/cascade.cpp` |
+| **L1** | Cascade down, 12 V; refused at the bottom | `subsystems/cascade.cpp` |
 | **R2** | Ratchet claw, one press each, alternating between two states. **OPEN:** constantly opening; stops and holds once the motor's torque stays over `claw_open_stop_torque_nm` (all the way open). **INTAKE:** closes, then runs the rollers until the next press. Every stop holds | `subsystems/claw.cpp` |
 | **B** | Toggle macro, on/off. Lift to 0° (±22° coming down) and look. While neither `toggle_sensor1` nor `toggle_sensor2` sees our alliance color and at least one sees red, yellow or blue: spin the winch out to −200 lift degrees, past the floor on purpose, and back to 0° — one flip of the toggle — then look again. Only looks at 0°. Holds still at 0° while either sees our color, or neither sees any of the three. Stroke, speeds and limits are `toggle_*` in `config/tuning.cpp`. Driver control only | `macros.cpp` |
 | **X** | Print the current pose to the console | `macros.cpp` |
@@ -110,8 +110,6 @@ custom/
     tuner/                   on-field characterization and gain search
     macros.h                 driver button macros
     autons.h                 autonomous routines
-    auton-helpers.h          building blocks the routines share (drive-through
-                             grab, background lift moves, loader reset)
     selector.h               pre-match alliance + routine picker
     telemetry.h              debug screen and logging
   src/                       one .cpp per header above, plus:
@@ -143,9 +141,7 @@ Every file opens with a header block explaining what it owns and anything you ne
 2. Declare it in `autons.h`, write it in `autons.cpp`.
 3. Add one row to the `table[]` at the top of `autons.cpp`.
 
-The selector picks it up automatically. The grid fits **10 routines** (2 columns × `GRID_ROWS` = 5) and the table currently fills all 10 — Skills, SAWP, Close: 2 Wall, Close: 2 Line, Far: 2 Wall, Far: 2 Line, Elims 1–3 and Toggle (the default). Skills is written (route and tuning notes in [docs/skills.md](docs/skills.md)); the other nine have been empty slots since 2026-11-16, and the routines they replaced are in `archive/custom/src/autons-2026-11-16.cpp`. Past 10, grow `GRID_ROWS` in `selector.cpp`.
-
-Routine bodies in `autons.cpp` carry no comments beyond a short phase marker (`// delivery 3: ...`); explanations and tuning notes go in the routine's doc under `docs/`, and anything two routines share goes in `auton-helpers.h`.
+The selector picks it up automatically. The grid fits **10 routines** (2 columns × `GRID_ROWS` = 5) and the table currently fills all 10 — Skills, SAWP, Close: 2 Wall, Close: 2 Line, Far: 2 Wall, Far: 2 Line, Elims 1–3 and Toggle (the default), all empty slots as of 2026-11-16; the routines they replaced are in `archive/custom/src/autons-2026-11-16.cpp`. Past 10, grow `GRID_ROWS` in `selector.cpp`.
 
 Routines drive the robot through the library directly:
 
@@ -157,7 +153,7 @@ driveTo(3, 500, false);     // false = don't settle, chain into the next move
 
 Field coordinates are inches from field center, +Y toward the far side, +X to the right. Headings are degrees, 0 = facing +Y, increasing clockwise.
 
-The `resetPosition*()` snaps (skills uses Back at the start and Left + Front in the loader) do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
+The `resetPosition*()` snaps (unused since the rebuild, until distance sensors are mounted again) do **not** require the robot to be square to the wall. Each one ray-casts its sensor's beam to find the wall it actually reaches, corrects the range for the beam's incidence angle, and returns `false` instead of moving the pose when the geometry cannot vouch for the reading — too steep, too near a corner, too noisy, still moving, or a jump big enough that the beam more likely found a robot than a wall. Turn on `motion_log` and every rejection prints its reason. The gates are all in `config/tuning.cpp` under "Wall-reset gates".
 
 **MCL is available but currently off** — a particle filter that fuses all four wall sensors into the pose continuously instead of once per call, correcting both axes rather than one. The old `skills1()` was the only routine that turned it on, and it has been deleted; the `skills` routine does not enable it. It has **not been run on the robot yet**: validate it in shadow mode (`mcl_gain = 0`, which reports without correcting) before trusting it. Everything about it is in `docs/overview.md` §14, and its knobs are in `config/tuning.cpp` under "Monte Carlo Localization".
 
@@ -212,7 +208,7 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Things that will catch you out
 
-**The cascade lift's height comes from the four cascade motors' encoders, zeroed at power-on.** There is no winch sensor. The lift must be fully down when the program starts. The only re-zeroes are `cascade::zeroHere()` (zero where it is, no motion) and `cascade::zeroAtBottom()` (drive down onto the chain's bottom hard stop until it stalls, then zero), and skills calls both. Since 2026-11-26 the lift is a **chain** with a bottom hard stop, not a string winch. Each motor's degrees become inches through its own calibration reading in `config/tuning.cpp` (`cascade_*_ref_deg` at `cascade_ref_in`; re-measured 2026-11-26 on the chain: all four 2500 deg at 50 in), and the height is the median of the motors that are plugged in, so every `cascade::moveTo()` height is only as right as those readings. Degree settings are in *lift degrees*, a blue cascade motor's degrees. Every down command is refused at or below `cascade_bottom_deg`: that is the anti-backdrive — past the floor the winch string goes slack, re-wraps the other way, and "down" lifts the cascade. The one exception is the toggle macro's (B) stroke, which spins the winch past the floor to `toggle_stroke_deg` (−200 lift degrees) on purpose and winds back. If it is stopped mid-stroke, tap L2 before powering off, or the next power-on zero lands below the real floor. Every up command is refused at or above `cascade_top_deg` (2500 lift degrees, 50 in), which keeps the lift off its hard stop and caps `moveTo()` targets.
+**The cascade lift's height comes from the four cascade motors' encoders, zeroed at power-on.** There is no winch sensor. The lift must be fully down when the program starts, and nothing re-zeroes it afterwards. Each motor's degrees become inches through its own calibration reading in `config/tuning.cpp` (`cascade_*_ref_deg` at `cascade_ref_in`; measured 2026-11-08 on the old ports; now ports 20 / 18 / 13 / 12 for right / left / mid / half: 1662 / 1655 / 1723 / 575 deg at 44 in), and the height is the median of the motors that are plugged in, so every `cascade::moveTo()` height is only as right as those readings. Degree settings are in *lift degrees*, a blue cascade motor's degrees. Every down command is refused at or below `cascade_bottom_deg`: that is the anti-backdrive — past the floor the winch string goes slack, re-wraps the other way, and "down" lifts the cascade. The one exception is the toggle macro's (B) stroke, which spins the winch past the floor to `toggle_stroke_deg` (−200 lift degrees) on purpose and winds back. If it is stopped mid-stroke, tap L2 before powering off, or the next power-on zero lands below the real floor. Every up command is refused at or above `cascade_top_deg` (1940 lift degrees, about 51 in), which keeps the lift off its hard stop and caps `moveTo()` targets.
 
 **The claw is a ratchet claw on one motor.** Forward opens it; reverse closes it and, once it is shut, runs the rollers — so stopping the rollers means stopping the motor. Nothing measures "shut", so it is a time: `claw_close_msec` of reverse from open. `claw::open()`, `claw::close()` (shut and stop — no rollers), `claw::intake(ms)` (shut, then rollers; `ms` optional) and `claw::stop()` only set what the claw's worker thread does. The claw has no sensor. `claw::score()` opens the claw and closes it when the next drive move (the `driveTo` / `moveToPoint` off the goal) ends.
 
@@ -228,17 +224,17 @@ Both controllers are live at once and either can drive any path. The choice is m
 
 ## Port map
 
-**Every port is real** (re-motored 2026-11-19, rewired 2026-11-26); 4 and 21 are free, and 17 is a bad port — don't use it. `config/devices.cpp` is the source of truth. The DEVICES tab on the brain prints the same table live.
+**Every port is real** (re-motored 2026-11-19); 5 and 21 are free. `config/devices.cpp` is the source of truth. The DEVICES tab on the brain prints the same table live.
 
 | Device | Port | Notes |
 |---|---|---|
 | `left_chassis1` / `2` | 2 / 3 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm |
 | `right_chassis1` / `2` | 9 / 10 | `1` reversed; both 6:1 (blue), geared 36:48 to 450 rpm. Driver and auton agree: stick up = forward, stick right = clockwise |
 | `left_cascade` / `mid_cascade` / `right_cascade` / `half_cascade` | 18 / 13 / 20 / 12 | `half` is a 5.5 W (18:1); `mid` and `right` reversed; **`reverse` = up**; their encoders are THE lift height, zeroed at power-on with the lift down |
-| `claw_motor` | 7 | ratchet claw, 5.5 W (18:1); `fwd` = open, `reverse` = close then rollers. No sensor (the claw lidar was removed 2026-11-29) |
+| `claw_motor` | 8 | ratchet claw, 5.5 W (18:1); `fwd` = open, `reverse` = close then rollers |
 | `inertial_sensor` | 1 | |
-| `horizontal_tracker` / `vertical_tracker` | 16 / 19 | odom pods; both reversed |
-| `front` / `left` / `right` / `back_sensor` | 6 / 14 / 8 / 15 | wall distance sensors; offsets set 2026-11-23 (front/back Y unmeasured, likely body not face) |
-| `toggle_sensor1` / `toggle_sensor2` | 11 / 5 | optical, LEDs on from pre-auton; the toggle macro (B) |
+| `horizontal_tracker` / `vertical_tracker` | 16 / 17 | odom pods; `horizontal` reversed |
+| `front` / `left` / `right` / `back_sensor` | 6 / 14 / 7 / 15 | wall distance sensors; offsets set 2026-11-23 (front/back Y unmeasured, likely body not face) |
+| `toggle_sensor1` / `toggle_sensor2` | 11 / 19 | optical, LEDs on from pre-auton; the toggle macro (B) |
 
 **3-wire:** none. There are no pneumatics on the rebuilt robot.
