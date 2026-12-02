@@ -159,23 +159,39 @@ double swingDownTo(double target) {
   return h - down;
 }
 
-void squareUp(double heading, double time_limit_msec) {
+void squareUp(double heading, double time_limit_msec, double min_error_deg,
+              double max_volts) {
   double err = fmod(heading - getInertialHeading(), 360.0);
   if (err > 180) err -= 360;
   if (err < -180) err += 360;
-  swing(heading, err > 0 ? left : right, 1, time_limit_msec, true, 12);
+  if (fabs(err) < min_error_deg) return;
+  swing(heading, err > 0 ? left : right, 1, time_limit_msec, true, max_volts);
 }
 
 // ============================================================================
 // Wall resets
 // ============================================================================
 
-void loaderReset(double min_ms) {
+void loaderReset(double min_ms, double fallback_x) {
   double t0 = Brain.timer(msec);
   resetPositionLeft();
-  resetPositionFront();
+  // The front sensor sometimes reads nothing usable as the load drops past it;
+  // one more try 100 ms later usually gets the wall.
+  if (!resetPositionFront()) {
+    wait(100, msec);
+    if (!resetPositionFront() && !std::isnan(fallback_x)) {
+      printf("# loader reset: no front reading, assuming x = %.1f (was %.1f)\n",
+             fallback_x, x_pos);
+      setPos(fallback_x, y_pos, getInertialHeading());
+    }
+  }
   double left_ms = min_ms - (Brain.timer(msec) - t0);
   if (left_ms > 0) wait(left_ms, msec);
+}
+
+void goalBReset() {
+  resetPositionBack();
+  resetPositionRight();
 }
 
 }  // namespace autons

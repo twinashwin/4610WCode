@@ -58,6 +58,8 @@ The last argument, `exit`, defaults to `true`: the robot stops, then waits for t
 
 **Delivery 5 (near-wall cup).** The robot drives in at 6 V so it doesn't knock the pin over, swings square to the wall, and eases forward 6 in onto the cup. On the way out, if it clips goal A, raise the `turnToAngle(330, ...)` toward 360.
 
+**Backing off goal A after delivery 5.** The robot arrives about 19° off the line back to the loader. `driveTo(-8, 450, false, 6)` backs it straight out first, so the open claw clears the top cup before `moveToPoint` starts steering. Without it the robot pivots as it reverses and the claw sweeps sideways across the tower (video, 2026-12-01: the whole goal A tower came down 0.3 s into the back-off).
+
 **Delivery 7 (right-wall cup)** is delivery 5 mirrored across the field's diagonal: x and y swap, headings become 90 − h (270 → 180, 330 → 120), and the swings use the other side. If it clips goal B on the way out, lower the 120 toward 90.
 
 **Goal B swings (deliveries 6 and 8–12).** The last `swing()` number is `reverse_ratio`: the other side spins backward at that fraction of the driven side.
@@ -65,6 +67,8 @@ The last argument, `exit`, defaults to `true`: the robot stops, then waits for t
 - Smaller means a wider swing with more sideways shift. If the robot ends short of the line, lower it; if it ends past the line, raise it.
 - Sideways shift over 180° ≈ track width × (1 − r) / (1 + r).
 - `swingDownTo(h)` keeps every swing turning the same way.
+
+**Arriving at goal B with the lift up (deliveries 9–11).** A fast arrival makes the robot nose-dive 10–15° and then rock back and forth about once a second (video, 2026-12-01). It is still rocking when the lift drops, so the piece comes down beside the stack and the next forward rock shoves the tower over. Waiting doesn't fix it: the rock takes several seconds to die out. Delivery 11 therefore drives in at 5 V. The check is the `rocking` number on the `claw: score` log line: goal A's tall deliveries release at 6–13 deg/s; goal B's were 22–57.
 
 **Backing off goal B.** `moveLiftDelayed(0, 500, 1500)` lowers the lift 0.5 s into the back-up. The lift clears the stack first, and the robot doesn't drive far with the lift up (it's tippy).
 

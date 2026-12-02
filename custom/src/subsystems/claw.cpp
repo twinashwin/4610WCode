@@ -200,6 +200,12 @@ static void closeAfterScore() {
 }
 
 void score(double min_ms, double max_ms) {
+  // The robot's lean at the moment of release, for the log line below. Pitch
+  // and roll both, since which one is "forward" depends on how the IMU sits.
+  double tilt_pitch = inertial_sensor.pitch();
+  double tilt_roll = inertial_sensor.roll();
+  double tilt_rate = fmax(fabs(inertial_sensor.gyroRate(xaxis, dps)),
+                          fabs(inertial_sensor.gyroRate(yaxis, dps)));
   setOpen();
   score_pending = true;
   afterNextMove(closeAfterScore);
@@ -212,9 +218,11 @@ void score(double min_ms, double max_ms) {
     wait(10, msec);
   }
   if (max_ms > 0) {
-    printf("claw: score | %s after %.0f ms, torque %.2f Nm\n",
+    printf("claw: score | %s after %.0f ms, torque %.2f Nm | at release: "
+           "pitch %+.1f roll %+.1f deg, rocking %.0f deg/s\n",
            state() == State::Opened ? "OPENED" : "NOT open (timed out)",
-           Brain.timer(msec) - t0, claw_motor.torque(Nm));
+           Brain.timer(msec) - t0, claw_motor.torque(Nm), tilt_pitch,
+           tilt_roll, tilt_rate);
   }
 }
 

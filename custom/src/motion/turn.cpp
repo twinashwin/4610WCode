@@ -265,8 +265,9 @@ void swing(double swing_angle, vex::turnType drive_side, double drive_direction,
     if (exit) {
       if (pid.targetArrived()) { exit_reason = "arrived"; break; }
     } else {
-      bool swept = (sweep_sign > 0) ? (current_heading >= swing_angle)
-                                    : (current_heading <= swing_angle);
+      bool swept = (sweep_sign > 0)
+          ? (current_heading >= swing_angle - swing_chain_tolerance_deg)
+          : (current_heading <= swing_angle + swing_chain_tolerance_deg);
       if (swept) { exit_reason = "swept"; break; }
     }
 

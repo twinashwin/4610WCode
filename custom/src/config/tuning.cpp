@@ -262,6 +262,12 @@ double wall_reset_min_signal = 0;
 // to about 78 in and reports ~9999 mm when it has lost its target.
 double wall_reset_max_range_in = 100.0;
 
+// Shortest range worth believing, in inches. A V5 distance sensor cannot
+// measure under about 0.8 in (20 mm), and a blocked or confused one reports
+// ~0. 2026-12-01: a front read of 0.04 in in the loader was accepted and put
+// the robot 9.5 in off for the rest of the run.
+double wall_reset_min_range_in = 3.0;
+
 // ============================================================================
 // Monte Carlo Localization  (motion/mcl.cpp -- skills runs only)
 // ============================================================================
@@ -457,6 +463,14 @@ double stall_timeout_msec = 350;
 // at a competition.
 bool motion_log = true;
 
+// How much the motion log prints. false = COMPACT: one line per move (start
+// time on the run clock, time used / limit, why it ended, from -> to, miss,
+// speed at the start and end), about 150 characters a move, so a whole skills
+// run fits in one paste. true = the full per-tick CSV as well -- turn it on
+// to study ONE move's PID, not for a whole run: it is 50-100x the text, and
+// the terminal drops characters at that rate.
+bool motion_log_csv = false;
+
 // ============================================================================
 // Motion loop and slew
 // ============================================================================
@@ -574,6 +588,13 @@ double turn_settle_rate_deg_s = 15;
 // window because it pivots about one wheel and starts slower.
 double turn_integral_range_deg = 3;
 double swing_integral_range_deg = 5;
+
+// A CHAINED swing (exit = false) hands over once it is within this many
+// degrees of its target. 0 = only when it reaches the target (the behaviour
+// until now). At 0 a swing that the PID slows to a stop 1-2 deg short sits
+// there until its time limit: logged 2026-12-01 on three of skills' loader
+// swings, 1300 ms against 810 ms for the one that reached its target.
+double swing_chain_tolerance_deg = 0;
 
 // Ceiling on what the turn integral may contribute, in volts.
 //

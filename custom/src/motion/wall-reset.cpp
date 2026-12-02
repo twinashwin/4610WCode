@@ -138,7 +138,7 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
     if (i) wait(motion_tick_msec, msec);
     if (!sensor.isObjectDetected()) continue;
     double r = sensor.objectDistance(inches);
-    if (r <= 0 || r > wall_reset_max_range_in) continue;
+    if (r < wall_reset_min_range_in || r > wall_reset_max_range_in) continue;
     if (wall_reset_min_signal > 0 && sensor.objectRawSize() < wall_reset_min_signal) continue;
     samples[n_got++] = r;
   }

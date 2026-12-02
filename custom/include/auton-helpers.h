@@ -12,6 +12,8 @@
 #ifndef __AUTON_HELPERS_H__
 #define __AUTON_HELPERS_H__
 
+#include <cmath>
+
 namespace autons {
 
 // ===== Drive + claw =====
@@ -54,13 +56,25 @@ double swingDownTo(double target);
 
 // swing() forward onto `heading`, driving whichever side turns it the short
 // way, so the robot keeps pushing into what it faces (the loader).
-void squareUp(double heading, double time_limit_msec);
+// Does nothing when the robot is already within min_error_deg of `heading`.
+void squareUp(double heading, double time_limit_msec,
+              double min_error_deg = 0, double max_volts = 12);
 
 // ===== Wall resets =====
 
 // In the loader: resetPositionLeft() (right wall -> y), then
 // resetPositionFront() (near wall -> x), padded to at least min_ms in total.
-void loaderReset(double min_ms = 100);
+// A rejected front read is tried once more after 100 ms. If that fails too
+// and fallback_x is given, x is SET to fallback_x: where the robot sits when
+// it is pushed into the loader. Only for the first visit, where odometry x is
+// still 4-7 in off; a wrong guess there beats no correction.
+void loaderReset(double min_ms = 100, double fallback_x = NAN);
+
+// On goal B, facing away from the driver: resetPositionBack() (near wall ->
+// x), then resetPositionRight() (right wall -> y). About 0.1 s when the robot
+// is still. Not for delivery 6: the right-wall cup is still in the right
+// sensor's beam then.
+void goalBReset();
 
 }  // namespace autons
 

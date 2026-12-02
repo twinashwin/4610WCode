@@ -94,6 +94,7 @@ extern double wall_reset_max_omega_deg_s;      // reject while turning faster
 extern double wall_reset_settle_msec;          // wait this long for the two above
 extern double wall_reset_min_signal;           // objectRawSize floor, 0 disables
 extern double wall_reset_max_range_in;         // longest range worth believing
+extern double wall_reset_min_range_in;         // shortest range worth believing
 
 // ============================================================================
 // Monte Carlo Localization  (ours -- safe to rename; see motion/mcl.cpp)
@@ -150,7 +151,8 @@ extern double max_slew_accel_rev, max_slew_decel_rev;  // V per 10 ms
 extern double chase_power;       // boomerang aggressiveness
 extern double stall_timeout_msec;  // give up after this long commanding volts
                                    // without the pose changing; 0 disables
-extern bool motion_log;          // CSV-trace every drive motion to the console
+extern bool motion_log;          // log every drive motion to the console
+extern bool motion_log_csv;      // false = one line per move, true = full CSV too
 
 // ============================================================================
 // Motion loop and slew  (ours -- these were literals inside the motion code)
@@ -198,6 +200,7 @@ extern double turn_big_tolerance_scale;   // big tolerance = small * this
 extern double turn_settle_rate_deg_s;     // deg/s below which a turn is settled
 extern double turn_integral_range_deg;    // turnToAngle / turnToPoint
 extern double swing_integral_range_deg;   // swing wants a wider one
+extern double swing_chain_tolerance_deg;  // chained swing hands over this close
 extern double turn_integral_max_volts;    // V the turn integral may contribute
 extern double turn_small_settle_msec, turn_big_settle_msec;
 extern double turn_point_small_settle_msec, turn_point_big_settle_msec;

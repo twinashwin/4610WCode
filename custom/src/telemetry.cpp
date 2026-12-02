@@ -8,6 +8,7 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 
+#include <cstring>
 #include "vex.h"
 #include "motor-control.h"
 #include "utils.h"
@@ -147,7 +148,21 @@ const MoveStats& lastMove() { return move_stats; }
 
 void setSettleBand(double band) { stats_settle_band = band; }
 
+// Compact mode (motion_log_csv = false): what a move's one summary line needs
+// from its start. run_t0 is the run clock's zero, for the T+ stamps.
+static double run_t0 = 0;
+static double begin_x = 0, begin_y = 0, begin_h = 0, begin_vel = 0;
+static double begin_max = 0, begin_limit = 0;
+
+// " !!" on the lines worth reading first: a move that ran out of time or
+// stalled ended wherever it happened to be.
+static const char* flagFor(const char* reason) {
+  return (strncmp(reason, "timeout", 7) == 0 || strcmp(reason, "stalled") == 0)
+             ? " !!" : "";
+}
+
 void startMotionRun(const char* name) {
+  run_t0 = Brain.timer(msec);
   if (!motion_log) return;
   motion_seq = 0;  // move numbers restart per run, so two runs line up
   // Blank line first: the terminal usually has boot chatter in it, and this
@@ -167,6 +182,10 @@ void startMotionRun(const char* name) {
          turn_kd);
   printf("# chase_power=%.2f min_output=%.1f wheel_in_per_rev=%.4f\n",
          chase_power, min_output, wheel_distance_in);
+  if (!motion_log_csv) {
+    printf("# one line per move: #n kind T+start used/limit ms reason | "
+           "from -> to | target, miss | end speed.  !! = timeout or stall\n");
+  }
   printf("#############################################################\n");
 }
 
@@ -218,6 +237,13 @@ void motionBegin(const char* kind, double tx, double ty, double ta,
   motion_prev_x = x_pos;
   motion_prev_y = y_pos;
   motion_prev_h = getInertialHeading();
+  begin_x = x_pos;
+  begin_y = y_pos;
+  begin_h = motion_prev_h;
+  begin_vel = robot_vel_in_s;
+  begin_max = max_output;
+  begin_limit = time_limit_msec;
+  if (!motion_log_csv) return;  // compact: motionEnd prints the one line
 
   printf("\n# --- move %d: %s ---\n", motion_seq, motion_kind);
   if (point_target) {
@@ -287,7 +313,7 @@ void motionTick(double err, double out, double head_target, double hout,
   }
 
   // ---- The CSV: throttled, and only when asked ---------------------------
-  if (!motion_log || !motion_active) return;
+  if (!motion_log || !motion_log_csv || !motion_active) return;
   // Every fifth call, i.e. 20 lines a second out of a 100 Hz control loop.
   // Printing on every tick costs enough loop time to move the derivative term,
   // which would make the log change the thing it is measuring.
@@ -337,6 +363,25 @@ void motionEnd(const char* reason, bool exit) {
   // (removed 2026-11-26: it paused the robot after every stopping move).
 
   double h = getInertialHeading();
+  if (!motion_log_csv) {
+    // Compact: the whole move on one line.
+    printf("#%d %s T+%.2f %.0f/%.0fms %s%s | (%.1f,%.1f,%.0f)->(%.1f,%.1f,%.0f)",
+           motion_seq, motion_kind, (motion_start - run_t0) / 1000.0, elapsed,
+           begin_limit, reason, flagFor(reason), begin_x, begin_y, begin_h, x_pos,
+           y_pos, h);
+    if (motion_point_target) {
+      double travel = degToRad(h + (motion_dir > 0 ? 0 : 180));
+      double dx = x_pos - motion_tx, dy = y_pos - motion_ty;
+      printf(" | tgt (%.1f,%.1f) miss %.1f along %+.1f lat %+.1f", motion_tx,
+             motion_ty, hypot(dx, dy), dx * sin(travel) + dy * cos(travel),
+             dx * cos(travel) - dy * sin(travel));
+    } else {
+      printf(" | tgt %.1f", motion_tx);
+    }
+    printf(" | %.0fV v0 %.0f v1 %.0f in/s\n", begin_max, begin_vel,
+           robot_vel_in_s);
+    return;
+  }
   printf("# %s #%d END reason=%s t=%.0fms pose=(%.2f,%.2f,%.1f)", motion_kind,
          motion_seq, reason, elapsed, x_pos, y_pos, h);
 
@@ -445,6 +490,10 @@ void turnPointBegin(double px, double py, int dir, double target_deg,
   tp_last_tgt = target_deg;
   tp_last_rate = 0;
 
+  begin_vel = robot_vel_in_s;
+  begin_limit = time_limit_msec;
+  if (!motion_log_csv) return;  // compact: turnPointEnd prints the one line
+
   double dist = hypot(px - x_pos, py - y_pos);
   printf("\n# --- move %d: turnToPoint ---\n", motion_seq);
   printf("# point=(%.2f,%.2f) dir=%d (%s faces it) max=%.1fV limit=%.0fms\n",
@@ -506,7 +555,7 @@ void turnPointTick(double target_deg, double heading, double err_rate,
   tp_last_tgt = target_deg;
   tp_last_rate = err_rate;
 
-  if (tp_ticks++ % 2 != 0) return;
+  if (tp_ticks++ % 2 != 0 || !motion_log_csv) return;
   printf("%.0f,%.2f,%.2f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.0f,%.0f,%.2f,"
          "%.2f,%.2f,%.0f\n",
          t, target_deg, heading, err, err_rate, p, i, d, out, cmd,
@@ -548,6 +597,17 @@ void turnPointEnd(const char* reason) {
   double slide_x = x_pos - tp_x0, slide_y = y_pos - tp_y0;
   double slide = hypot(slide_x, slide_y);
 
+  if (!motion_log_csv) {
+    // Compact: the whole turn on one line. `slid` is how far the pose moved
+    // during the turn; `aim` is how far off the point it ended up facing.
+    printf("#%d turnToPoint T+%.2f %.0f/%.0fms %s%s | (%.1f,%.1f,%.0f)->"
+           "(%.1f,%.1f,%.0f) | pt (%.1f,%.1f) aim %+.1f deg | slid %.1f in | "
+           "over %.1f deg | v0 %.0f in/s\n",
+           motion_seq, (tp_t0 - run_t0) / 1000.0, exit_t, begin_limit, reason,
+           flagFor(reason), tp_x0, tp_y0, tp_h0, x_pos, y_pos, h, tp_px, tp_py,
+           aim, slide, tp_peak_past, begin_vel);
+    return;
+  }
   printf("# turnToPoint #%d END reason=%s t=%.0fms | clamped on %d/%d ticks | "
          "peak turn rate %.0f deg/s\n",
          motion_seq, reason, exit_t, tp_clamped_ticks, tp_ticks, tp_peak_w);
