@@ -83,7 +83,7 @@ motor right_cascade = motor(PORT20, ratio6_1, true);
 // Claw
 // ============================================================================
 
-// The RATCHET CLAW: one full 11 W motor on the green 18:1 cartridge (200 rpm),
+// The RATCHET CLAW: one full 11 W motor on the blue 6:1 cartridge (200 rpm),
 // since 2026-12-03. Before that it was a 5.5 W half motor, which is also 200
 // rpm, so the speed is the same and the torque about four times as much.
 // spin(fwd) OPENS the claw; spin(reverse) CLOSES it, and once it is shut, more
@@ -92,7 +92,7 @@ motor right_cascade = motor(PORT20, ratio6_1, true);
 //
 // The suffix is on purpose: the bare name `claw` is the subsystem namespace in
 // subsystems/claw.h, and a global of the same name will not compile.
-motor claw_motor = motor(PORT5, ratio18_1, false);
+motor claw_motor = motor(PORT5, ratio6_1, false);
 
 // ============================================================================
 // Odometry sensors
