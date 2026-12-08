@@ -189,6 +189,8 @@ void startMotionRun(const char* name) {
   printf("#############################################################\n");
 }
 
+double runSeconds() { return (Brain.timer(msec) - run_t0) / 1000.0; }
+
 void motionMark(const char* label) {
   if (!motion_log) return;
   // The pose here is what the NEXT move starts from. A move that lands
@@ -261,8 +263,14 @@ void motionBegin(const char* kind, double tx, double ty, double ta,
   printf("t,err,out,herr,hout,L,R,x,y,h,vel,w\n");
 }
 
+static TickSink tick_sink = nullptr;
+
+void setTickSink(TickSink fn) { tick_sink = fn; }
+
 void motionTick(double err, double out, double head_target, double hout,
                 double left_v, double right_v) {
+  if (tick_sink) tick_sink(err, out, head_target, hout, left_v, right_v);
+
   // ---- Scoring: every tick, log or no log --------------------------------
   if (stats_active) {
     double now_s = Brain.timer(msec);

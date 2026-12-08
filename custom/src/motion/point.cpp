@@ -21,6 +21,9 @@
 #include "telemetry.h"
 #include <cmath>
 
+// How far outside moveToPoint()'s slow zone the cap starts coming down, inches.
+static const double move_slow_blend_in = 3;
+
 /*
  * moveToPoint
  * Moves the robot to a specific point in the field, adjusting heading as needed.
@@ -35,8 +38,15 @@
  *   move_exit_tolerance_in, which shifts the perpendicular plane and so is an
  *   along-track offset that can only fire once the robot has driven far enough
  *   forward; this one is a plain radius.
+ * - slow_dist, slow_output: a SLOW ZONE for arriving at something gently.
+ *   Inside slow_dist inches of the target the cap is slow_output volts
+ *   instead of max_output, blended in over the move_slow_blend_in inches
+ *   before that so the command does not step. 0 disables. Unlike boomerang's
+ *   pair this is a flat cap, not a ramp down to the target: the drive's speed
+ *   trails its voltage by about 0.4 s, so the cap has to drop well before the
+ *   target for the robot to have slowed by the time it gets there.
  */
-void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit, double max_output, bool overturn, double exit_radius) {
+void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit, double max_output, bool overturn, double exit_radius, double slow_dist, double slow_output) {
   stopChassis(vex::brakeType::coast); // Stop chassis before moving
   is_turning = true;                  // Set turning state
   int add = dir > 0 ? 0 : 180;
@@ -139,8 +149,17 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
       scaleToMin(left_output, right_output, min_output);
     }
 
+    // The cap for this tick: max_output, or less inside the slow zone.
+    double cap = max_output;
+    if(slow_dist > 0 && slow_output < max_output &&
+       dist_to_target < slow_dist + move_slow_blend_in) {
+      double blend = (dist_to_target - slow_dist) / move_slow_blend_in;
+      if(blend < 0) blend = 0;
+      cap = slow_output + (max_output - slow_output) * blend;
+    }
+
     // Overturn logic for sharp turns
-    overturn_value = fabs(left_output) + fabs(correction_output) - max_output;
+    overturn_value = fabs(left_output) + fabs(correction_output) - cap;
     if(overturn_value > 0 && overturn) {
       if(left_output > 0) {
         left_output -= overturn_value;
@@ -154,7 +173,7 @@ void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit,
     right_output = right_output - correction_output;
 
     // Max Output Check
-    scaleToMax(left_output, right_output, max_output);
+    scaleToMax(left_output, right_output, cap);
 
     // Max Acceleration/Deceleration Check
     motion::applySlew(left_output, right_output, max_slew_fwd, max_slew_rev);

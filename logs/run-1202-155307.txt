@@ -1,0 +1,92 @@
+# note: part A hit perfectly (D3 point at -51,-28). Part B not a clean run
+# RUN: Skills
+# battery=63% (12.99V)
+# dist kp=1.100 ki=0.050 kd=8.000 | head kp=0.600 ki=0.000 kd=4.000 | turn kp=0.800 ki=0.010 kd=4.500
+# chase_power=2.00 min_output=10.0 wheel_in_per_rev=6.4795
+# one line per move: #n kind T+start used/limit ms reason | from -> to | target, miss | end speed.  !! = timeout or stall
+#############################################################
+# skills: built Dec  2 2026 15:45:54
+# >> pose reset applied (X +3.76 in, W wall, 0 deg, read 4.76) @ (-64.24,-6.00,90.0)
+cascade: zeroHere | lift assumed at the bottom, now 0
+cascade: moveTo 13 in @ 12 V | -0.00 -> 13.01 in | 250 ms | arrived
+#1 moveToPoint T+0.06 760/750ms timeout !! | (-64.2,-6.0,90)->(-53.1,-17.9,148) | tgt (-51.0,-21.5) miss 4.1 along -4.1 lat -0.1 | 12V v0 0 v1 39 in/s
+cascade: moveTo 0 in @ 12 V | 13.28 -> 3.28 in | 160 ms | timeout
+claw: score T+1.33 | OPENED after 350 ms, torque 0.41 Nm | at release: pitch +4.2 roll -7.3 deg, rocking 17 deg/s
+#2 swing T+1.33 210/200ms timeout !! | (-51.5,-20.8,148)->(-51.0,-20.0,164) | tgt 180.0 | 12V v0 -0 v1 -8 in/s
+#3 driveTo T+1.54 200/500ms distance | (-51.0,-20.0,164)->(-49.4,-16.8,179) | tgt (-51.0,-16.0) miss 1.8 along -0.8 lat +1.6 | 12V v0 -8 v1 -26 in/s
+#4 turnToAngle T+1.75 310/400ms timeout_or_swept !! | (-49.4,-16.8,179)->(-47.9,-10.1,119) | tgt 120.0 | 12V v0 -26 v1 -7 in/s
+cascade: zeroAtBottom @ 4 V | read -1.07 in at the stop, now 0 | 550 ms | stalled
+# drive-through grab: intake @ (-29.5, -21.8)
+#5 moveToPoint T+2.06 860/850ms timeout !! | (-47.9,-10.1,119)->(-26.0,-25.1,134) | tgt (-26.3,-25.0) miss 0.3 along +0.3 lat -0.2 | 9V v0 -7 v1 32 in/s
+# drive-through grab: claw shut after the drive, lifting to 8.0 in
+cascade: moveTo 8 in @ 12 V | 0.12 -> 7.57 in | 150 ms | arrived
+#6 turnToPoint T+2.92 610/600ms timeout !! | (-26.0,-25.1,134)->(-22.2,-29.6,277) | pt (-48.0,-26.5) aim +0.6 deg | slid 5.8 in | over 4.0 deg | v0 32 in/s
+cascade: moveTo 20 in @ 12 V | 7.87 -> 19.72 in | 290 ms | arrived
+#7 moveToPoint T+3.52 810/800ms timeout !! | (-22.2,-29.6,277)->(-45.6,-27.5,271) | tgt (-46.0,-26.5) miss 1.0 along -0.4 lat -1.0 | 12V v0 0 v1 8 in/s
+cascade: moveTo 10 in @ 12 V | 19.92 -> 8.96 in | 170 ms | crossed
+claw: score T+4.88 | OPENED after 370 ms, torque 0.50 Nm | at release: pitch +1.4 roll +0.1 deg, rocking 39 deg/s
+#8 driveTo T+4.88 390/430ms distance | (-45.0,-27.3,271)->(-38.3,-27.5,271) | tgt (-35.0,-27.5) miss 3.3 along -3.3 lat +0.0 | 12V v0 -0 v1 -27 in/s
+cascade: moveTo 0 in @ 12 V | 8.50 -> 0.22 in | 150 ms | arrived
+#9 turnToPoint T+5.28 260/320ms swept | (-38.3,-27.5,271)->(-30.8,-29.2,222) | pt (-48.0,-47.5) aim -1.5 deg | slid 7.7 in | over 0.0 deg | v0 -27 in/s
+# drive-through grab: intake @ (-44.8, -45.5)
+#10 moveToPoint T+5.54 860/900ms crossed_line | (-30.8,-29.2,222)->(-50.1,-49.7,231) | tgt (-50.1,-49.7) miss 0.0 along +0.0 lat -0.0 | 9V v0 -12 v1 42 in/s
+cascade: moveTo 2 in @ 12 V | 0.15 -> 1.79 in | 50 ms | arrived
+#11 turnToPoint T+6.39 860/850ms timeout !! | (-50.1,-49.7,231)->(-56.1,-54.8,370) | pt (-51.0,-28.0) aim -0.9 deg | slid 7.9 in | over 0.3 deg | v0 42 in/s
+cascade: moveTo 25 in @ 12 V | 2.17 -> 24.70 in | 470 ms | arrived
+#12 moveToPoint T+7.25 1010/1000ms timeout !! | (-56.1,-54.8,370)->(-51.8,-30.6,363) | tgt (-51.0,-28.0) miss 2.7 along -2.7 lat -0.7 | 7V v0 -0 v1 3 in/s
+cascade: moveTo 18 in @ 12 V | 24.92 -> 17.72 in | 120 ms | arrived
+claw: score T+8.74 | OPENED after 350 ms, torque 0.34 Nm | at release: pitch +1.9 roll -3.0 deg, rocking 28 deg/s
+#13 moveToPoint T+8.74 810/840ms crossed_line | (-52.0,-30.6,363)->(-53.0,-55.2,363) | tgt (-53.0,-55.0) miss 0.2 along +0.2 lat -0.0 | 12V v0 -0 v1 -36 in/s
+cascade: moveTo 0 in @ 12 V | 17.18 -> -0.21 in | 280 ms | arrived
+#14 turnToAngle T+9.55 510/500ms timeout_or_swept !! | (-53.0,-55.2,363)->(-54.3,-59.4,262) | tgt 270.0 | 12V v0 -36 v1 1 in/s
+# >> pose reset applied (Y +3.64 in, S wall, 5 deg, read 10.16) @ (-54.29,-55.75,265.4)
+#15 moveToPoint T+10.14 710/700ms timeout !! | (-54.3,-55.7,265)->(-64.5,-57.7,262) | tgt (-66.0,-58.3) miss 1.6 along -1.6 lat +0.4 | 6V v0 -1 v1 -0 in/s
+# >> pose reset applied (Y -0.35 in, S wall, 7 deg, read 7.99) @ (-64.58,-57.96,263.1)
+# >> pose reset applied (X +4.26 in, W wall, 6 deg, read 9.29) @ (-60.32,-57.87,263.6)
+#16 moveToPoint T+10.98 520/650ms crossed_line | (-60.3,-57.9,264)->(-49.6,-57.0,273) | tgt (-50.0,-57.9) miss 1.0 along +0.3 lat -0.9 | 12V v0 0 v1 -24 in/s
+cascade: moveTo 4 in @ 12 V | -0.02 -> 3.59 in | 80 ms | arrived
+#17 turnToPoint T+11.50 720/800ms arrived | (-49.6,-57.0,273)->(-49.2,-56.4,363) | pt (-47.5,-28.5) aim -0.0 deg | slid 0.7 in | over 1.6 deg | v0 -24 in/s
+cascade: moveTo 35 in @ 12 V | 3.96 -> 34.51 in | 710 ms | arrived
+#18 moveToPoint T+12.22 850/1000ms crossed_line | (-49.2,-56.4,363)->(-47.3,-28.0,362) | tgt (-47.5,-28.5) miss 0.5 along +0.5 lat +0.2 | 9V v0 0 v1 28 in/s
+cascade: moveTo 30 in @ 11 V | 34.76 -> 29.64 in | 100 ms | arrived
+claw: score T+13.93 | OPENED after 350 ms, torque 0.51 Nm | at release: pitch +1.9 roll -3.3 deg, rocking 4 deg/s
+#19 moveToPoint T+13.93 560/550ms timeout !! | (-47.2,-26.7,362)->(-48.0,-36.9,373) | tgt (-49.0,-37.0) miss 1.0 along -0.3 lat -1.0 | 12V v0 -0 v1 -21 in/s
+cascade: moveTo 0 in @ 12 V | 29.06 -> 0.04 in | 420 ms | arrived
+#20 turnToPoint T+14.49 660/650ms timeout !! | (-48.0,-36.9,373)->(-51.2,-38.0,317) | pt (-64.0,-24.0) aim -0.8 deg | slid 3.4 in | over 2.5 deg | v0 -21 in/s
+#21 moveToPoint T+15.15 710/700ms timeout !! | (-51.2,-38.0,317)->(-59.9,-26.4,307) | tgt (-64.0,-24.0) miss 4.8 along -4.7 lat +0.6 | 7V v0 1 v1 1 in/s
+#22 swing T+15.86 310/300ms timeout !! | (-59.9,-26.4,307)->(-60.9,-24.0,287) | tgt 270.0 | 9V v0 1 v1 6 in/s
+#23 driveTo T+16.17 410/400ms timeout !! | (-60.9,-24.0,287)->(-61.7,-22.9,273) | tgt (-66.9,-24.0) miss 5.2 along -5.1 lat +1.3 | 12V v0 6 v1 -0 in/s
+#24 turnToAngle T+16.58 510/500ms timeout_or_swept !! | (-61.7,-22.9,273)->(-59.0,-23.7,318) | tgt 330.0 | 12V v0 -0 v1 2 in/s
+#25 driveTo T+17.09 660/650ms timeout !! | (-59.0,-23.7,318)->(-53.7,-34.9,330) | tgt (-51.5,-36.7) miss 2.8 along -2.6 lat +1.0 | 12V v0 2 v1 -12 in/s
+#26 turnToPoint T+17.75 560/550ms timeout !! | (-53.7,-34.9,330)->(-53.9,-36.1,383) | pt (-49.0,-25.0) aim -1.5 deg | slid 1.1 in | over 0.0 deg | v0 -12 in/s
+cascade: moveTo 43 in @ 12 V | 0.02 -> 42.70 in | 930 ms | arrived
+#27 moveToPoint T+18.31 910/900ms timeout !! | (-53.9,-36.1,383)->(-50.2,-27.8,386) | tgt (-49.0,-25.0) miss 3.0 along -3.0 lat +0.2 | 4V v0 -0 v1 0 in/s
+cascade: moveTo 35 in @ 12 V | 42.86 -> 35.28 in | 130 ms | arrived
+claw: score T+19.71 | OPENED after 350 ms, torque 0.43 Nm | at release: pitch +1.1 roll -5.8 deg, rocking 4 deg/s
+#28 driveTo T+19.71 420/450ms distance | (-50.1,-27.8,386)->(-53.1,-33.6,386) | tgt (-53.7,-35.0) miss 1.5 along -1.5 lat +0.1 | 6V v0 0 v1 -35 in/s
+cascade: moveTo 0 in @ 12 V | 34.62 -> -0.08 in | 480 ms | arrived
+#29 moveToPoint T+20.13 900/950ms crossed_line | (-53.1,-33.6,386)->(-49.8,-55.8,316) | tgt (-50.0,-55.0) miss 0.8 along +0.7 lat +0.4 | 9V v0 -35 v1 -88 in/s
+#30 turnToAngle T+21.03 510/600ms arrived | (-49.8,-55.8,316)->(-47.4,-60.7,271) | tgt 270.0 | 12V v0 -88 v1 -3 in/s
+# >> pose reset applied (Y -1.25 in, S wall, 1 deg, read 3.94) @ (-47.36,-61.90,270.8)
+#31 moveToPoint T+21.59 810/800ms timeout !! | (-47.4,-61.9,271)->(-61.0,-59.0,274) | tgt (-66.0,-58.3) miss 5.1 along -5.1 lat -0.4 | 12V v0 -0 v1 0 in/s
+# >> pose reset applied (Y -0.44 in, S wall, 4 deg, read 6.34) @ (-61.00,-59.46,274.1)
+# >> pose reset applied (X +0.67 in, W wall, 4 deg, read 9.88) @ (-60.34,-59.49,273.5)
+#32 moveToPoint T+22.50 480/560ms crossed_line | (-60.3,-59.5,274)->(-49.9,-60.2,269) | tgt (-50.0,-59.5) miss 0.7 along +0.1 lat +0.7 | 12V v0 0 v1 -22 in/s
+cascade: moveTo 13 in @ 12 V | -0.01 -> 12.65 in | 250 ms | arrived
+#33 swing T+22.98 760/1250ms swept | (-49.9,-60.2,269)->(-43.7,-52.7,91) | tgt 90.0 | 12V v0 -22 v1 -7 in/s
+#34 moveToPoint T+23.75 1110/1100ms timeout !! | (-43.7,-52.7,91)->(-30.1,-46.6,78) | tgt (-29.0,-46.0) miss 1.2 along -1.2 lat +0.3 | 12V v0 -7 v1 -0 in/s
+cascade: moveTo 0 in @ 12 V | 12.94 -> 0.09 in | 200 ms | arrived
+# >> pose reset applied (X -1.07 in, W wall, 12 deg, read 37.13) @ (-31.22,-46.63,78.1)
+claw: score T+25.41 | OPENED after 300 ms, torque 0.51 Nm | at release: pitch +0.5 roll -3.8 deg, rocking 9 deg/s
+#35 driveTo T+25.41 560/550ms timeout !! | (-31.2,-46.6,78)->(-38.5,-48.3,78) | tgt (-40.0,-48.5) miss 1.6 along -1.6 lat -0.1 | 12V v0 0 v1 -16 in/s
+cascade: moveTo 0 in @ 12 V | 0.06 -> 0.06 in | 0 ms | arrived
+#36 turnToPoint T+25.97 530/520ms timeout !! | (-38.5,-48.3,78)->(-40.3,-48.8,129) | pt (-22.0,-64.0) aim -0.8 deg | slid 1.9 in | over 0.0 deg | v0 -16 in/s
+#37 moveToPoint T+26.50 710/700ms timeout !! | (-40.3,-48.8,129)->(-29.0,-58.7,136) | tgt (-22.0,-64.0) miss 8.8 along -8.7 lat +1.3 | 6V v0 -0 v1 18 in/s
+#38 swing T+27.21 310/300ms timeout !! | (-29.0,-58.7,136)->(-26.1,-60.0,152) | tgt 180.0 | 7V v0 18 v1 6 in/s
+#39 driveTo T+27.52 560/550ms timeout !! | (-26.1,-60.0,152)->(-24.3,-60.3,172) | tgt (-26.1,-68.0) miss 8.0 along -7.5 lat -3.0 | 12V v0 6 v1 0 in/s
+#40 turnToAngle T+28.08 500/500ms arrived | (-24.3,-60.3,172)->(-25.4,-59.7,120) | tgt 120.0 | 12V v0 0 v1 -0 in/s
+cascade: moveTo 20 in @ 12 V | 0.04 -> 19.52 in | 380 ms | arrived
+#41 driveTo T+28.58 660/650ms timeout !! | (-25.4,-59.7,120)->(-35.7,-54.0,120) | tgt (-36.7,-53.2) miss 1.2 along -1.2 lat -0.2 | 12V v0 -0 v1 -11 in/s
+</pasted_content id="4434">
+
+This hit part A perfectly. How can we lose time now.

@@ -66,8 +66,19 @@ struct PidTrial {
   double elapsed_msec;
   const char* reason;
   bool valid;
+  int legs;            // scored moves in the trial
+  int arrived;         // how many of them ended on the PID's own arrival exit
+  int big_path;        // ...of those, how many arrived outside the small tolerance
+  double slowest_exit_msec;  // longest a scored move took to return
   char detail[96];     // optional second line under the trial; "" = none
 };
+
+static void clearTrial(PidTrial& t, const char* reason) {
+  t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
+  t.elapsed_msec = 0; t.reason = reason; t.valid = false;
+  t.legs = 0; t.arrived = 0; t.big_path = 0; t.slowest_exit_msec = 0;
+  t.detail[0] = '\0';
+}
 
 // ============================================================================
 // Scoring
@@ -104,6 +115,38 @@ static double scoreWindow(double itae, double final_err, double elapsed_msec) {
   return score;
 }
 
+/*
+ * exitCharge
+ * The other half of the turn and drive scores: how long the move took to end
+ * on its own "arrived" exit. A move that ended any other way -- timeout,
+ * stalled -- is charged the whole pidtune_move_limit_msec, because in an auton
+ * that is a move that sits until its time limit and stops wherever it is.
+ *
+ * Also counts the leg into the trial's arrival tally. An arrival with the
+ * final error outside `small_tol` came through the big-tolerance path, which
+ * waits turn_big_settle_msec / drive_big_settle_msec before firing; those are
+ * counted separately, because a tune full of them is one where the gains
+ * cannot get the robot inside the small tolerance and slow enough at once.
+ */
+static double exitCharge(const telemetry::MoveStats& st, double small_tol,
+                         PidTrial& t) {
+  t.legs++;
+  if (st.elapsed_msec > t.slowest_exit_msec) t.slowest_exit_msec = st.elapsed_msec;
+  if (strcmp(st.reason, "arrived") != 0) return pidtune_move_limit_msec;
+  t.arrived++;
+  if (st.final_err > small_tol) t.big_path++;
+  return st.elapsed_msec;
+}
+
+// Blend the two halves, each as a percentage of its reference.
+static double blendPct(double itae, double itae_ref, double exit_ms,
+                       double exit_ref) {
+  double w = pidtune_arrival_weight;
+  double itae_pct = (itae_ref > 0) ? 100.0 * itae / itae_ref : 100.0;
+  double exit_pct = (exit_ref > 0) ? 100.0 * exit_ms / exit_ref : 100.0;
+  return (1.0 - w) * itae_pct + w * exit_pct;
+}
+
 // ============================================================================
 // The trials
 // ============================================================================
@@ -114,7 +157,13 @@ static const int MAX_TURN_ANGLES =
 // What each angle scored on the first turn trial of the run, which every later
 // trial is measured against -- see runTurnTrial. tunePidTurn() clears it.
 static double turn_ref[MAX_TURN_ANGLES];
+static double turn_exit_ref[MAX_TURN_ANGLES];
 static bool turn_ref_set = false;
+
+// The same for the drive mode: its first trial's ITAE and exit time.
+static double drive_ref = 0;
+static double drive_exit_ref = 0;
+static bool drive_ref_set = false;
 
 // How many angles are in use: the list ends at the first 0.
 static int turnAngleCount() {
@@ -146,20 +195,20 @@ static int turnAngleCount() {
  */
 static PidTrial runTurnTrial() {
   PidTrial t;
-  t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
-  t.elapsed_msec = 0; t.reason = "arrived"; t.valid = false;
-  t.detail[0] = '\0';
+  clearTrial(t, "arrived");
 
   telemetry::setSettleBand(pidtune_settle_band_deg);
 
   int n = turnAngleCount();
   double home = getInertialHeading();
   double raw[MAX_TURN_ANGLES];
+  double raw_exit[MAX_TURN_ANGLES];
   double worst_over_at = 0;
   bool all_settled = true;
 
   for (int i = 0; i < n; i++) {
     raw[i] = 0;
+    raw_exit[i] = 0;
     for (int leg = 0; leg < 2; leg++) {
       if (leg == 0) {
         turnToAngle(home + pidtune_turn_angles_deg[i], vex::turnType::right,
@@ -171,6 +220,7 @@ static PidTrial runTurnTrial() {
       const telemetry::MoveStats& st = telemetry::lastMove();
       if (!st.valid) { t.reason = "no ticks recorded"; return t; }
       raw[i] += scoreWindow(st.itae, st.final_err, st.elapsed_msec);
+      raw_exit[i] += exitCharge(st, turn_tolerance_deg, t);
 
       // The worst leg speaks for the trial: one turn that overshoots or never
       // settles is the thing to know about, and a mean would hide it.
@@ -190,7 +240,10 @@ static PidTrial runTurnTrial() {
   if (!all_settled) t.settle_msec = -1;
 
   if (!turn_ref_set) {
-    for (int i = 0; i < n; i++) turn_ref[i] = raw[i];
+    for (int i = 0; i < n; i++) {
+      turn_ref[i] = raw[i];
+      turn_exit_ref[i] = raw_exit[i];
+    }
     turn_ref_set = true;
   }
 
@@ -200,7 +253,7 @@ static PidTrial runTurnTrial() {
   double sum = 0;
   int len = snprintf(t.detail, sizeof(t.detail), "%% of first run:");
   for (int i = 0; i < n; i++) {
-    double pct = (turn_ref[i] > 0) ? 100.0 * raw[i] / turn_ref[i] : 100.0;
+    double pct = blendPct(raw[i], turn_ref[i], raw_exit[i], turn_exit_ref[i]);
     sum += pct;
     if (len > 0 && len < (int)sizeof(t.detail)) {
       len += snprintf(t.detail + len, sizeof(t.detail) - len, " %.0f=%.0f",
@@ -235,9 +288,7 @@ static PidTrial runTurnTrial() {
  */
 static PidTrial runDriveTrial(bool score_heading) {
   PidTrial t;
-  t.score = 1e9; t.settle_msec = -1; t.overshoot = 0; t.final_err = 0;
-  t.elapsed_msec = 0; t.reason = "not run"; t.valid = false;
-  t.detail[0] = '\0';
+  clearTrial(t, "not run");
 
   telemetry::setSettleBand(score_heading ? pidtune_settle_band_deg
                                          : pidtune_settle_band_in);
@@ -262,7 +313,18 @@ static PidTrial runDriveTrial(bool score_heading) {
     t.settle_msec = -1;
     t.overshoot = 0;
   } else {
-    t.score = scoreWindow(st.itae, st.final_err, st.elapsed_msec);
+    // Like the turn: ITAE and exit time, each as a percentage of the first
+    // trial of the run, blended by pidtune_arrival_weight.
+    double itae = scoreWindow(st.itae, st.final_err, st.elapsed_msec);
+    double exit_ms = exitCharge(st, drive_tolerance_in, t);
+    if (!drive_ref_set) {
+      drive_ref = itae;
+      drive_exit_ref = exit_ms;
+      drive_ref_set = true;
+    }
+    t.score = blendPct(itae, drive_ref, exit_ms, drive_exit_ref);
+    snprintf(t.detail, sizeof(t.detail), "ITAE %.2f, exit %.0f ms (%s)",
+             itae, exit_ms, st.reason);
     t.final_err = st.final_err;
     t.settle_msec = st.settle_msec;
     t.overshoot = st.peak_overshoot;
@@ -293,6 +355,15 @@ static PidTrial runTrial(const Mode& m) {
 // ============================================================================
 // Reporting
 // ============================================================================
+
+// One line per trial on how its moves ENDED -- the half of the score that the
+// auton timeouts in the logs were about. Nothing for the heading mode, whose
+// moves are scored on the steering, not on when they stop.
+static void printArrivals(const PidTrial& r) {
+  if (r.legs == 0) return;
+  printf("#      arrived %d/%d (%d via the big tolerance), slowest move %.0f ms\n",
+         r.arrived, r.legs, r.big_path, r.slowest_exit_msec);
+}
 
 /*
  * showResult
@@ -376,6 +447,13 @@ static bool preflight(const Mode& m) {
     ok = false;
   }
 
+  if (pidtune_arrival_weight < 0 || pidtune_arrival_weight > 1) {
+    printf("# REFUSING TO RUN: pidtune_arrival_weight is %.2f; it must be\n",
+           pidtune_arrival_weight);
+    printf("#   between 0 (ITAE only) and 1 (exit time only).\n");
+    ok = false;
+  }
+
   if (pidtune_window_msec <= 0 || pidtune_move_limit_msec <= 0) {
     printf("# REFUSING TO RUN: pidtune_window_msec / pidtune_move_limit_msec\n");
     printf("#   must both be positive.\n");
@@ -412,7 +490,15 @@ static void tunePid(Mode m) {
   heading_correction = false;
 
   printf("\n# ================ %s PID AUTOTUNE ================\n", m.name);
-  printf("# Scoring ITAE over a fixed %.0f ms window.\n", pidtune_window_msec);
+  printf("# Scoring ITAE over a fixed %.0f ms window", pidtune_window_msec);
+  if (m.kind == TRIAL_HEADING) {
+    printf(".\n");
+  } else {
+    printf(", blended %.0f/%.0f with the time\n# until the move's own arrived exit fires"
+           " (never arrived = %.0f ms).\n",
+           100.0 * (1.0 - pidtune_arrival_weight), 100.0 * pidtune_arrival_weight,
+           pidtune_move_limit_msec);
+  }
   switch (m.kind) {
     case TRIAL_TURN:
       printf("# Each trial turns");
@@ -420,13 +506,14 @@ static void tunePid(Mode m) {
         printf(" %.0f", pidtune_turn_angles_deg[i]);
       }
       printf(" deg, each right and back left, all scored.\n");
-      printf("# Score = mean over angles of each angle's ITAE as %% of the first\n");
+      printf("# Score = mean over angles of each angle's score as %% of the first\n");
       printf("# run, so the baseline is ~100 and lower is better. Needs no space\n");
       printf("# beyond the robot.\n");
       break;
     case TRIAL_DRIVE:
       printf("# Each trial drives %.0f in and back. NEEDS A CLEAR LANE.\n",
              pidtune_drive_in);
+      printf("# Score is %% of the first run: the baseline is ~100, lower is better.\n");
       printf("# Tune the TURN and HEADING first -- this move is steered by the\n");
       printf("# heading PID the whole way.\n");
       break;
@@ -476,6 +563,7 @@ static void tunePid(Mode m) {
     printf("#  baseline %d/%d: score=%.1f settle=%.0fms over=%.2f%s final=%.2f%s (%s)%s\n",
            i + 1, n_base, r.score, r.settle_msec, r.overshoot, m.unit,
            r.final_err, m.unit, r.reason, r.valid ? "" : "  <-- REJECTED");
+    printArrivals(r);
     if (r.detail[0]) printf("#      %s\n", r.detail);
     if (!r.valid) {
       printf("# ABORTING: a baseline run produced no data. Nothing measured after\n");
@@ -578,6 +666,7 @@ static void tunePid(Mode m) {
                         : (better ? "ACCEPTED" : "no better than noise"),
                railed ? "  [at rail]" : "");
         if (r.detail[0]) printf("#      %s\n", r.detail);
+        printArrivals(r);
 
         if (better) {
           incumbent = cand;
@@ -691,6 +780,8 @@ void tunePidHeading() {
 }
 
 void tunePidDrive() {
+  // A new run measures its own reference -- see runDriveTrial.
+  drive_ref_set = false;
   Mode m;
   m.name = "DRIVE";
   m.unit = "in";

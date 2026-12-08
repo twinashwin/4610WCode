@@ -7,7 +7,8 @@
 /*  (plus the DEVICES tab tables in selector.cpp, which print these ports).    */
 /*                                                                            */
 /*  EVERY PORT HERE IS REAL (re-motored 2026-11-19; IMU and claw motor placed  */
-/*  2026-11-23). Free ports: 5 and 21.                                         */
+/*  2026-11-23). 2026-12-03: the lift's 5.5 W half motor came off port 12 and  */
+/*  the claw's 5.5 W motor was swapped for a full 11 W one.                    */
 /*                                                                            */
 /*  Declarations and per-device documentation are in config/devices.h.         */
 /*                                                                            */
@@ -63,45 +64,35 @@ motor_group right_chassis = motor_group(right_chassis1, right_chassis2);
 // Cascade lift
 // ============================================================================
 
-// Four motors: three blue 11 W (ratio6_1) and one 5.5 W half motor,
-// half_cascade, declared with the plain `motor` class and the 18:1 gearset the
-// constructor wants (same as the claw's). mid_cascade is reversed and the other
-// three are not -- half_cascade matches left_cascade on port 18 -- so all four
-// raise the cascade on the same command. The names are labels for the ports and
-// nothing more -- every command reaches all four together, through liftSpin() /
+// Three blue 11 W motors (ratio6_1). The fourth, a 5.5 W half motor on port
+// 12, was taken off on 2026-12-03. The reversed flags make all three raise the
+// cascade on the same command. The names are labels for the ports and nothing
+// more -- every command reaches all three together, through liftSpin() /
 // liftStop() in subsystems/cascade.cpp.
 //
 // THEIR ENCODERS ARE THE HEIGHT (there is no winch sensor any more): zeroed
-// exactly once, in pre-auton, with the lift down, and read through
-// cascade::height() / cascade::heightDeg(), not directly. The reversed flags
-// that make all four drive up together also make all four count the same way,
-// so a flag that is right for driving is right for the height too.
+// in pre-auton with the lift down, and read through cascade::height() /
+// cascade::heightDeg(), not directly. The reversed flags that make all three
+// drive up together also make all three count the same way, so a flag that is
+// right for driving is right for the height too.
 motor left_cascade = motor(PORT18, ratio6_1, false);
 motor mid_cascade = motor(PORT13, ratio6_1, true);
 motor right_cascade = motor(PORT20, ratio6_1, true);
-motor half_cascade = motor(PORT12, ratio18_1, false);
 
 // ============================================================================
 // Claw
 // ============================================================================
 
-// The RATCHET CLAW: one 5.5 W motor, declared with the plain `motor` class and
-// the 18:1 gearset the constructor wants. spin(fwd) OPENS the claw;
-// spin(reverse) CLOSES it, and once it is shut, more reverse runs the rollers.
-// If claw::open() closes it instead, flip the reversed flag here, not a
-// direction in claw.cpp.
+// The RATCHET CLAW: one full 11 W motor on the green 18:1 cartridge (200 rpm),
+// since 2026-12-03. Before that it was a 5.5 W half motor, which is also 200
+// rpm, so the speed is the same and the torque about four times as much.
+// spin(fwd) OPENS the claw; spin(reverse) CLOSES it, and once it is shut, more
+// reverse runs the rollers. If claw::open() closes it instead, flip the
+// reversed flag here, not a direction in claw.cpp.
 //
 // The suffix is on purpose: the bare name `claw` is the subsystem namespace in
 // subsystems/claw.h, and a global of the same name will not compile.
-motor claw_motor = motor(PORT7, ratio18_1, false);
-
-// ============================================================================
-// Toggle sensors
-// ============================================================================
-
-// The toggle macro's two optical sensors.
-optical toggle_sensor1 = optical(PORT11);
-optical toggle_sensor2 = optical(PORT5);   // moved from 19 on 2026-11-26
+motor claw_motor = motor(PORT5, ratio18_1, false);
 
 // ============================================================================
 // Odometry sensors
@@ -120,13 +111,13 @@ inertial inertial_sensor = inertial(PORT1);
 // reversed (the log showed it counting backwards). Its dist_from_center was
 // NOT flipped with it -- re-run Tune: Odom to confirm the sign.
 rotation horizontal_tracker = rotation(PORT16, true);
-rotation vertical_tracker = rotation(PORT19, true);
+rotation vertical_tracker = rotation(PORT21, true);
 
 // The four wall distance sensors feed the library's resetPosition*() and MCL.
 // Mounting offsets are in config/tuning.cpp.
 distance front_sensor = distance(PORT6);
 distance left_sensor = distance(PORT14);
-distance right_sensor = distance(PORT8);
+distance right_sensor = distance(PORT7);
 distance back_sensor = distance(PORT15);
 
 // ============================================================================

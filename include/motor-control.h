@@ -76,7 +76,9 @@ void turnToPoint(double x, double y, int dir, double time_limit_msec, bool exit 
 // swing() until facing (x, y): drive_side moves, the other side holds, and the
 // robot takes the short way round. dir is 1 front toward the point, -1 back.
 void swingToPoint(double x, double y, int dir, vex::turnType drive_side, double time_limit_msec, bool exit = true, double max_output = 12);
-void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double exit_radius = 0);
+// slow_dist / slow_output: inside slow_dist inches of the target the cap is
+// slow_output volts, for arriving at something gently. 0 = no slow zone.
+void moveToPoint(double x, double y, int dir, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double exit_radius = 0, double slow_dist = 0, double slow_output = 4);
 void boomerang(double x, double y, int dir, double a, double dlead, double time_limit_msec, bool exit = true, double max_output = 12, bool overturn = false, double slow_dist = 0, double slow_output = 4, double exit_radius = 0);
 
 // Output shaping, shared with anything that drives the chassis directly.

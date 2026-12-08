@@ -20,6 +20,14 @@
 /*  next to it, so a losing configuration tells you WHY it lost, but they do   */
 /*  not enter the score.                                                       */
 /*                                                                            */
+/*  SECOND TERM, turn and drive modes (2026-12-07): the time until the move's  */
+/*  own "arrived" exit fired, a move that never arrives charged the whole      */
+/*  pidtune_move_limit_msec. Each half is a percentage of the run's first      */
+/*  trial and pidtune_arrival_weight blends them (0 = ITAE only). Added        */
+/*  because ITAE alone found gains that got close fast but crept inside the     */
+/*  arrival test, so autons sat out their time limits. Every trial prints how  */
+/*  many of its moves arrived, and how many only via the big tolerance.        */
+/*                                                                            */
 /*  THE WINDOW IS FIXED, and that is the important part. Scoring "until the    */
 /*  PID declares arrival" would fold the arrival criteria into the measurement */
 /*  -- a configuration that quits early through the big-tolerance path would   */

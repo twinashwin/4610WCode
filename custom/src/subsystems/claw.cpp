@@ -2,7 +2,7 @@
 /*                                                                            */
 /*  subsystems/claw.cpp                                                       */
 /*                                                                            */
-/*  The ratchet claw: one 5.5 W motor that opens forward and, in reverse,      */
+/*  The ratchet claw: one 11 W motor that opens forward and, in reverse,       */
 /*  closes and then runs the rollers. See subsystems/claw.h.                  */
 /*                                                                            */
 /*  Callers write `mode` (and its times); the worker is the ONLY thing that    */
@@ -218,8 +218,10 @@ void score(double min_ms, double max_ms) {
     wait(10, msec);
   }
   if (max_ms > 0) {
-    printf("claw: score | %s after %.0f ms, torque %.2f Nm | at release: "
+    // T+ is when the claw finished opening: the end of the delivery.
+    printf("claw: score T+%.2f | %s after %.0f ms, torque %.2f Nm | at release: "
            "pitch %+.1f roll %+.1f deg, rocking %.0f deg/s\n",
+           telemetry::runSeconds(),
            state() == State::Opened ? "OPENED" : "NOT open (timed out)",
            Brain.timer(msec) - t0, claw_motor.torque(Nm), tilt_pitch,
            tilt_roll, tilt_rate);

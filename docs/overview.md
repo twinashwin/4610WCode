@@ -5072,7 +5072,7 @@ for the characterization solver, and `printPosController()` for the two encoder 
 **Files:** `custom/include/subsystems/cascade.h` (205 lines), `custom/src/subsystems/cascade.cpp`
 (596 lines)
 
-It owns `left_cascade`, `mid_cascade`, `right_cascade` and `half_cascade` (a 5.5 W) and nothing else — the intake used to be part of it,
+It owns `left_cascade`, `mid_cascade` and `right_cascade` (the 5.5 W `half_cascade` came off on 2026-12-03) and nothing else — the intake used to be part of it,
 mechanically ratcheted to the lift, and that ratchet is gone.
 
 It used to be the most complex subsystem on the robot: two sensors fused into one height, a scale
@@ -5126,7 +5126,7 @@ $$\text{claw height} \;\approx\; 1.5 \times \text{lidar} + 1.3
 - The sensor also reads ~1.3 in low (it shows 0 with the lift about 1.3 in up, and saturates at
   0.04 for the first ~0.7 in of travel). That offset is part of the scale, not something corrected
   out.
-- **Raising the lift is `spin(reverse, ...)` on all four motors.** `driveLift()` hides that: positive
+- **Raising the lift is `spin(reverse, ...)` on all three motors.** `driveLift()` hides that: positive
   volts raise, negative lower, and nothing outside it touches the motors.
 
 ### 19.2 One sensor, and what it can see
@@ -5211,15 +5211,15 @@ static void driveLift(double volts) {
   sampleHeight();                                  // this tick's reading, for everything below
 
   if (volts < 0 && atBottom()) {
-    liftStop(hold);                                // all four motors
+    liftStop(hold);                                // all three motors
     return;
   }
-  liftSpin(volts);                                 // positive = up = reverse, all four
+  liftSpin(volts);                                 // positive = up = reverse, all three
 }
 ```
 
 `liftSpin()` and `liftStop()` are the only two functions that name a cascade motor; since the
-rebuild there are four (`left_cascade`, `mid_cascade`, `right_cascade`, `half_cascade`) and every
+rebuild there are three (`left_cascade`, `mid_cascade`, `right_cascade`) and every
 spin and stop in the subsystem reaches all of them through those two.
 
 **One refusal, and only on the way down.** Nothing refuses an up command at any height, because

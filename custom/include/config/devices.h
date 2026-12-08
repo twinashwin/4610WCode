@@ -64,7 +64,7 @@ extern motor_group right_chassis;
 // Cascade lift
 // ============================================================================
 
-// The four lift motors (half_cascade is a 5.5 W). Direction convention:
+// The three lift motors, all blue 11 W. Direction convention:
 // spin(reverse, ...) raises the cascade. Owned by subsystems/cascade.h, which
 // only ever drives them as one. Their encoders are THE lift height -- there is
 // no winch sensor, lidar or limit switch -- zeroed once in pre-auton with the
@@ -72,29 +72,15 @@ extern motor_group right_chassis;
 extern motor left_cascade;
 extern motor mid_cascade;
 extern motor right_cascade;
-extern motor half_cascade;
 
 // ============================================================================
 // Claw
 // ============================================================================
 
-// The ratchet claw's one 5.5 W motor: fwd opens; reverse closes, then runs the
+// The ratchet claw's one 11 W motor: fwd opens; reverse closes, then runs the
 // rollers once shut. Polarity is the reversed flag in devices.cpp. Owned by
 // subsystems/claw.h.
 extern motor claw_motor;
-
-// ============================================================================
-// Toggle sensors
-// ============================================================================
-
-// Two optical sensors looking at the field's toggle mech, reading which color
-// it shows. Only the toggle macro (macros.h, B) acts on them; either one seeing
-// our alliance color counts. Their LEDs go on at full power in pre-auton and
-// stay on, so every hue -- on the DEBUG tab or in the macro -- is read under
-// the same light. The hues they are classified against are the toggle_*_hue
-// values in config/tuning.cpp.
-extern optical toggle_sensor1;
-extern optical toggle_sensor2;
 
 // ============================================================================
 // Odometry sensors  -- LIBRARY-REFERENCED NAMES, DO NOT RENAME

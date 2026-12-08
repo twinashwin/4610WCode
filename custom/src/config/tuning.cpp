@@ -109,14 +109,27 @@ bool using_vertical_tracker = true;
 // Vertical distance from robot center to the horizontal tracker
 // (positive = the wheel is behind center).
 //
-// SIGN-FLIPPED 2026-11-16, with the two pods' reversed flags in
-// config/devices.cpp: Tune: Odom measured -3.8775 and +0.6781 under the old
-// flags, and a pod's offset changes sign with its flag. Same magnitudes, so
-// re-run Tune: Odom (default_routine = Routine::TuneTrackers) to confirm.
-double horizontal_tracker_dist_from_center = 3.8775;   // ~3.9" behind center
+// MEASURED 2026-12-05 by Tune: Odom (five turns each way at 6 V, on the
+// tiles): horizontal 4.7220 and 4.7162, vertical -0.8410 and -1.0778. The
+// values below are the averages. The vertical pair is 0.24 in apart, over the
+// routine's 0.1 in warning line; the average is still the number to use.
+// Until then these were 3.8775 and -0.6781, carried over with flipped signs
+// from a 2026-11-16 measurement under the pods' old reversed flags. The
+// horizontal one was 0.84 in short, which gave odometry a false sideways
+// shift on every turn (about 1.2 in per 90 deg). EVERY POINT TUNED BEFORE
+// 2026-12-05 WAS TUNED AROUND THAT ERROR.
+double horizontal_tracker_dist_from_center = 4.7191;   // ~4.7" behind center
 // Horizontal distance from robot center to the vertical tracker
 // (positive = the wheel is right of center).
-double vertical_tracker_dist_from_center = -0.6781;    // ~0.7" left of center
+double vertical_tracker_dist_from_center = -0.9594;    // ~1.0" left of center
+
+// SKILLS ONLY (2026-12-06, at a competition): skills and the "Skills B" slot
+// were tuned on the old offsets above, so autons::run() switches odometry to
+// these for those two routines and back to the measured ones for every other
+// routine. Delete these (and the switch in run()) once skills is re-tuned on
+// the measured offsets.
+double skills_horizontal_tracker_dist_from_center = 3.8775;
+double skills_vertical_tracker_dist_from_center = -0.6781;
 
 // Tracking wheel diameters, in inches. Wrong values here scale odometry
 // linearly -- if the pose drifts by a constant percentage over a long drive,
@@ -252,6 +265,11 @@ double wall_reset_max_omega_deg_s = 20.0;
 // thrown out for motion that already finished. Costs nothing when the robot is
 // already still. 0 disables the wait, and the gates then fire immediately.
 double wall_reset_settle_msec = 150;
+
+// Master switch. false = every resetPosition*() call is skipped (logged as
+// "pose reset skipped") and returns true, so callers that retry don't wait.
+// skills() sets it false after its start read for a no-reset test run.
+bool wall_resets_enabled = true;
 
 // Minimum objectRawSize() a reading must have to be believed, 0 to disable.
 // Signal strength falls off with both distance and angle, so this is the one
@@ -591,10 +609,12 @@ double swing_integral_range_deg = 5;
 
 // A CHAINED swing (exit = false) hands over once it is within this many
 // degrees of its target. 0 = only when it reaches the target (the behaviour
-// until now). At 0 a swing that the PID slows to a stop 1-2 deg short sits
-// there until its time limit: logged 2026-12-01 on three of skills' loader
-// swings, 1300 ms against 810 ms for the one that reached its target.
-double swing_chain_tolerance_deg = 0;
+// until 2026-12-02). At 0 a swing that the PID slows to a stop 1-2 deg short
+// sits there until its time limit: in the 2026-12-01 evening logs 4 of
+// skills' 14 long swings did, about 1300 ms against 900 ms for the rest.
+// 3 covers the worst of those (2.0 deg short). The move after the swing
+// steers out the last few degrees.
+double swing_chain_tolerance_deg = 3;
 
 // Ceiling on what the turn integral may contribute, in volts.
 //
@@ -954,8 +974,8 @@ bool sysid_sd_capture = true;
 // Cascade lift
 // ============================================================================
 //
-// THE HEIGHT IS THE FOUR CASCADE MOTORS' OWN ENCODERS -- the winch rotation
-// sensor is gone. pre-auton zeroes all four once, with the lift on the floor.
+// THE HEIGHT IS THE THREE CASCADE MOTORS' OWN ENCODERS -- the winch rotation
+// sensor is gone. pre-auton zeroes all three once, with the lift on the floor.
 // Each motor's degrees become inches through its own number below, and the
 // height is the MEDIAN of the motors that are plugged in, so one motor that
 // reads wrong cannot move it (a motor that loses power and comes back restarts
@@ -969,24 +989,24 @@ bool sysid_sd_capture = true;
 // Measured 2026-11-08: at 44 in the brain's device screen read 1662 on port 5,
 // -1655 on 18, 1723 on 21, and -575 on 2 (the 5.5 W). Entered WITHOUT the sign
 // -- the device screen ignores the reversed flags, the program does not, and
-// in the program all four count the same way going up.
+// in the program every motor counts the same way going up.
 //
 // To re-measure: power on with the lift down, raise it on L2 to a height you
 // can put a tape on (the claw, not a stage), and read each motor's degrees
 // off the brain's device screen. Put the height in cascade_ref_in and the
-// four readings, signs dropped, here.
+// three readings, signs dropped, here.
 //
 // A reading too SMALL fails safe: that motor says the lift is higher than it
 // is, so moves stop short. Too large over-drives, bounded only by the move's
 // time limit and, going up, cascade_top_deg.
 // Re-measured 2026-11-26 after the switch to the CHAIN cascade: at 50 in all
 // four motors read 2500 deg. (Was 44 in / 1655, 1723, 1662, 575 on the old
-// string winch and old ports.)
+// string winch and old ports.) The fourth, the 5.5 W half motor on port 12,
+// was taken off the lift on 2026-12-03; the three below did not change.
 double cascade_ref_in = 50;
 double cascade_left_ref_deg = 2500;   // left_cascade,  PORT18
 double cascade_mid_ref_deg = 2500;    // mid_cascade,   PORT13
 double cascade_right_ref_deg = 2500;  // right_cascade, PORT20
-double cascade_half_ref_deg = 2500;   // half_cascade,  PORT12 (5.5 W)
 
 // LIFT DEGREES -- the unit of cascade_bottom_deg, cascade_top_deg, the
 // toggle_*_deg values below and "Deg" on the DEBUG tab -- are degrees of a
@@ -1039,8 +1059,8 @@ double cascade_move_tolerance_in = 0.5;
 // Claw
 // ============================================================================
 //
-// The ratchet claw: one 5.5 W motor at 12 V. Forward opens it; reverse closes
-// it and, once it is shut, runs the rollers. Each driver R2 press alternates
+// The ratchet claw: one 11 W motor (18:1, 200 rpm) at 12 V. Forward opens it;
+// reverse closes it and, once it is shut, runs the rollers. Each driver R2 press alternates
 // OPEN (constantly opening) and INTAKE (closing, then running the rollers). See
 // subsystems/claw.h.
 
@@ -1050,10 +1070,15 @@ double cascade_move_tolerance_in = 0.5;
 // until the next claw command. The first claw_torque_ignore_msec of an open
 // are not judged: the torque jumps while the motor spins up from a stop.
 //
-// PLACEHOLDER: read "Torq" in the CLAW column of the DEBUG tab while the claw
+// To set it: read "Torq" in the CLAW column of the DEBUG tab while the claw
 // opens freely, and again once it is all the way open and still pushing; set
 // this about halfway between. Too low and it stops part-open; too high and it
 // never stops (it then just pushes at 12 V until the next press, as before).
+//
+// NOT RE-MEASURED FOR THE 11 W MOTOR (fitted 2026-12-03). 0.3 was set on the
+// 5.5 W motor, which read 0.37-0.56 at the stop in the 2026-12-02 logs. The
+// 11 W motor can push about four times as hard, so the stop reading will be
+// well above this; what is not known is the reading while it opens freely.
 double claw_open_stop_torque_nm = 0.3;
 double claw_torque_ignore_msec = 200;
 double claw_torque_confirm_msec = 60;
@@ -1064,7 +1089,8 @@ double claw_torque_confirm_msec = 60;
 // SHORT and close() leaves the claw part open; too long and close() runs the
 // rollers for the difference. Time a close from fully open and set it just
 // past that. A STARTING GUESS until timed. (It also decides which of CLOSE /
-// INTAKE the DEBUG tab shows.)
+// INTAKE the DEBUG tab shows.) The 11 W motor turns at the same 200 rpm as the
+// 5.5 W it replaced, so 500 was left as it was.
 double claw_close_msec = 500;
 
 // ============================================================================
@@ -1073,44 +1099,9 @@ double claw_close_msec = 500;
 //
 // The B-button macro (macros.h). The flipper is chained to the cascade's
 // winch, so one stroke -- out to toggle_stroke_deg and back -- flips the
-// toggle once, and away from absolute 0 the flipper can cover the sensors, so
-// the macro only looks with the winch at 0. B turns it on: the winch goes to
-// absolute 0 (toggle_home_deg) and the macro looks. While neither toggle
-// sensor sees our alliance color and at least one sees red, yellow or blue, it
-// strokes, waits toggle_settle_msec, and looks again. Either sensor seeing our
-// color, or neither seeing any of the three, and it holds still at 0 until
-// that changes. B again, or L1/L2, turns it off.
-
-// ----- Reading the toggle -----
-//
-// A hue counts as whichever of these three it is NEAREST, measured the short
-// way round the color wheel -- so a red that reads 355 one time and 8 the next
-// is close to a red of 10 both times -- provided it is within
-// toggle_hue_tolerance of it. Farther than that from all three and that sensor
-// sees no color; with both sensors like that, the macro does not move.
-//
-// PLACEHOLDERS: these are what the old color sorter's pins read on the V5
-// optical (red ~10, yellow ~60, blue ~220), not the toggle. To set them, hold
-// the toggle in front of a sensor showing each color in turn and read the
-// number on the T1 / T2 row under TOGGLE on the DEBUG tab (CLAW column).
-double toggle_red_hue = 10;
-double toggle_yellow_hue = 60;
-double toggle_blue_hue = 220;
-
-// How far a hue may be from the nearest of the three and still count as that
-// color, in degrees. Nearest always wins, so this does not have to keep the
-// colors apart -- it only decides how far off a reading can be before it is
-// thrown out as no color. 180 accepts every hue.
-double toggle_hue_tolerance = 40;
-
-// The sensors' proximity gate, 1..255: a sensor's proximity reading has to be
-// above this (higher = closer) before it counts anything as there, and nothing
-// that is not near gets classified. The T1 / T2 rows on the DEBUG tab show
-// "far" and the live proximity reading while it is not. 0 keeps the sensor's
-// own built-in threshold; pre-auton prints the one in force to the console.
-// Set it below what "far" shows with the toggle where the macro should see it;
-// raise it if the macro reacts to things that are not the toggle.
-int toggle_near_threshold = 0;
+// toggle once. Each B press: winch to absolute 0 (toggle_home_deg), one
+// stroke, back to 0, done. B again, or L1/L2, stops it mid-way. (The two
+// optical sensors that used to decide when to stroke came off 2026-12-07.)
 
 // ----- Moving the lift -----
 //
@@ -1124,17 +1115,16 @@ int toggle_near_threshold = 0;
 // ~1.49 to keep the same physical stroke. Re-check that one stroke still flips
 // the toggle.
 
-// Absolute 0: where the winch goes as soon as the macro turns on, where every
-// stroke comes back to, and the only place the sensors are read. Coming down
-// from above, the move stops the first tick the winch is within
-// toggle_home_tolerance_deg of toggle_home_deg -- if the flipper still covers
-// a sensor that close, tighten it. Coming back up from below the floor it
-// winds all the way to toggle_home_deg, so the string is never left slack.
+// Absolute 0: where every stroke starts and comes back to. Coming down from
+// above, the move stops the first tick the winch is within
+// toggle_home_tolerance_deg of toggle_home_deg. Coming back up from below the
+// floor it winds all the way to toggle_home_deg, so the string is never left
+// slack.
 double toggle_home_deg = 0;
 double toggle_home_tolerance_deg = 22;
 
 // Where a stroke goes, in lift degrees from 0, before it comes straight back
-// to absolute 0. The sensors are not read out there.
+// to absolute 0.
 //
 // NEGATIVE SPINS THE WINCH THE OTHER WAY, PAST THE FLOOR, ON PURPOSE: the lift
 // stays down and the winch pays out string while the chained flipper moves.
@@ -1162,22 +1152,6 @@ double toggle_home_volts = 12;
 // runs out of time has stalled against something.
 double toggle_home_msec = 3000;
 double toggle_stroke_msec = 2000;
-
-// ----- Pacing -----
-//
-// The optical sensor integrates for about 100 ms per hue reading at its
-// default, which nothing here changes, so these are counted in readings.
-
-// Back at 0 after a stroke, how long the toggle gets to stop moving before the
-// sensors are believed again, in ms: two and a half readings. Too short and the
-// macro reads it mid-swing, or a reading taken while the flipper still covered
-// the sensor.
-double toggle_settle_msec = 250;
-
-// A wrong color has to be seen continuously for this long before a stroke
-// starts, in ms: at least two readings. Our color is believed at once. Stops
-// one stray reading -- a game piece passing a sensor -- from bobbing the lift.
-double toggle_confirm_msec = 200;
 
 // ============================================================================
 // Driver control
@@ -1325,6 +1299,24 @@ int pidtune_drift_every = 6;
 // roughly where it was pointed.
 double pidtune_heading_offset_deg = 5;
 
+// Turn and drive modes. The score is
+//   (1 - w) * ITAE  +  w * time until the move's "arrived" exit fired
+// each as a percentage of what the first trial of the run scored, so both start
+// near 100 and neither outvotes the other by its units.
+//
+// Why the second term: ITAE alone rewards getting CLOSE fast, but in the
+// 2026-12 logs about half the stopping moves ended on their time limit with
+// the robot already within a degree or an inch -- close, but never meeting
+// the arrival test (inside turn_tolerance_deg / drive_tolerance_in AND slower
+// than the settle rate for 50 ms), so the auton waited out the clock. This
+// term makes the search prefer gains that pass that test quickly. A move that
+// never arrives is charged pidtune_move_limit_msec.
+//
+// The ITAE half still charges the window's tail at the final error, so a gain
+// set that "arrives" early through the big-tolerance path while still off
+// target does not win on the exit time alone. 0 gives back the ITAE-only tune.
+double pidtune_arrival_weight = 0.5;
+
 
 // Search bounds per gain. The kd rails are wide because kd is the knob whose
 // good value is hardest to guess in advance.
@@ -1361,13 +1353,86 @@ double tracker_cal_settle_msec = 1000;
 // this, in inches. A big spread means a wheel slipped or skipped: run it again.
 double tracker_cal_max_spread_in = 0.1;
 
+// ----------------------------------------------------------------------------
+// PID data recorder (Tune: PID Data, tuner/pid-data.cpp)
+// ----------------------------------------------------------------------------
+//
+// default_routine = Routine::PidDataTurn (turns in place, no space needed) or
+// Routine::PidDataDrive (straight drives, needs a clear lane of the longest
+// drive plus a foot). Records, does not tune: every 10 ms tick is kept in RAM
+// and printed at the end for tools/capture.py and tools/piddata.py.
+
+// Turns, each right and then back left. Small ones are in on purpose: autons
+// make plenty of 5-15 degree corrections, and those are the ones that creep.
+// Up to 8, the list ends at the first 0.
+double piddata_turn_angles_deg[8] = {5, 15, 45, 90, 135, 180};
+
+// Straight drives, each forward and then back. Up to 8, ends at the first 0.
+double piddata_drive_in[8] = {3, 8, 24, 48};
+
+// How many times the whole set runs. 3 shows the run-to-run spread.
+int piddata_repeats = 3;
+
+// Long, so every move ends on its own arrival test or shows that it can't.
+double piddata_move_limit_msec = 3000;
+
+// Pause after each move, so the next starts from a standstill. Printing the
+// move's rows counts toward it.
+double piddata_pause_msec = 600;
+
+// true: print each move right after it ends (robot standing still), so the
+// data comes through the controller's USB cable as the run goes. false: keep
+// it all until the end and print on A -- for a cable into the brain.
+bool piddata_print_each_move = true;
+
+// Rows printed per 10 ms. The serial buffer drops what it can't send, and the
+// controller's radio link is much slower than a cable into the brain, so this
+// is gentle: 2 rows of ~70 characters per 10 ms is about 14 KB/s, a 1 s move
+// in about 1 s. If tools/piddata.py reports missing rows, set it to 1; on a
+// cable into the brain, 5 is fine.
+int piddata_print_burst = 2;
+
+// Ticks kept in RAM for the whole run, 52 bytes each (1 MB at 20000). The
+// default set is ~60 moves of at most 300 ticks; most arrive well before.
+// If the brain can't spare it the recorder halves it until it can.
+int piddata_max_ticks = 20000;
+
+// ----------------------------------------------------------------------------
+// Wall sensor offset calibration (Tune: Sensors)
+// ----------------------------------------------------------------------------
+//
+// default_routine = Routine::TuneSensors, back flat on a wall, run autonomous.
+// The robot drives off the wall, faces each sensor at it in turn and prints
+// the four along-beam offsets to paste into "Wall distance sensors" above.
+
+// TAPE NUMBERS, measured on the robot once. Front sensor's face to back
+// sensor's face, along the robot; left sensor's face to right sensor's face,
+// across it. The face is the flat front of the sensor the beam leaves from.
+// With these the result does not depend on knowing where the robot's center
+// is. 0 = not measured: that pair then uses sensor_cal_back_to_center_in.
+double sensor_cal_front_to_back_in = 0;
+double sensor_cal_left_to_right_in = 0;
+
+// Wall to robot center with the back pressed on the wall. Only used for a
+// pair with no tape number. 5.7 is what the back sensor's old offset implies,
+// not a measurement.
+double sensor_cal_back_to_center_in = 5.7;
+
+// How far to drive off the wall before reading, in inches. 8 puts every
+// sensor 9-13 in from the wall, about where the loader reads are taken; the
+// sensors are less accurate further out (5% past 8 in, by their data sheet).
+double sensor_cal_drive_in = 8;
+
+// Warn when one sensor's samples differ by more than this, in inches.
+double sensor_cal_max_spread_in = 0.3;
+
 // ============================================================================
 // Match-day defaults
 // ============================================================================
 
 // What runs if nobody taps a routine on the selector screen. Set this to
 // whatever auton you would want by default at a competition.
-Routine default_routine = Routine::Skills;
+Routine default_routine = Routine::Elims1;
 
 // Which alliance we are if nobody taps a side on the selector screen: the
 // color the toggle macro (B) turns the toggle mech to.
@@ -1380,7 +1445,7 @@ Alliance default_alliance = Alliance::Blue;
 //   true  -> the debug-only routines (TuneSysId, the sweeps, PathTest...) can
 //            be reached through default_routine above.
 //   false -> none of that. USE THIS AT A COMPETITION.
-bool debug = true;
+bool debug = false;
 
 // ============================================================================
 // SD card

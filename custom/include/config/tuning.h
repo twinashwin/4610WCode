@@ -91,6 +91,7 @@ extern double wall_reset_max_spread_in;        // reject if those readings disag
 extern double wall_reset_corner_margin_in;     // keep the beam this far off a corner
 extern double wall_reset_max_speed_in_s;       // reject while translating faster
 extern double wall_reset_max_omega_deg_s;      // reject while turning faster
+extern bool wall_resets_enabled;               // false = skip every wall reset
 extern double wall_reset_settle_msec;          // wait this long for the two above
 extern double wall_reset_min_signal;           // objectRawSize floor, 0 disables
 extern double wall_reset_max_range_in;         // longest range worth believing
@@ -311,14 +312,13 @@ extern bool   sysid_sd_capture;          // write every sample to the SD card
 // Cascade lift  (ours -- safe to rename)
 // ============================================================================
 //
-// Height is the median of the four cascade motors' encoders, each turned into
+// Height is the median of the three cascade motors' encoders, each turned into
 // inches by its own calibration, zeroed once in pre-auton. "deg" here is lift
-// degrees: a blue cascade motor's degrees. See tuning.cpp.
-extern double cascade_ref_in;             // in, the height the four readings below were taken at
+// degrees: a cascade motor's degrees. See tuning.cpp.
+extern double cascade_ref_in;             // in, the height the three readings below were taken at
 extern double cascade_left_ref_deg;       // deg, left_cascade (PORT18) at cascade_ref_in, sign dropped
-extern double cascade_mid_ref_deg;        // deg, mid_cascade (PORT21) at cascade_ref_in, sign dropped
-extern double cascade_right_ref_deg;      // deg, right_cascade (PORT5) at cascade_ref_in, sign dropped
-extern double cascade_half_ref_deg;       // deg, half_cascade (PORT2) at cascade_ref_in, sign dropped
+extern double cascade_mid_ref_deg;        // deg, mid_cascade (PORT13) at cascade_ref_in, sign dropped
+extern double cascade_right_ref_deg;      // deg, right_cascade (PORT20) at cascade_ref_in, sign dropped
 extern double cascade_bottom_deg;         // lift deg, at/below this every down command is refused
 extern double cascade_top_deg;            // lift deg, at/above this every up command is refused
 extern double cascade_move_tolerance_in;  // in, arrival band of a height move
@@ -341,26 +341,14 @@ extern double claw_close_msec;    // ms, reverse from fully open to shut: close(
 // The B-button macro that turns the field's toggle mech to our alliance color.
 // The sequence is in macros.h; each number is documented in tuning.cpp.
 
-// Reading the toggle. A hue counts as the nearest of the three colors, if it
-// is within toggle_hue_tolerance of it. All PLACEHOLDERS until measured.
-extern double toggle_red_hue;          // deg, 0..360
-extern double toggle_yellow_hue;       // deg, 0..360
-extern double toggle_blue_hue;         // deg, 0..360
-extern double toggle_hue_tolerance;    // deg, farthest a hue may be from a color and still count
-extern int    toggle_near_threshold;   // optical proximity gate, 1..255 (0 = the sensor's own)
-
 // Moving the lift, in lift degrees (0 = the floor, negative = past it).
-extern double toggle_home_deg;            // deg, absolute 0: where the macro starts, strokes end, and it looks
+extern double toggle_home_deg;            // deg, absolute 0: where every stroke starts and ends
 extern double toggle_home_tolerance_deg;  // deg, how close to it counts as there, coming down
 extern double toggle_stroke_deg;          // deg, where a stroke goes -- negative = past the floor, on purpose
 extern double toggle_stroke_volts;        // V, out to toggle_stroke_deg
 extern double toggle_home_volts;          // V, back to absolute 0 (and the first move home)
 extern double toggle_home_msec;           // ms, time limit of the first move home
 extern double toggle_stroke_msec;         // ms, time limit of each move in a stroke
-
-// Pacing.
-extern double toggle_settle_msec;   // ms, wait back at 0 after a stroke before reading again
-extern double toggle_confirm_msec;  // ms, a wrong color must hold this long to start a stroke
 
 // ============================================================================
 // Driver control  (ours -- safe to rename)
@@ -437,12 +425,28 @@ extern int pidtune_drift_every;
 // every gain scores the same, so the trial injects a real step for it to reject.
 extern double pidtune_heading_offset_deg;
 
+// Turn and drive modes: how much of the score is WHEN THE MOVE'S OWN "arrived"
+// EXIT FIRED, against how much is the ITAE. 0 = ITAE only (the old score),
+// 1 = exit time only. A move that never arrives is charged the full
+// pidtune_move_limit_msec. The heading mode ignores it.
+extern double pidtune_arrival_weight;
+
 
 // Search bounds. Sanity rails, not opinions -- a search that keeps hitting one
 // is telling you the good value is outside the range, and it says so.
 extern double pidtune_kp_lo, pidtune_kp_hi;
 extern double pidtune_ki_lo, pidtune_ki_hi;
 extern double pidtune_kd_lo, pidtune_kd_hi;
+
+// PID data recorder (tuner/pid-data.cpp) -- records, does not tune.
+extern double piddata_turn_angles_deg[8]; // deg, ends at the first 0
+extern double piddata_drive_in[8];        // in, ends at the first 0
+extern int piddata_repeats;
+extern double piddata_move_limit_msec;
+extern double piddata_pause_msec;
+extern bool piddata_print_each_move;        // print each move as it ends
+extern int piddata_print_burst;             // rows printed per 10 ms
+extern int piddata_max_ticks;               // ticks kept in RAM for the run
 
 // ============================================================================
 // Tracker offset calibration  (tuner/trackers.cpp -- ours, safe to rename)
@@ -453,7 +457,14 @@ extern double tracker_cal_volts;           // V per side while spinning
 extern double tracker_cal_slow_volts;      // V for the final approach
 extern double tracker_cal_slow_deg;        // deg from the end to slow down
 extern double tracker_cal_settle_msec;     // ms, settle before reading
+extern double skills_horizontal_tracker_dist_from_center;  // in, skills only: the pre-2026-12-05 offsets it was tuned on
+extern double skills_vertical_tracker_dist_from_center;
 extern double tracker_cal_max_spread_in;   // in, CW/CCW disagreement that warns
+extern double sensor_cal_front_to_back_in;  // in, tape: front sensor face to back sensor face (0 = not measured)
+extern double sensor_cal_left_to_right_in;  // in, tape: left sensor face to right sensor face (0 = not measured)
+extern double sensor_cal_back_to_center_in; // in, wall to center with the back on the wall; only without a tape number
+extern double sensor_cal_drive_in;          // in, how far off the wall the readings are taken
+extern double sensor_cal_max_spread_in;     // in, per-sensor sample spread that warns
 
 // ============================================================================
 // Match-day defaults  (ours -- safe to rename)

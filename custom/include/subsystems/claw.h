@@ -2,7 +2,7 @@
 /*                                                                            */
 /*  subsystems/claw.h                                                         */
 /*                                                                            */
-/*  The ratchet claw. Owns claw_motor, ONE 5.5 W motor. No sensor.            */
+/*  The ratchet claw. Owns claw_motor, ONE 11 W motor. No sensor.             */
 /*                                                                            */
 /*  ONE MOTOR DOES IT ALL. Forward opens the claw. Reverse closes it, and once */
 /*  it is shut, more reverse runs the rollers. Nothing measures "shut", so it  */

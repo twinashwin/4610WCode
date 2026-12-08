@@ -52,6 +52,8 @@
 #include "tuner/autotune.h"
 #include "tuner/pidtune.h"
 #include "tuner/trackers.h"
+#include "tuner/wall-sensors.h"
+#include "tuner/pid-data.h"
 #include <cmath>
 #include <cstdio>
 
@@ -117,7 +119,7 @@ const Entry table[] = {
     {Routine::FarLineCups,   "Far: 2 Line",   farLineCups,   Follower::Default},
     {Routine::Elims1,        "Elims 1",       elims1,        Follower::Default},
     {Routine::Elims2,        "Elims 2",       elims2,        Follower::Default},
-    {Routine::Elims3,        "Elims 3",       elims3,        Follower::Default},
+    {Routine::Elims3,        "Skills B",      elims3,        Follower::Default},
     {Routine::Toggle,        "Toggle",        toggle,        Follower::Default},
 };
 
@@ -145,8 +147,12 @@ void run(Routine id) {
     case Routine::TunePidHeading: tuner::tunePidHeading(); return;
     case Routine::TunePidDrive:   tuner::tunePidDrive();   return;
     case Routine::PathTest:     pathTest();            return;
+    case Routine::TuneSensors:  tuner::calibrateWallSensors(); return;
+    case Routine::PidDataTurn:  tuner::recordPidData(true);  return;
+    case Routine::PidDataDrive: tuner::recordPidData(false); return;
     default: break;
   }
+  useTrackerOffsets(id == Routine::Skills || id == Routine::Elims3);
   for (int i = 0; i < count; i++) {
     if (table[i].id == id) {
       // Installed for exactly as long as the routine runs. The scope object is
@@ -176,6 +182,9 @@ const char* name(Routine id) {
     case Routine::TunePidHeading: return "Tune: Heading PID";
     case Routine::TunePidDrive:   return "Tune: Drive PID";
     case Routine::PathTest:     return "Path Test";
+    case Routine::TuneSensors:  return "Tune: Sensors";
+    case Routine::PidDataTurn:  return "Tune: PID Data Turn";
+    case Routine::PidDataDrive: return "Tune: PID Data Drive";
     default: break;
   }
   for (int i = 0; i < count; i++) {
@@ -194,20 +203,23 @@ const char* name(Routine id) {
 // written for the old drive direction and the old claw.
 // ============================================================================
 
+static void skillsPartB();
+
 /*
  * skills
  */
 void skills() {
   printf("# skills: built %s %s\n", __DATE__, __TIME__);
-
   setPos(-68, -6, 90);
   resetPositionBack();
   cascade::zeroHere();
+  claw::intake();
 
   // delivery 1: preload -> goal A
   cascade::moveTo(13, 2000, 12);
-  moveToPoint(-51, -21.5, 1, 750, true, 12);
+  moveToPoint(-51, -21.5, 1, 1000, true, 12);
   cascade::moveTo(0, 150, 12, true);
+  driveTo(-1, 1000);
   claw::score();
 
   // delivery 2: cup (-24, -24) -> goal A
@@ -216,12 +228,12 @@ void skills() {
   thread zero_lift(zeroLiftInBackground);
   claw::open();
   turnToAngle(120, 400, false);
-  driveThroughGrab(-30.4, -22.2, 5, 9, 850, 0, false);
+  driveThroughGrab(-30.4, -22.2, 5, 9, 850, 1.5, false);
 
   turnToPoint(-48, -26.5, 1, 600);
   cascade::moveTo(20, 2000);
   moveToPoint(-46, -26.5, 1, 800);
-  cascade::moveTo(10, 300, 12, true);
+  lowerLiftPushing(10, 300, 12, 4);
   claw::score();
 
   // delivery 3: cup (-48, -48) -> goal A
@@ -229,170 +241,166 @@ void skills() {
   cascade::moveTo(0, 500);
   claw::open();
   turnToPoint(-48, -47.5, 1, 320, false);
-  driveThroughGrab(-48, -47.5, 3, 9, 900, 4, true);
+  driveThroughGrab(-48, -47.5, 3, 9, 1100, 5, true);
   claw::close();
   cascade::moveTo(2, 500, 12);
-  turnToPoint(-50, -28, 1, 850, true, 8);
+  turnToPoint(-51, -29, 1, 850, true, 8);
   cascade::moveTo(25, 1500);
-  moveToPoint(-50, -28, 1, 1000, true, 7);
-  cascade::moveTo(18, 300, 12, true);
+  driveOntoGoal(-51, -29, 15, 4, 1100);
+  lowerLiftPushing(20, 300, 12, 4);
   claw::score();
 
   // delivery 4: loader -> goal A
   moveToPoint(-53, -55, -1, 840, true, 12);
   moveLiftDelayed(0, 50, 1000);
   turnToAngle(270, 500, true);
-  resetPositionLeft();
+  resetLeftWhenStill();
   claw::intake();
-  moveToPoint(-66, -58.3, 1, 700, true, 6);
+  moveToPoint(-66, -58.3, 1, 1000, true, 5);
   squareUp(270, 250, 8, 6);
-  loaderReset(100, -60.5);
+  loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 650);
+  moveToPoint(-50, y_pos, -1, 650, true);
   cascade::moveTo(4, 1000);
-  turnToPoint(-47.5, -28.5, 1, 800, true, 8);
-  moveLiftDelayed(35, 0, 2000);
-  moveToPoint(-47.5, -28.5, 1, 1000, true, 9);
+  turnToPoint(-48.5, -27.5, 1, 500, true, 8);
+  moveLiftDelayed(33, 0, 2000);
+  //moveToPoint(-47.5, -28.5, 1, 1000, true, 9);
+  driveOntoGoal(-48.5, -27.5, 14, 4, 1000);
   wait(400, msec);
-  cascade::moveTo(30, 300, 11, true);
+  lowerLiftPushing(30, 300, 11, 4);
   claw::score();
 
   // delivery 5: near-wall cup row -> goal A
-  moveToPoint(-49, -37, -1, 550);
+  moveToPoint(-49, -35.5, -1, 750);
+  waitUntilStill();
   cascade::moveTo(0, 500);
-  turnToPoint(-64, -25, 1, 650);
+  turnToPoint(-64, -24.5, 1, 650);
   claw::intake();
-  moveToPoint(-64, -25, 1, 700, false, 7);
-  swing(270, right, 1, 300, true, 9);
-  driveTo(6, 400, false, 12);
+  moveToPoint(-66, -24.5, 1, 1200, false, 12, false, 7, 16, 6);
+  swing(270, right, 1, 400, false, 9);
+  endNextMoveOnContact(60);
+  driveTo(6, 500, true, 7);
 
   turnToAngle(330, 500);
+  moveLiftDelayed(43, 450, 2000);
   driveTo(-15, 650);
-  moveLiftDelayed(43, 0, 2000);
-  turnToPoint(-50, -25, 1, 550);
-  moveToPoint(-50, -25, 1, 900, true, 4);
-  cascade::moveTo(35, 450, 12, true);
+  turnToPoint(-49, -24, 1, 750);
+  driveOntoGoal(-49, -24, 20, 3, 1000);
+  lowerLiftPushing(39, 450, 12, 4);
   claw::score();
 
   // delivery 6: loader -> goal B, stack 1
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-8, 450, false, 6);
+  driveTo(-6, 400, false, 8);
   moveToPoint(-50, -55, -1, 950, true, 9);
   turnToAngle(270, 600, true);
-  resetPositionLeft();
+  resetLeftWhenStill();
+  skillsPartB();
+}
+
+/*
+ * skillsPartB
+ * The rest of skills, from the robot standing square in front of the loader
+ * with y just read off the right wall: delivery 6's loader visit to the end.
+ * Its own function so the "Skills B" slot (elims3) can run it without
+ * deliveries 1-5.
+ */
+static void skillsPartB() {
   claw::intake();
-  moveToPoint(-66, -58.3, 1, 800);
+  moveToPoint(-65, -58.3, 1, 1000, true, 10);
   loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 560, false);
-  cascade::moveTo(13, 2000);
-  swing(swingDownTo(90), left, -1, 1250, false, 12, 0.25);
-  claw::stop();
-  moveToPoint(-29, -46, 1, 1100);
-  cascade::moveTo(0, 850, 12, true);
+  moveToPoint(-50, -58.5, -1, 560, false);
+  moveLiftDelayed(13, 500, 2000);
+//  claw::stop();
+turnToPoint(-26.5, -49, 1, 550);
+  driveOntoGoal(-28, -47.3, 4, 5, 1100);
+  driveTo(-1, 1000);
+  cascade::moveTo(0, 850, 12);
   resetPositionBack();
+  wait(200,msec);
   claw::score(250, 700);
-
-  // delivery 7: right-wall cup -> goal B, stack 2
-  driveTo(-9, 550);
-  cascade::moveTo(0, 500);
-  turnToPoint(-22, -64, 1, 520);
-  claw::intake();
-  moveToPoint(-22, -64, 1, 700, false, 6);
-  swing(180, left, 1, 300, true, 7);
-  driveTo(8, 550);
-
-  turnToAngle(120, 500);
-  cascade::moveTo(20, 1500);
-  driveTo(-13, 650);
-  turnToPoint(-26.5, -47, 1, 550);
-  moveToPoint(-26.5, -47, 1, 900, true, 8);
-  cascade::moveTo(10, 450, 12, true);
-  goalBReset();
-  claw::score();
 
   // delivery 8: loader -> goal B, stack 3
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 700);
+  driveTo(-9, 700, false);
   claw::intake();
-  turnToPoint(-61.5, -58, 1, 900);
-  moveToPoint(-61.5, -58, 1, 1000);
+  turnToPoint(-61.5, -59, 1, 900);
+  resetLeftWhenStill();
+  driveIntoLoader(-58.4);
   loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 750, false);
-  cascade::moveTo(25, 2000);
-  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);
-  moveToPoint(-27.5, -47, 1, 1200);
-  cascade::moveTo(15, 850, 12, true);
-  goalBReset();
+  moveToPoint(-49, -58, -1, 750);
+  moveLiftDelayed(20, 500, 2000);
+  turnToPoint(-24, -47, 1, 850);
+  driveOntoGoalCenter(-24, -47, 15, 4, 1500);
+  lowerLiftPushing(10, 850, 12, 4);
+  waitUntilSteady();
   claw::score(250, 700);
 
   // delivery 9: loader -> goal B, stack 4
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 700, false, 12, 3);
-  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2);
+  moveToPoint(-49, -58, -1, 900);
   claw::intake();
-  moveToPoint(-62, -56.5, 1, 600);
+  turnToAngle(270, 850);
+  resetLeftWhenStill();
+  driveIntoLoader(-58.4);
   loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 750, false);
-  cascade::moveTo(40, 2000);
-  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);
-  moveToPoint(-27.5, -47, 1, 1200);
-  cascade::moveTo(30, 850, 12, true);
-  goalBReset();
+  moveToPoint(-49, -58, -1, 750);
+  moveLiftDelayed(25, 500, 2000);
+  turnToPoint(-24, -47, 1, 850);
+  driveOntoGoalCenter(-24, -47, 13, 4, 1500);
+  lowerLiftPushing(15, 850, 12, 4);
+  waitUntilSteady();
   claw::score(250, 700);
 
   // delivery 10: loader -> goal B, stack 5
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 700, false, 12, 3);
-  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2);
+  moveToPoint(-49, -58, -1, 900);
   claw::intake();
-  moveToPoint(-61.5, -56.5, 1, 600);
+  turnToAngle(270, 850);
+  resetLeftWhenStill();
+  driveIntoLoader(-58.4);
   loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 750, false);
-  cascade::moveTo(45, 2000);
-  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.2);
-  moveToPoint(-27.5, -47, 1, 1200);
-  cascade::moveTo(35, 850, 12, true);
-  goalBReset();
+  moveToPoint(-49, -58, -1, 750);
+  moveLiftDelayed(30, 250, 2000);
+  turnToPoint(-24, -47, 1, 850);
+  driveOntoGoalCenter(-24, -47, 13, 4, 1500);
+  lowerLiftPushing(25, 850, 12, 4);
+  waitUntilSteady();
   claw::score(250, 700);
 
   // delivery 11: loader -> goal B, stack 6
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 700, false, 12, 3);
-  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.2);
+  moveToPoint(-49, -58, -1, 900);
   claw::intake();
-  moveToPoint(-61.5, -56.5, 1, 700);
+  turnToAngle(270, 850);
+  resetLeftWhenStill();
+  driveIntoLoader(-58.4);
   loaderReset();
 
-  moveToPoint(-50, y_pos, -1, 750, false);
-  cascade::moveTo(50, 2000);
-  swing(swingDownTo(90), left, -1, 1300, false, 12, 0.25);
-  moveToPoint(-27.5, -47, 1, 1600, true, 5);
-  cascade::moveTo(40, 850, 6, true);
-  goalBReset();
-  wait(300, msec);
+  moveToPoint(-49, -58, -1, 750);
+  moveLiftDelayed(40, 500, 2000);
+  turnToPoint(-24, -47, 1, 850);
+  driveOntoGoalCenter(-24, -47, 15, 3.5, 1700);
+  lowerLiftPushing(35, 850, 6, 4);
+  waitUntilSteady(300);
   claw::score(350, 700);
 
-  // delivery 12: loader -> right toggle -> center goal
+  // delivery 12: loader (nothing loaded) -> right toggle
   moveLiftDelayed(0, 500, 1500);
-  driveTo(-12, 900, false, 6, 3);
-  swing(swingDownTo(270), left, -1, 1300, false, 12, 0.1);
-  claw::intake();
-  moveToPoint(-61.5, -56.5, 1, 650);
+  moveToPoint(-49, -58, -1, 1300, true, 6);
+  turnToAngle(270, 850);
+  resetLeftWhenStill();
+  driveIntoLoader(-58.4);
   loaderReset();
 
-  moveToPoint(-24, -58, -1, 1000, false);
-  moveToPoint(0, -57, -1, 1000);
+  moveToPoint(0, -58, -1, 1000);
   turnToAngle(0, 800);
-  driveTo(-20, 600);
-
-  cascade::moveTo(20, 1500);
-  moveToPoint(0, -10, 1, 2000);
-  cascade::moveTo(10, 800, 12, true);
-  claw::score();
+  driveTo(-20, 600, true);
+  driveTo(50, 5000, true);
 }
 
 /*
@@ -400,49 +408,75 @@ void skills() {
  */
 void sawp() {
   printf("# sawp: built %s %s\n", __DATE__, __TIME__);
-
   setPos(-68, -6, 90);
   resetPositionBack();
   cascade::zeroHere();
+  claw::intake();
 
   // delivery 1: preload -> goal A
   cascade::moveTo(13, 2000, 12);
-  moveToPoint(-51, -22, 1, 750, true, 12);
+  moveToPoint(-51, -21.5, 1, 1000, true, 12);
   cascade::moveTo(0, 150, 12, true);
-  claw::score();
+  claw::score(250, 700);
 
-  //
-/*
-  // delivery 2: cup (-24, -24) -> goal A
-  swing(180, right, -1, 200, false, 12);
-  driveTo(-6, 400);
+  // delivery 2: close wall cup -> goal A
+  swing(180, right, -1, 200, false, 12, 2);
+  driveTo(-8, 450);
   thread zero_lift(zeroLiftInBackground);
-  claw::open();
-  turnToPoint(-24, -24, 1, 450);
-  driveThroughGrab(-30.4, -22, 7, 9, 850, 0)
+  claw::intake(); 
+  turnToPoint(-64, -24, 1, 450, true);
+  moveToPoint(-66, -24, 1, 1200, false, 12, false, 7, 16, 6);
+  swing(270, left, 1, 400, false, 9);
+  endNextMoveOnContact(60);
+  driveTo(4, 200, true, 7);
 
-  turnToPoint(-48, -25.75, 1, 600);
-  cascade::moveTo(16, 2000);
-  moveToPoint(-47.5, -25.75, 1, 800);
-  cascade::moveTo(10, 300, 12, true);
-  claw::score();
+  //turnToAngle(330, 500);
+  moveLiftDelayed(20, 000, 2000);
+  turnToPoint(-48.5, -24, 1, 800, true);
+  //driveTo(-15, 650);
+  //turnToPoint(-48.5, -24, 1, 600);
+  driveOntoGoal(-48.5, -24, 8, 6, 800);
+  lowerLiftPushing(10, 300, 12, 4);
+  resetOnGoal(-48.5, -24);
+  claw::score(250, 700);
 
-  // delivery 3: cup (-48, -48) -> goal B
+  // delivery 3: line cup (-48, -48) -> goal A
   driveTo(-10, 430);
   cascade::moveTo(0, 500);
   claw::open();
-  turnToPoint(-48, -47.5, 1, 320);
-  driveThroughGrab(-48, -47.5, 6, 9, 900, 4);
-  //idk if this works yet
+  turnToPoint(-48, -48, 1, 450, false);
+  driveThroughGrab(-48, -48, 3, 9, 900, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(-48.5, -24, 1, 800, false, 8);
+  cascade::moveTo(25, 1500);
+  driveOntoGoal(-48.5, -24, 16, 4, 1100);
+  lowerLiftPushing(20, 300, 12, 4);
+  resetOnGoal(-48.5, -24);
+  claw::score(250, 700);
+
+  // delivery 4: line cup (-24, -24) -> goal (24, -48)
+  driveTo(-8, 430);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-24, -24, 1, 450, false);
+  driveThroughGrab(-24, -24, 3, 9, 900, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(24, -47, 1, 400, false);
   cascade::moveTo(20, 1500);
-  driveTo(-19, 650);
-  turnToPoint(-26.5, -48, 1, 550);
-  moveToPoint(-26.5, -48, 1, 900, true, 8);
-  cascade::moveTo(10, 450, 12, true);
-  claw::score();
-  
-  //delivery 4: 
-*/
+  driveOntoGoal(24, -47, 12, 6, 1200);
+  cascade::moveTo(0, 400, 6, true);
+  claw::score(250, 500);
+
+  // delivery 5: right toggle
+  // //driveTo(-5, 350, false);
+  // cascade::moveTo(0, 500);
+  // driveTo(-3, 200, false);
+  // swing(0,left, -1,  500, false);
+  // driveTo(-14, 500, false);
+  // driveTo(6, 300);
+  // printf("# sawp: done T+%.2f\n", telemetry::runSeconds());
 }
 
 /*
@@ -473,18 +507,203 @@ void farLineCups() {
  * elims1
  */
 void elims1() {
+  printf("# elims1: built %s %s\n", __DATE__, __TIME__);
+  setPos(-68, -6, 90);
+  resetPositionBack();
+  cascade::zeroHere();
+  claw::intake();
+
+  // delivery 1: preload -> goal A
+  cascade::moveTo(13, 2000, 12);
+  moveToPoint(-51, -21.5, 1, 1000, true, 12);
+  cascade::moveTo(0, 150, 12, true);
+  claw::score(250, 700);
+
+  // delivery 2: close wall cup -> goal A
+  swing(180, right, -1, 200, false, 12, 2);
+  driveTo(-8, 450);
+  thread zero_lift(zeroLiftInBackground);
+  claw::intake();
+  turnToPoint(-64, -24, 1, 450, true);
+  moveToPoint(-66, -24, 1, 1200, false, 12, false, 7, 16, 6);
+  swing(270, left, 1, 400, false, 9);
+  endNextMoveOnContact(60);
+  driveTo(4, 200, true, 7);
+
+  //turnToAngle(330, 500);
+  moveLiftDelayed(20, 000, 2000);
+  turnToPoint(-48.5, -24, 1, 800, true);
+  //driveTo(-15, 650);
+  //turnToPoint(-48.5, -24, 1, 600);
+  driveOntoGoal(-48.5, -24, 8, 6, 800);
+  lowerLiftPushing(10, 300, 12, 4);
+  resetOnGoal(-48.5, -24);
+  claw::score(250, 700);
+
+  // delivery 3: line cup (-48, -48) -> goal A
+  driveTo(-10, 430);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-48, -48, 1, 450, false);
+  driveThroughGrab(-48, -48, 3, 9, 900, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(-48.5, -24, 1, 800, false, 8);
+  cascade::moveTo(25, 1500);
+  driveOntoGoal(-48.5, -24, 16, 4, 1100);
+  lowerLiftPushing(20, 300, 12, 4);
+  resetOnGoal(-48.5, -24);
+  claw::score(250, 700);
+
+  // delivery 4: line cup (-24, -24) -> goal A
+  driveTo(-8, 430);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-24, -24, 1, 450, false);
+  driveThroughGrab(-24, -24, 3, 9, 900, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(-48.5, -24, 1, 800, false, 8);
+  cascade::moveTo(30, 1500);
+  driveOntoGoal(-48.5, -24, 16, 4, 1100);
+  lowerLiftPushing(25, 300, 12, 4);
+  claw::score(250, 700);
+
+  // delivery 5: wall cup (-66, 24)
+  driveTo(-10, 430);
+  cascade::moveTo(0, 500);
+  claw::intake();
+  turnToPoint(-64, 24, 1, 600);
+  moveToPoint(-66, 24, 1, 1500, false, 12, false, 7, 16, 6);
+  swing(270, right, 1, 400, false, 9);
+  endNextMoveOnContact(60);
+  driveTo(4, 200, true, 7);
 }
 
 /*
  * elims2
  */
 void elims2() {
+printf("# skills: built %s %s\n", __DATE__, __TIME__);
+ setPos(-68, -6, 90);
+  resetPositionBack();
+  cascade::zeroHere();
+  claw::intake();
+
+  // delivery 1: preload -> goal A
+  cascade::moveTo(13, 2000, 12);
+  moveToPoint(-51, -22, 1, 750, true, 12);
+  //resetPositionRight();
+  cascade::moveTo(0, 150, 12, true);
+  claw::score();
+
+
+  // delivery 2: cup (-24, -24) -> goal A
+  swing(180, right, -1, 200, false, 12, 2);
+  driveTo(-4, 500, false);
+  thread zero_lift(zeroLiftInBackground);
+  claw::open();
+  turnToAngle(120, 400, false);
+  driveThroughGrab(-30.4, -22.2, 5, 9, 850, 1.5, false);
+
+  turnToPoint(-48, -26.5, 1, 600);
+  cascade::moveTo(20, 2000);
+  moveToPoint(-46, -26.5, 1, 800);
+  lowerLiftPushing(10, 300, 12, 4);
+  claw::score();
+
+  // delivery 3: cup (-48, -48) -> goal A
+  driveTo(-10, 430, false);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-48, -47.5, 1, 320, false);
+  driveThroughGrab(-48, -47.5, 3, 9, 1100, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(-51, -29, 1, 850, true, 8);
+  cascade::moveTo(25, 1500);
+  driveOntoGoal(-51, -29, 10, 4, 1100);
+  lowerLiftPushing(20, 300, 12, 4);
+  claw::score();
+
+  // delivery 5: near-wall cup row -> goal A
+  moveToPoint(-51, -41, -1, 750);
+  waitUntilStill();
+  cascade::moveTo(0, 500);
+  turnToPoint(-64, -24.5, 1, 650);
+  claw::intake();
+  moveToPoint(-64, -24.5, 1, 600, false, 7);
+  swing(270, right, 1, 500, false, 9);
+ // driveTo(10, 600, false, 12);
+
+  turnToAngle(330, 500);
+  moveLiftDelayed(30, 450, 2000);
+  driveTo(-15, 650);
+  turnToPoint(-50, -24, 1, 750);
+  driveOntoGoalCenter(-50, -24, 20, 3, 1000);
+  lowerLiftPushing(25, 450, 12, 4);
+  claw::score();
+
 }
 
 /*
  * elims3
+ * For now this slot is "Skills B": skills from delivery 6's loader visit to
+ * the end, without deliveries 1-5, for testing the goal B half on its own.
+ * Start: back against the near wall, facing the far wall, with the loader on
+ * the robot's right and the robot's center about 12 in from the loader's
+ * (y about -46). Goal B empty, right-wall cup in place, loads ready.
  */
 void elims3() {
+  printf("# skills: built %s %s\n", __DATE__, __TIME__);
+  setPos(-68, -6, 90);
+  resetPositionBack();
+  cascade::zeroHere();
+  claw::intake();
+
+  // delivery 1: preload -> goal A
+  cascade::moveTo(13, 2000, 12);
+  moveToPoint(-51, -21.5, 1, 1000, true, 12);
+  cascade::moveTo(0, 150, 12, true);
+  driveTo(-1, 1000);
+  claw::score();
+
+  // delivery 2: cup (-24, -24) -> goal A
+  swing(180, right, -1, 200, false, 12, 2);
+  driveTo(-4, 500, false);
+  thread zero_lift(zeroLiftInBackground);
+  claw::open();
+  turnToAngle(120, 400, false);
+  driveThroughGrab(-30.4, -22.2, 5, 9, 850, 1.5, false);
+
+  turnToPoint(-48, -26.5, 1, 600);
+  cascade::moveTo(20, 2000);
+  moveToPoint(-46, -26.5, 1, 800);
+  lowerLiftPushing(10, 300, 12, 4);
+  claw::score();
+
+  // delivery 3: cup (-48, -48) -> goal A
+  driveTo(-10, 430, false);
+  cascade::moveTo(0, 500);
+  claw::open();
+  turnToPoint(-48, -47.5, 1, 320, false);
+  driveThroughGrab(-48, -47.5, 3, 9, 1100, 5, true);
+  claw::close();
+  cascade::moveTo(2, 500, 12);
+  turnToPoint(-51, -29, 1, 850, true, 8);
+  cascade::moveTo(25, 1500);
+  driveOntoGoal(-51, -29, 10, 4, 1100);
+  lowerLiftPushing(20, 300, 12, 4);
+  claw::score();
+
+
+  driveTo(-15, 1000);
+  cascade::moveTo(0, 1000);
+  turnToPoint(-36, -36, 1, 1000);
+  moveToPoint(-36, -36, 1, 1000, true);
+  turnToPoint(-56, 0, 1, 1000);
+  moveToPoint(-56, 0, 1, 2500);
+
 }
 
 /*

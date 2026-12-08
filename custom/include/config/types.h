@@ -80,7 +80,10 @@ enum class Routine {
   TunePidTurn,    // automated turn_kp/ki/kd search -- ~3 min, needs no space
   TunePidHeading, // automated heading_correction_* search -- ~4 min, needs a lane
   TunePidDrive,   // automated distance_kp/ki/kd search -- ~4 min, needs a lane
-  PathTest        // build and follow one demo trajectory
+  PathTest,       // build and follow one demo trajectory
+  TuneSensors,    // wall distance sensor offsets: back on a wall, prints the numbers
+  PidDataTurn,    // records every tick of a set of turns in place, prints it at the end
+  PidDataDrive    // the same for straight drives -- needs a ~5 ft lane
 };
 
 #endif // __TYPES_H__

@@ -62,14 +62,14 @@ const char* name(Routine id);
 // tuning notes in docs/skills.md); the other nine are empty until written, and
 // the routines they replaced are in archive/custom/src/autons-2026-11-16.cpp.
 void skills();         // programming skills
-void sawp();           // solo autonomous win point
+void sawp();           // solo autonomous win point (notes: docs/sawp.md)
 void closeWallCups();  // close quadrant: 2 wall cups
 void closeLineCups();  // close quadrant: 2 line cups
 void farWallCups();    // far quadrant: 2 wall cups
 void farLineCups();    // far quadrant: 2 line cups
 void elims1();         // elims, TBD
 void elims2();         // elims, TBD
-void elims3();         // elims, TBD
+void elims3();         // for now "Skills B": skills from delivery 6 on (test)
 void toggle();         // the default (default_routine in config/tuning.cpp)
 
 // ===== Debug-only, reached through default_routine =====

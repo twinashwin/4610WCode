@@ -201,7 +201,7 @@ static void bar(int x, int y, int w, int h, double frac, const color& fill) {
 // throttling themselves, so red here means the motor is already losing power.
 static color tempColor(double c) {
   if (c >= 55) return DANGER;
-  if (c >= 45) return WARN;
+  if (c >= 40) return WARN;
   return OK_GREEN;
 }
 
@@ -465,8 +465,7 @@ static MotorRow motor_rows[] = {
   {"Cascade L", 18, &left_cascade},
   {"Cascade M", 13, &mid_cascade},
   {"Cascade R", 20, &right_cascade},
-  {"Cascade H", 12, &half_cascade},
-  {"Claw",  7, &claw_motor},
+  {"Claw",  5, &claw_motor},
 };
 static const int MOTOR_ROWS = sizeof(motor_rows) / sizeof(motor_rows[0]);
 
@@ -485,7 +484,7 @@ static SensorRow sensor_rows[] = {
   {"Rot horiz", 16, [] { return horizontal_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", horizontal_tracker.position(degrees)); }},
-  {"Rot vert", 19, [] { return vertical_tracker.installed(); },
+  {"Rot vert", 21, [] { return vertical_tracker.installed(); },
    [](char* b, int n) {
      snprintf(b, n, "%.0f deg", vertical_tracker.position(degrees)); }},
 
@@ -493,14 +492,10 @@ static SensorRow sensor_rows[] = {
    [](char* b, int n) { snprintf(b, n, "%.0f mm", front_sensor.objectDistance(mm)); }},
   {"Dist left", 14, [] { return left_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", left_sensor.objectDistance(mm)); }},
-  {"Dist right", 8, [] { return right_sensor.installed(); },
+  {"Dist right", 7, [] { return right_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", right_sensor.objectDistance(mm)); }},
   {"Dist back", 15, [] { return back_sensor.installed(); },
    [](char* b, int n) { snprintf(b, n, "%.0f mm", back_sensor.objectDistance(mm)); }},
-  {"Toggle 1", 11, [] { return toggle_sensor1.installed(); },
-   [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor1.hue()); }},
-  {"Toggle 2", 5, [] { return toggle_sensor2.installed(); },
-   [](char* b, int n) { snprintf(b, n, "hue %.0f", toggle_sensor2.hue()); }},
 };
 static const int SENSOR_ROWS = sizeof(sensor_rows) / sizeof(sensor_rows[0]);
 
@@ -694,37 +689,6 @@ static void kv(int x, int y, const char* label, const color& vc,
   text(x + 52, y, vc, buf);
 }
 
-// One toggle sensor's row in the CLAW column, T1 or T2. Not near: "far" and
-// the proximity reading, which has to beat the threshold in force before any
-// hue counts (toggle_near_threshold, or the sensor's own when that is 0 --
-// pre-auton prints it). Near: the color it classifies, in that color, or "?"
-// for a hue in none of the bands -- then the raw hue, which is what the
-// toggle_*_hue values are read off. Read it with the lift at 0: up at 90 the
-// flipper covers the sensors.
-static void toggleRow(int y, int which) {
-  optical& sensor = (which == 2) ? toggle_sensor2 : toggle_sensor1;
-  const char* label = (which == 2) ? "T2" : "T1";
-  if (!sensor.installed()) {
-    kv(330, y, label, DANGER, "%s", "unplugged");
-    return;
-  }
-  if (!sensor.isNearObject()) {
-    kv(330, y, label, MUTED, "far %d",
-       (int)vexOpticalProximityGet(sensor.index()));
-    return;
-  }
-  macros::ToggleColor seen = macros::toggleSeen(which);
-  const char* name = seen == macros::ToggleColor::Red      ? "RED"
-                     : seen == macros::ToggleColor::Yellow ? "YELLOW"
-                     : seen == macros::ToggleColor::Blue   ? "BLUE"
-                                                           : "?";
-  color c = seen == macros::ToggleColor::Red      ? RED_TEAM
-            : seen == macros::ToggleColor::Yellow ? YELLOW_PC
-            : seen == macros::ToggleColor::Blue   ? BLUE_TEAM
-                                                  : MUTED;
-  kv(330, y, label, c, "%s %.0f", name, sensor.hue());
-}
-
 static void drawDebugTab() {
   // ---- Pose + MCL ----
   fillRect(6, TAB_H + 4, 148, SCREEN_H - TAB_H - 10, SURFACE);
@@ -797,14 +761,12 @@ static void drawDebugTab() {
   kv(330, TAB_H + 80, "Torq", TEXT, "%.2f Nm", claw_motor.torque(Nm));
 
   // ---- Toggle macro (B), under the claw ----
-  // What the macro is doing, then what each toggle sensor sees (toggleRow).
+  // What the macro is doing.
   Brain.Screen.setFont(mono12);
   text(330, TAB_H + 126, MUTED, "TOGGLE");
   const char* state = macros::toggleState();
   kv(330, TAB_H + 146, "Mode", strcmp(state, "OFF") == 0 ? MUTED : ACCENT, "%s",
      state);
-  toggleRow(TAB_H + 166, 1);
-  toggleRow(TAB_H + 186, 2);
 }
 
 // ============================================================================

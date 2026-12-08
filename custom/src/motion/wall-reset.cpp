@@ -265,6 +265,10 @@ bool resetPositionWithSensor(vex::distance& sensor, double s_x, double s_y, doub
 // function above.
 
 static bool resetWith(int which) {
+  if (!wall_resets_enabled) {
+    printf("# >> pose reset skipped (resets off)\n");
+    return true;
+  }
   motion::WallSensorConfig c = motion::wallSensorConfig(which);
   return resetPositionWithSensor(*c.dev, c.off_x, c.off_y, c.angle_offset_deg,
                                  field_half_size);

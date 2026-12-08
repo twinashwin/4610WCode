@@ -44,6 +44,10 @@ void printPosController();
 // the top of an auton.
 void startMotionRun(const char* name);
 
+// Seconds since startMotionRun(): the same clock as the T+ stamps on the
+// motion log's lines.
+double runSeconds();
+
 // Drop a labelled marker into the log, with the pose at that instant. Use it
 // between phases of an auton: it names the moves that follow, and it records
 // the pose going into them, which is what says whether a bad landing was the
@@ -61,6 +65,13 @@ void motionBegin(const char* kind, double tx, double ty, double ta,
 // unclamped volts; `head_target` is what the heading PID is aiming at (the tick
 // subtracts the live heading to get the error); `hout` is its correction, and
 // left_v / right_v are the volts actually commanded. Self-throttling to 20 Hz.
+// Optional per-tick tap for a recorder (tuner/pid-data.cpp). While set, every
+// motionTick() call is passed straight to it, unthrottled, whether or not
+// motion_log is on. nullptr turns it off. Only one at a time.
+typedef void (*TickSink)(double err, double out, double head_target,
+                         double hout, double left_v, double right_v);
+void setTickSink(TickSink fn);
+
 void motionTick(double err, double out, double head_target, double hout,
                 double left_v, double right_v);
 

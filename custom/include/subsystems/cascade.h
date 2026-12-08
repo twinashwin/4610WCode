@@ -2,16 +2,15 @@
 /*                                                                            */
 /*  subsystems/cascade.h                                                      */
 /*                                                                            */
-/*  The cascade lift. Owns left_cascade, mid_cascade, right_cascade and       */
-/*  half_cascade, whose own encoders are the height -- there is no winch       */
-/*  sensor any more.                                                          */
+/*  The cascade lift. Owns left_cascade, mid_cascade and right_cascade,       */
+/*  whose own encoders are the height -- there is no winch sensor any more.    */
 /*                                                                            */
 /*  HEIGHT CONVENTION: height() is 0 in with the lift resting on the floor     */
 /*  and grows as it rises: each motor's degrees turned into inches by its own  */
 /*  calibration reading (config/tuning.cpp), and the median of the motors     */
 /*  that are plugged in. heightDeg() is the same height in LIFT DEGREES, a     */
 /*  blue cascade motor's degrees, the unit the toggle macro and the two end    */
-/*  stops are set in. Raising the lift means spin(reverse, ...) on all four.   */
+/*  stops are set in. Raising the lift means spin(reverse, ...) on all three.  */
 /*                                                                            */
 /*  ZEROED at power-on with the lift DOWN (pre-auton), and again only by       */
 /*  zeroHere() / zeroAtBottom(), which skills calls. A re-zero with the lift   */

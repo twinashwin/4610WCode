@@ -2,7 +2,7 @@
 /*                                                                            */
 /*  subsystems/cascade.cpp                                                    */
 /*                                                                            */
-/*  The cascade lift: four motors on a chain (a string winch until            */
+/*  The cascade lift: three motors on a chain (a string winch until           */
 /*  2026-11-26), their own encoders for the height, 12 V unless a move asks   */
 /*  for less. See subsystems/cascade.h for the conventions and the            */
 /*  anti-backdrive rule.                                                      */
@@ -27,7 +27,7 @@ namespace cascade {
 // `volts` is capped to it.
 static const double LIFT_VOLTS = 12;
 // Driver L1 (manual down) speed. Slower than up so the lift doesn't slam down.
-static const double MANUAL_DOWN_VOLTS = 8;
+static const double MANUAL_DOWN_VOLTS = 12;
 
 // How long a blocking call keeps waiting past the move's own time limit before
 // giving up. The worker enforces the real limit; this is the safety net so a
@@ -70,12 +70,11 @@ static const LiftEncoder lift_encoders[] = {
   {&left_cascade, &cascade_left_ref_deg},
   {&mid_cascade, &cascade_mid_ref_deg},
   {&right_cascade, &cascade_right_ref_deg},
-  {&half_cascade, &cascade_half_ref_deg},
 };
 static const int LIFT_MOTORS = sizeof(lift_encoders) / sizeof(lift_encoders[0]);
 
-// Inches per lift degree: the three BLUE motors' mean, so a lift degree is a
-// blue motor's degree. Only for the settings and readouts kept in degrees.
+// Inches per lift degree: the three motors' mean. Only for the settings and
+// readouts kept in degrees.
 static double inPerDeg() {
   return cascade_ref_in * 3 /
          (cascade_left_ref_deg + cascade_mid_ref_deg + cascade_right_ref_deg);
@@ -85,13 +84,14 @@ static double inPerDeg() {
  * height
  * The median of every plugged-in motor's own height estimate, in inches.
  *
- * MEDIAN, NOT MEAN: four motors means one can be wrong -- a gear skipping, or
- * a motor that lost power for a moment and came back counting from 0 -- and a
- * mean would drag the whole height with it. With all four in, the median is
- * the mean of the middle two, so one bad reading at either end is ignored.
+ * MEDIAN, NOT MEAN: one motor can be wrong -- a gear skipping, or a motor
+ * that lost power for a moment and came back counting from 0 -- and a mean
+ * would drag the whole height with it. With all three in, the median is the
+ * middle reading, so one bad reading at either end is ignored. With one
+ * unplugged it is the mean of the other two.
  *
  * Every motor counts DOWN going up -- the lift rises on spin(reverse), and
- * the reversed flags make that the same direction of count for all four --
+ * the reversed flags make that the same direction of count for all three --
  * hence the minus. No motor plugged in reads 0, but then nothing can move.
  */
 double height() {
@@ -132,22 +132,20 @@ static void liftSpin(double volts) {
   left_cascade.spin(reverse, volts, volt);
   mid_cascade.spin(reverse, volts, volt);
   right_cascade.spin(reverse, volts, volt);
-  half_cascade.spin(reverse, volts, volt);
 }
 
 static void liftStop(brakeType mode) {
   left_cascade.stop(mode);
   mid_cascade.stop(mode);
   right_cascade.stop(mode);
-  half_cascade.stop(mode);
 }
 
-// Sum of every lift motor's |rpm|, plugged in or not. The stall checks in
-// zeroAtBottom() and dropUntilStopped() divide it by the motor count.
-static double liftSpeedSum() {
+// Mean of every lift motor's |rpm|, plugged in or not. The stall checks in
+// zeroAtBottom() and dropUntilStopped() compare it with 5 rpm.
+static double liftSpeedMean() {
   double v = 0;
   for (const LiftEncoder& e : lift_encoders) v += fabs(e.m->velocity(rpm));
-  return v;
+  return v / LIFT_MOTORS;
 }
 
 // Make wherever the lift is now height 0.
@@ -276,9 +274,9 @@ void zeroAtBottom(double volts, double timeLimitMsec) {
   while (Brain.timer(msec) - t0 <= timeLimitMsec) {
     liftSpin(-fabs(volts));     // straight to the motors: past the floor
                                 // refusal, which is what we are resetting
-    double v = liftSpeedSum();
+    double v = liftSpeedMean();
     // Give it 150 ms to get moving before a stopped lift counts as stalled.
-    if (Brain.timer(msec) - t0 >= 150 && v / 4 < 5) {
+    if (Brain.timer(msec) - t0 >= 150 && v < 5) {
       if (still_since < 0) still_since = Brain.timer(msec);
       if (Brain.timer(msec) - still_since >= 80) { why = "stalled"; break; }
     } else {
@@ -328,7 +326,7 @@ void dropUntilStopped(double height_in, double speed1, double speed2,
       still_since = -1;               // isn't mistaken for a stop
     }
     liftSpin(slow ? -fabs(speed2) : -fabs(speed1));
-    double v = liftSpeedSum() / 4;
+    double v = liftSpeedMean();
     double now = Brain.timer(msec);
     if (now - phase_t0 >= grace_ms && v < still_rpm) {
       if (still_since < 0) still_since = now;

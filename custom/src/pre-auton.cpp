@@ -44,7 +44,7 @@ void runPreAutonomous() {
   }
 
   // ZERO THE LIFT. THE LIFT MUST BE FULLY DOWN WHEN THE ROBOT IS POWERED ON.
-  // The four cascade motors' encoders are the height (there is no winch
+  // The three cascade motors' encoders are the height (there is no winch
   // sensor), and this is their one and only zero: 0 = the floor, and
   // cascade_bottom_deg (the anti-backdrive stop) is measured from it. There is
   // deliberately no re-zero anywhere else -- a re-zero with the lift up would
@@ -56,7 +56,6 @@ void runPreAutonomous() {
   left_cascade.resetPosition();
   mid_cascade.resetPosition();
   right_cascade.resetPosition();
-  half_cascade.resetPosition();
 
   // Stopping modes, set once, before the first command. Every stop() in both
   // subsystems names its mode anyway; this is what a motor does before then.
@@ -65,23 +64,7 @@ void runPreAutonomous() {
   left_cascade.setStopping(hold);
   mid_cascade.setStopping(hold);
   right_cascade.setStopping(hold);
-  half_cascade.setStopping(hold);
   claw_motor.setStopping(hold);
-
-  // The toggle macro's optical sensors: LEDs on at full power from here on, so
-  // the hue the DEBUG tab shows before a match is the hue the macro sees in
-  // one -- the toggle_*_hue values are read with the LEDs on. The proximity
-  // gate is set here too (0 leaves the sensor's own); the line printed is the
-  // one in force, read back after setting it.
-  toggle_sensor1.setLight(ledState::on);
-  toggle_sensor1.setLightPower(100, pct);
-  toggle_sensor2.setLight(ledState::on);
-  toggle_sensor2.setLightPower(100, pct);
-  toggle_sensor1.objectDetectThreshold(toggle_near_threshold);
-  toggle_sensor2.objectDetectThreshold(toggle_near_threshold);
-  printf("pre-auton: toggle sensor near threshold %d / %d\n",
-         (int)toggle_sensor1.objectDetectThreshold(0),
-         (int)toggle_sensor2.objectDetectThreshold(0));
 
   // The workers: idle until a command. Started here so the DEBUG tab shows the
   // lift and claw live while the selector is up, and so a blocking move in an
